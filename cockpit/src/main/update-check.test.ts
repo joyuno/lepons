@@ -87,7 +87,7 @@ test("an app-only patch is offered only for the runtime it was built for", async
   assert.equal(zipped.kind === "newer" && zipped.installer?.name, zip.name, "the zip for this Mac's architecture");
   const macNoDmg = await checkForUpdate("1.6.3", withAssets([patch]), "darwin", target);
   assert.ok(macNoDmg.kind === "newer" && !macNoDmg.patch && !macNoDmg.installer, "no DMG yet: the page instead");
-  const winName = "Lepons-Cockpit-1.6.4-win32-x64-0123456789ab-patch.exe";
+  const winName = "Lepons-Cockpit-Update-1.6.4-win32-x64-0123456789ab-patch.exe";
   const winPatch = { ...patch, name: winName, browser_download_url: patch.browser_download_url.replace(/[^/]+$/, winName) };
   const win = await checkForUpdate("1.6.3", withAssets([winPatch, exe]), "win32", { ...target, platform: "win32", arch: "x64" });
   assert.equal(win.kind === "newer" && win.patch?.name, winPatch.name, "Windows keeps its patch, as a signed exe");

@@ -46,7 +46,11 @@ export function runtimeFingerprint(root: string): string {
  * update never runs code that skipped the release's signing; elsewhere it is the gzipped archive.
  */
 export function patchAssetName(version: string, platform: string, arch: string, fingerprint: string): string {
-  return `Lepons-Cockpit-${version}-${platform}-${arch}-${fingerprint}${platform === "win32" ? "-patch.exe" : ".asar.gz"}`;
+  // "Update", after the installer's "Setup" by name: GitHub lists a release's files by name, and Lepons 1.12 and
+  // older take the first .exe there for the installer -- named Lepons-Cockpit-<version>-…, the patch came first.
+  return platform === "win32"
+    ? `Lepons-Cockpit-Update-${version}-${platform}-${arch}-${fingerprint}-patch.exe`
+    : `Lepons-Cockpit-${version}-${platform}-${arch}-${fingerprint}.asar.gz`;
 }
 
 /** Where a Windows patch exe writes the archive it carries: read by its script, so no path is quoted on a command line. */

@@ -36,7 +36,10 @@ test("the runtime fingerprint follows dependencies, build config and build/, not
   assert.notEqual(tree({ extra: { "mac-strings/ko.lproj/InfoPlist.strings": "x" } }), base, "a file in a folder of build/");
   assert.equal(tree({ extra: { "mac-strings/.DS_Store": "finder" } }), base, "a dotfile in a folder of build/");
 
-  assert.equal(patchAssetName("1.6.5", "win32", "x64", base), `Lepons-Cockpit-1.6.5-win32-x64-${base}-patch.exe`);
+  assert.equal(patchAssetName("1.6.5", "win32", "x64", base), `Lepons-Cockpit-Update-1.6.5-win32-x64-${base}-patch.exe`);
+  // GitHub lists a release's files by name and Lepons 1.12 takes the first .exe for the installer: the patch sorts after it.
+  const listed = [patchAssetName("1.13.0", "win32", "x64", base), "Lepons-Cockpit-Setup-1.13.0.exe", "Lepons-Android.apk"].sort();
+  assert.equal(listed.find((name) => name.endsWith(".exe")), "Lepons-Cockpit-Setup-1.13.0.exe");
   assert.equal(patchAssetName("1.6.5", "darwin", "arm64", base), `Lepons-Cockpit-1.6.5-darwin-arm64-${base}.asar.gz`);
 });
 

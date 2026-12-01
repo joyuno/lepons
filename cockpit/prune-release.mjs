@@ -5,7 +5,7 @@ import { readFileSync, readdirSync, rmSync } from "node:fs";
 
 const { version } = JSON.parse(readFileSync("package.json", "utf8"));
 // "Lepons-Cockpit-Setup-1.6.4.exe", "Lepons-1.6.4-arm64.dmg",
-// "Lepons-Cockpit-1.6.4-win32-x64-<fingerprint>-patch.exe", "Lepons-Cockpit-1.6.4-darwin-arm64-<fingerprint>.asar.gz", "Lepons-Cockpit-1.6.4-arm64.zip" -- and not
+// "Lepons-Cockpit-Update-1.6.4-win32-x64-<fingerprint>-patch.exe", "Lepons-Cockpit-1.6.4-darwin-arm64-<fingerprint>.asar.gz", "Lepons-Cockpit-1.6.4-arm64.zip" -- and not
 // "...1.6.40.exe" or a blockmap.
 const current = new RegExp(`[ -]${version.replaceAll(".", "\\.")}(-[^.]+)?\\.(exe|dmg|zip|asar\\.gz)$`);
 const installer = (name) => current.test(name) && !name.endsWith(".asar.gz") && !name.endsWith("-patch.exe") && !name.endsWith(".zip");
