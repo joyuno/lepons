@@ -10,15 +10,15 @@ import { cleanKey, isLlmPlatform, keyHint, type LlmPlatform } from "../agent/loc
  */
 export interface LlmKey {
   id: string;
-  platform: LlmPlatform | "server" | "other";
+  platform: LlmPlatform | "server" | "other" | "claude" | "cursor";
   label: string;
   hint: string;
   added: number;
-  /** Kept from before the Authenticator was registered anew: it still works, but is never shown again. */
+  /** Added with no Authenticator, or kept from before it was registered anew: it still works, but is never shown again. */
   sealed?: true;
 }
 
-const isKeyKind = (value: unknown): value is LlmKey["platform"] => value === "server" || value === "other" || isLlmPlatform(value);
+const isKeyKind = (value: unknown): value is LlmKey["platform"] => value === "server" || value === "other" || value === "claude" || value === "cursor" || isLlmPlatform(value);
 
 /** Electron's safeStorage: the OS's own lock (DPAPI, Keychain). */
 export interface Vault {
@@ -29,9 +29,11 @@ export interface Vault {
 
 export interface LlmKeys {
   list(): LlmKey[];
-  /** "invalid": not a key; "locked": this PC has no OS lock to keep it under, so it is not kept at all. */
-  add(platform: unknown, label: unknown, key: unknown): LlmKey | "invalid" | "locked";
+  /** "invalid": not a key; "locked": this PC has no OS lock to keep it under, so it is not kept at all. `sealed`: never shown again. */
+  add(platform: unknown, label: unknown, key: unknown, sealed?: boolean): LlmKey | "invalid" | "locked";
   remove(id: string): void;
+  /** A new name, 40 characters at most; a blank one changes nothing. */
+  rename(id: string, label: string): void;
   /** Every key kept now is never shown again. */
   sealAll(): void;
   /** The key, for a session on its way out or a model list; never for the window. */
@@ -66,17 +68,21 @@ export function startLlmKeys(userData: string, vault: Vault): LlmKeys {
   const view = ({ secret: _secret, ...key }: Stored): LlmKey => key;
   return {
     list: () => keys.map(view),
-    add: (platform, label, typed) => {
+    add: (platform, label, typed, sealed) => {
       const key = typeof typed === "string" ? cleanKey(typed) : undefined;
       if (!key || !isKeyKind(platform)) return "invalid";
       // A plain file is no place for it: refused rather than kept weaker.
       if (!vault.isEncryptionAvailable()) return "locked";
-      const name = typeof label === "string" && label.trim() ? label.trim().slice(0, 40) : platform === "server" || platform === "other" ? "API" : platform;
-      const made: Stored = { id: randomUUID(), platform, label: name, hint: keyHint(key), added: Date.now(), secret: vault.encryptString(key).toString("base64") };
+      const name = typeof label === "string" && label.trim() ? label.trim().slice(0, 40) : platform === "server" || platform === "other" ? "API" : platform === "claude" ? "Claude" : platform === "cursor" ? "Cursor" : platform;
+      const made: Stored = { id: randomUUID(), platform, label: name, hint: keyHint(key), added: Date.now(), ...(sealed ? { sealed: true as const } : {}), secret: vault.encryptString(key).toString("base64") };
       write([...keys, made]);
       return view(made);
     },
     remove: (id) => write(keys.filter((key) => key.id !== id)),
+    rename: (id, label) => {
+      const name = label.trim().slice(0, 40);
+      if (name) write(keys.map((key) => (key.id === id ? { ...key, label: name } : key)));
+    },
     sealAll: () => write(keys.map((key) => ({ ...key, sealed: true as const }))),
     secret: (id) => {
       const stored = keys.find((key) => key.id === id);

@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 
-import { chatViewOn, fontFamily, fontSize, fontStack, isThemeChoice, resolveTheme, settingsTabs } from "./settings-tabs.ts";
+import { chatViewOn, fontFamily, fontSize, fontStack, isThemeChoice, resolveTheme, settingsTabs, tabSections } from "./settings-tabs.ts";
 
 test("the chat view is on only when the person turned it on: never set, or turned off, is off", () => {
   assert.equal(chatViewOn(null), false);
@@ -10,12 +10,13 @@ test("the chat view is on only when the person turned it on: never set, or turne
   assert.equal(chatViewOn("1"), true);
 });
 
-test("Windows gets the allow-connections tab, other systems do not; tabs run by priority, AI accounts first", () => {
-  const all = ["agents", "llmKeys", "tokens", "update", "remotes", "phone", "theme", "font", "language", "startup", "pet", "allow", "key", "tour", "about"];
-  assert.deepEqual(settingsTabs("win32"), all);
-  const rest = all.filter((tab) => tab !== "allow");
-  assert.deepEqual(settingsTabs("darwin"), rest);
-  assert.deepEqual(settingsTabs("linux"), rest);
+test("seven tabs under three headings hold every setting, each once; only Windows lets other PCs in", () => {
+  assert.deepEqual(settingsTabs(), ["agents", "llmKeys", "tokens", "remotes", "phone", "display", "general"]);
+  const all = (platform: string) => settingsTabs().flatMap((tab) => tabSections(tab, platform));
+  const every = ["agents", "claudeAccounts", "codexAccounts", "grokAccounts", "cursorAccounts", "llmKeys", "tokens", "remotes", "allow", "key", "phone", "theme", "font", "pet", "startup", "language", "update", "tour", "about"];
+  assert.deepEqual([...all("win32")].sort(), [...every].sort());
+  assert.deepEqual(all("darwin"), all("win32").filter((section) => section !== "allow"));
+  assert.deepEqual(tabSections("remotes", "linux"), ["remotes", "key"]);
 });
 
 test("the system theme follows the OS, a fixed theme ignores it", () => {

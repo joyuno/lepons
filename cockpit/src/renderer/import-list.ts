@@ -21,7 +21,7 @@ export interface ImportRow {
   nodeId?: string;
 }
 
-export const CHIP_ORDER = ["VS Code", "Cursor", "Claude", "Codex", "OpenCode", "Grok", "Antigravity"];
+export const CHIP_ORDER = ["VS Code", "Cursor", "Windsurf", "VSCodium", "Trae", "Kiro", "SSH config", "Claude", "Codex", "OpenCode", "Grok", "Antigravity"];
 
 const lastSegment = (path: string): string => path.split(/[\\/]/).filter(Boolean).pop() ?? path;
 
@@ -29,6 +29,13 @@ const lastSegment = (path: string): string => path.split(/[\\/]/).filter(Boolean
 export function importRows(scan: ImportScan): ImportRow[] {
   const rows: ImportRow[] = [];
   for (const found of scan.remote) {
+    // Only ~/.ssh/config names it: the PC alone (path ""), left for the operator to tick -- it may be off or out of reach.
+    if (found.folders.length === 0) {
+      rows.push({
+        id: `remote\0${found.destination}\0`, kind: "remote", group: found.destination, name: "", path: "",
+        sources: found.sources, known: false, checked: false, destination: found.destination,
+      });
+    }
     for (const folder of found.folders) {
       rows.push({
         id: `remote\0${found.destination}\0${folder.path}`,

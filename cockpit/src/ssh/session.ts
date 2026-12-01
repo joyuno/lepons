@@ -19,6 +19,11 @@ export type { NodeAuth, SessionCloseReason, SessionState };
 export interface NodeSessionOptions extends ConnectOptions {
   /** Omit to get the node's login shell. */
   command?: string;
+  /**
+   * Run instead of the login shell, in the terminal, with nothing typed: what an rc runs at login (a tmux of its own)
+   * can then never be what a start line is typed into. `command` and `cwd` are not used with it.
+   */
+  ptyCommand?: string;
   /** Working directory: the repository this terminal opens in. */
   cwd?: string;
   term?: { name: string; cols: number; rows: number };
@@ -81,10 +86,12 @@ export class NodeSession extends EventEmitter implements Session {
     client.on("close", () => this.#close(failure() ?? "connection_lost"));
     client.on("error", () => this.#close(failure() ?? "connection_lost"));
 
-    const startup = await typedLine(client, startupLine(options.cwd, options.command));
+    const startup = options.ptyCommand !== undefined ? undefined : await typedLine(client, startupLine(options.cwd, options.command));
+    const pty = { term: term.name, cols: term.cols, rows: term.rows };
     return new Promise<SessionState>((resolve) => {
-      client.shell(
-        { term: term.name, cols: term.cols, rows: term.rows },
+      const open = (done: (err: Error | undefined, channel: ClientChannel) => void) =>
+        options.ptyCommand !== undefined ? client.exec(options.ptyCommand, { pty }, done) : client.shell(pty, done);
+      open(
         (err, channel) => {
           if (err) {
             this.#close("connection_lost", err.message);

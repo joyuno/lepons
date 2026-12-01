@@ -28,7 +28,7 @@ export function phoneAsk(lines: readonly string[], menu: readonly MenuOption[], 
     ...(keys ? { keys } : {}),
   }));
   // Keys too: the cursor moved on an unnumbered picker (on the PC) makes every row's arrows another.
-  const id = fingerprint(JSON.stringify([question, options.map(({ label, checked, keys }) => [label, checked, keys]), tabs, tab]));
+  const id = fingerprint(JSON.stringify([question, options.map(({ label, detail, checked, keys }) => [label, detail, checked, keys]), tabs, tab]));
   return { id, ...(question ? { question } : {}), options, ...(tabs ? { tabs } : {}), ...(tab === undefined ? {} : { tab }) };
 }
 

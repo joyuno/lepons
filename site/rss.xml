@@ -6,7 +6,14 @@
     <atom:link href="https://lepons.app/rss.xml" rel="self" type="application/rss+xml"/>
     <description>여러 PC의 AI 코딩 세션(Claude Code, Codex 등)을 한 화면에서 보고 폰으로 이어서 답하는 무료 앱 Lepons의 소식이에요.</description>
     <language>ko</language>
-    <lastBuildDate>Sat, 28 Nov 2026 15:30:00 +0900</lastBuildDate>
+    <lastBuildDate>Tue, 01 Dec 2026 18:00:00 +0900</lastBuildDate>
+    <item>
+      <title>Lepons 1.13.0: AI 계정 여러 개, 한도에 걸리면 다음 계정으로, 옆 칸에 열기</title>
+      <link>https://lepons.app/#download</link>
+      <guid isPermaLink="false">lepons-1.13.0</guid>
+      <pubDate>Tue, 01 Dec 2026 18:00:00 +0900</pubDate>
+      <description>Claude 계정을 여러 개 등록해 두면 사용 한도에 걸렸을 때 다음 계정으로 넘어가 같은 대화를 이어 가요. Codex·Grok은 일반 로그인, Cursor는 API 키로 여러 계정을 써요. 사용량은 계정마다 따로 보여요. 다른 AI로 넘길 때는 지금까지의 작업을 파일로 정리해 넘기고, 파일은 우클릭으로 AI 옆 칸에 열어요. 세로 모니터에서도 목록을 편 채 화면을 나눌 수 있고, 설정은 7개 탭으로 정리했어요.</description>
+    </item>
     <item>
       <title>Lepons 1.12.0: 대화 화면(베타), 고쳐서 허용하는 승인 창, 폰 앱 1.0.7</title>
       <link>https://lepons.app/#download</link>

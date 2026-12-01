@@ -1,16 +1,16 @@
 import { app, BrowserWindow, clipboard, dialog, ipcMain, Menu, nativeTheme, powerMonitor, safeStorage, screen, shell, type MenuItemConstructorOptions } from "electron";
 import { randomUUID } from "node:crypto";
-import { existsSync, readFileSync, writeFileSync, watch as fsWatch } from "node:fs";
+import { copyFileSync, existsSync, mkdirSync, readFileSync, statSync, symlinkSync, writeFileSync, watch as fsWatch } from "node:fs";
 import { chmod, lstat, mkdir, mkdtemp, readdir, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { exec, execFile, spawn } from "node:child_process";
 import { homedir, hostname, tmpdir, userInfo } from "node:os";
-import { dirname, join, normalize } from "node:path";
+import { dirname, join, normalize, sep } from "node:path";
 import { StringDecoder } from "node:string_decoder";
 
 import { NodeSession } from "../ssh/session.ts";
 import { LocalSession } from "../session/local.ts";
 import { localMachine, machineFor, type Changed, type Machine } from "../machine/machine.ts";
-import { execInPty, probeCapabilities, runRemote, runRemoteStatus } from "../ssh/capabilities.ts";
+import { execInPty, probeCapabilities, probeTimeoutMs, readTmuxVersion, runRemote, runRemoteStatus, tmuxVersions } from "../ssh/capabilities.ts";
 import { agents, agentSpec, delegateAgents, envPrefix, isAgentKind, isConversationId, botDenyFlag, launchFlags, launchResume, mcpCommandAgents, mcpFileAgents, mcpFileWith, mcpRegisterScript, mcpUnregisterScript, resumeLine, startQuestion, toolsBridgeAgents, typeWhenSettled, usageLimitAgents, withUpdate, type Executor, type Resume } from "../agent/agents.ts";
 import { ExecutorCheckError, localLaunch, localProbe } from "../agent/delegate.ts";
 import { approveInDialog, removeBot, saveBot, schedulesInstead, type BotDeps, type BotInput } from "./bots.ts";
@@ -20,10 +20,10 @@ import { parseAutomationRows, parseCloudList, type CodexCloudTask } from "../age
 import { controlOsJob, describeLines, editOsJob, listOsJobs, osJobName, parseDescribed, type DescribeItem, type OsJob, type OsJobApprove } from "../agent/os-jobs.ts";
 import { describeWhen, installSchedule, NO_SESSION, parseWhen, readSchedule, removeSchedule, runLog, runLogs, scheduleTextProblem, setPaused, type ScheduleInfo, type When } from "../agent/schedule.ts";
 import { pushTitle } from "../phone/push.ts";
-import { freshWindowsPath, loginReply, loginWatch, outputTail, regValue, sudoAsks, tmuxInstallLine } from "../agent/install.ts";
+import { freshWindowsPath, installBlock, installLine, loginReply, loginWatch, outputTail, regValue, sudoAsks, tmuxInstallLine } from "../agent/install.ts";
 import { suggestShares, type Manifests } from "../repo/suggest.ts";
 import { agentSettled as settledIn, recordLook, confirmGone, spacedLooks, type AgentProbe } from "../session/agent-life.ts";
-import { parseTmuxScroll, tmuxCommand, tmuxKillCommand, tmuxScope, tmuxScrollCommand, tmuxSessionName } from "../session/tmux.ts";
+import { parseTmuxScroll, tmuxCommand, tmuxKillCommand, tmuxLoginCommand, tmuxScope, tmuxScrollCommand, tmuxSessionName } from "../session/tmux.ts";
 import type { Session, SessionState } from "../session/state.ts";
 import type { BrowseResult } from "../browse/types.ts";
 import { openForwardTunnel, openReverseTunnel, type Tunnel } from "../ssh/tunnel.ts";
@@ -47,7 +47,7 @@ import { leponsIdentityName } from "../ssh/ssh-config.ts";
 import { checkForUpdate, type UpdateCheck } from "./update-check.ts";
 import { downloadVerified, installerArgs } from "./self-update.ts";
 import { appBundleOf, macSwapArgs, stageMacApp } from "./mac-update.ts";
-import { swapArgs, unpackPatch } from "./app-patch.ts";
+import { authenticodeOf, patchTrusted, runPatchExe, swapArgs, unpackPatch } from "./app-patch.ts";
 import { failedTry, joinRunning, olderThanTunnel, type Outage } from "./share-outage.ts";
 import { dialogRequest, replyIndex } from "./app-dialog.ts";
 import { ALWAYS, ONCE, REFUSE, approveDelegation, instructionsPreview } from "./delegate-approval.ts";
@@ -114,12 +114,14 @@ import {
   type MakeFileResult,
   type RepoConfig,
   type RepoKind,
+  type SessionWorkflow,
   type SessionWorkflowResult,
   type SettingsAction,
   type AgentLoginStart,
   type SettingsInfo,
   type ShareStatus,
   type TmuxInstallResult,
+  type AgentInstallResult,
   type WorktreeDiff,
 } from "../shared/ipc.ts";
 import { heldPictures, parseTranscript, projectSlug, transcriptDir, transcriptId } from "../workflow/transcript.ts";
@@ -130,11 +132,12 @@ import { codexModelList, codexRecordFromDb, earlierOnly, parseCodexRollout, rece
 import { answerOfRun, recordsBefore } from "./bot-answer.ts";
 import { PHONE_EVENTS } from "../phone/contract.ts";
 import { parseOpencodeExport } from "../workflow/opencode.ts";
-import { handoffPrompt } from "../workflow/handoff.ts";
+import { handoffFile, handoffPrompt } from "../workflow/handoff.ts";
+import { ACCOUNT_TAG_ENV, CONFIG_ENV, DEFAULT_LOGIN, firstReady, HOME_DIR, isAccountAgent, isLoginAccount, LOGIN_AGENTS, TOKEN_ENV, limitUntil, loginDir, loginDirScript, nextAccount, SHARED_DIRS, SHARED_FILES, SIGN_IN_RETRY_MS, spentNow, type AccountAgent } from "../agent/claude-accounts.ts";
 import { readTurn } from "../workflow/turn.ts";
 import { isTerminalReport, type TurnEnd } from "../shared/status.ts";
 import { dropFolder } from "../shared/term-paths.ts";
-import { agySettingsFile, agyStatusLineWith, agyUsageFile, asStatusLineInput, claudeAskHookSettings, claudeStatusLineSettings, claudeUsageFile, localUsage, newestUsage, parseUsageCommand, UsageGate, ownStatusLine, readRemoteUsage, remoteStatusLineFile, remoteUsageScript, splitRemoteUsage, statusLineSettings, type Usage } from "../agent/usage.ts";
+import { accountOfUsageFile, agySettingsFile, agyStatusLineWith, agyUsageFile, asStatusLineInput, claudeAskHookSettings, claudeStatusLineSettings, claudeUsageFile, localUsage, newestUsage, parseUsageCommand, UsageGate, ownStatusLine, readRemoteUsage, remoteStatusLineFile, remoteUsageScript, splitRemoteUsage, statusLineSettings, type Usage } from "../agent/usage.ts";
 import { collectTokenStats, type TokenStats } from "../agent/token-stats.ts";
 import { mergeTokenStats, remoteTokenStats, remoteUsageCommand } from "../agent/remote-token-stats.ts";
 import { codexWatchList, TranscriptWatchers, watchRemoteRecord, type TranscriptTarget, type WatchHandle } from "./transcript-watch.ts";
@@ -345,6 +348,23 @@ const sessionExecutor = new Map<string, Executor>();
 const agentGone = new Set<string>();
 /** `<node>::<agent>` pairs whose CLI the first session of this run updated. */
 const updatedThisRun = new Set<string>();
+/**
+ * Each PC's tmux version, asked again over its login shell and saved when it changed: a tmux upgraded since (or a PC
+ * added before Lepons asked) gets the start line for what it is now. An rc that hangs costs the timeout once a run.
+ */
+const tmuxVersionOf = tmuxVersions(
+  async (id) => {
+    const node = nodes.list().find((one) => one.id === id);
+    if (node?.kind !== "ssh") return undefined;
+    const reply = await machineOf(node).run("tmux -V", { login: true, timeoutMs: probeTimeoutMs });
+    const current = nodes.list().find((one) => one.id === id);
+    return current?.kind === "ssh" && current.destination === node.destination ? readTmuxVersion(reply?.output ?? "") : undefined;
+  },
+  (id, version) => {
+    const saved = nodes.list().find((one) => one.id === id);
+    if (saved?.kind === "ssh" && saved.tmuxVersion !== version) nodes.save({ ...saved, tmuxVersion: version });
+  },
+);
 
 /**
  * fs.watch on a directory that does not exist yet throws synchronously
@@ -647,6 +667,18 @@ let localStatusLine: string | undefined;
 const llmLaunches = new Map<string, LlmLaunch>();
 /** A Codex session's model picked in the chat (codexModelList's slug), for its launch and relaunches; none: Codex's own default. */
 const modelLaunches = new Map<string, string>();
+/** The Claude account each folder's session runs on (agent/claude-accounts.ts): a token's key id, "" for the PC's own login. */
+const claudeAccountOf = new Map<string, string>();
+/** The accounts that hit their limit in a folder while it moves on through them; a new start clears them. */
+const claudeSpent = new Map<string, Set<string>>();
+/**
+ * Folders whose next start is the move to another account (claudeSwitch), and when it was asked: that start keeps
+ * the account picked. A move whose restart never got that far (unreachable, not installed) is let go after a minute.
+ */
+const claudeMoving = new Map<string, number>();
+/** A folder's Claude token on its way to the session, as 내 LLM's key goes (llm-host.ts secretLaunch). */
+const accountLaunches = new Map<string, LlmLaunch>();
+const CLAUDE_TOKEN_ENV = "CLAUDE_CODE_OAUTH_TOKEN";
 let llmHost: LlmHost | undefined;
 
 function usageFlag(node: NodeConfig, shell: "posix" | "cmd"): string {
@@ -708,7 +740,9 @@ async function retarget(node: Extract<NodeConfig, { kind: "ssh" }>, next: string
     const resolved = resolveIdentity(next);
     return resolved.ok ? connectHint(probe.reason, probe.detail, resolved.identity.host, resolved.identity.port) : probe.detail;
   }
-  nodes.save(moved);
+  // And another tmux, for the start line.
+  const { tmuxVersion } = probe.capabilities;
+  nodes.save({ ...moved, ...(tmuxVersion !== undefined ? { tmuxVersion } : {}) });
   // Another address may answer with another key: ask about it afresh.
   refusedHostKeys.dropPrefix(`${node.id} `);
   // And may be another machine: its delegated tasks are asked about again too.
@@ -802,7 +836,7 @@ function launchLine(
   bot = false,
 ): string | undefined {
   const spec = agentSpec(node.agent);
-  const llm = node.agent === "opencode" ? llmLaunches.get(scope) : undefined;
+  const llm = node.agent === "opencode" ? llmLaunches.get(scope) : isAccountAgent(node.agent) && !plain ? accountLaunches.get(scope) : undefined;
   const model = node.agent === "codex" ? modelLaunches.get(scope) : undefined;
   // The deny flag must stay last: Claude's --disallowedTools is variadic and would swallow any positional argument after it.
   const extra = (shell: "posix" | "cmd") => [usageFlag(node, shell), llm?.flags ?? "", model ? `-m ${model}` : "", botDenyFlag(spec, shell, bot)].filter((flag) => flag !== "").join(" ");
@@ -827,12 +861,12 @@ function launchLine(
   // The key is read from its file into this line's own subshell, and the file removed: it is never on the line, nor left in the login shell.
   const keyFile = llm?.keyFile;
   const keyed = (line: string | undefined): string | undefined =>
-    line === undefined || keyFile === undefined ? line : `( export ${LLM_KEY_ENV}="$(cat ${posixQuote(keyFile)} 2>/dev/null; rm -f ${posixQuote(keyFile)})"; ${line} )`;
+    line === undefined || keyFile === undefined ? line : `( export ${llm?.keyEnv ?? LLM_KEY_ENV}="$(cat ${posixQuote(keyFile)} 2>/dev/null; rm -f ${posixQuote(keyFile)})"; ${line} )`;
   // The update goes before tmux, not inside it: a reattach ignores the
   // command it is handed, and a run's first session is often one.
   // tmux's selection in the terminal's selection colour (renderer terminalTheme), as of this attach.
   const selection = nativeTheme.shouldUseDarkColors ? "#264f78" : "#add6ff";
-  if (node.useTmux) return launch(tmuxCommand(tmuxSessionName(tmuxScope(scope, plain ? "shell" : node.agent)), cwd, keyed(agentLine(withEnv, "posix")), selection), "posix");
+  if (node.useTmux) return launch(tmuxCommand(tmuxSessionName(tmuxScope(scope, plain ? "shell" : node.agent)), cwd, keyed(agentLine(withEnv, "posix")), { selection, version: node.tmuxVersion, nested: t("tmux.nested") }), "posix");
   return launch(keyed(agentLine(withEnv, "posix")), "posix");
 }
 
@@ -859,19 +893,20 @@ function buildSession(
         ...(cwd ? { cwd } : {}),
         command,
         // The key, for 내 LLM: in this terminal's environment, never on its line.
-        env: { ...sessionEnvFor(node), ...(node.agent === "opencode" && !plain ? llmLaunches.get(scope)?.env : undefined) },
+        env: { ...sessionEnvFor(node), ...(node.agent === "opencode" && !plain ? llmLaunches.get(scope)?.env : isAccountAgent(node.agent) && !plain ? accountLaunches.get(scope)?.env : undefined) },
       }),
       survives: false,
     };
   }
   if (node.useTmux) {
     // tmux owns the working directory here; passing cwd as well would run the
-    // cd against the outer shell and then be discarded on attach.
+    // cd against the outer shell and then be discarded on attach. The line is
+    // the login shell's command, never typed (tmuxLoginCommand).
     return {
       session: new NodeSession({
         ...sshOptions(node),
         term,
-        command: command!,
+        ptyCommand: tmuxLoginCommand(command!),
       }),
       survives: true,
     };
@@ -1232,7 +1267,20 @@ const delegations: DelegationInfo[] = [];
  * goes over stdin locally to sidestep cmd.exe quoting entirely.
  */
 async function runDelegated(node: NodeConfig, repoPath: string, instructions: string): Promise<string> {
-  return machineOf(node).delegate(node.agent, repoPath, instructions, { ...sanitizedEnv(), ...sessionEnvFor(node) });
+  return machineOf(node).delegate(node.agent, repoPath, instructions, { ...sanitizedEnv(), ...sessionEnvFor(node), ...await delegateAccountEnv(node) });
+}
+
+/**
+ * A delegated Claude run here goes on the first account not at its limit, as a new session would.
+ * ponytail: a token here only; a run on another PC, or a login of its own, uses that PC's own login.
+ */
+async function delegateAccountEnv(node: NodeConfig): Promise<Record<string, string>> {
+  if (node.kind !== "local" || node.agent !== "claude" || !llmHost) return {};
+  const accounts = llmHost.accounts("claude");
+  const id = firstReady(accounts.order, spentNow(accounts.spent, Date.now()));
+  if (id === DEFAULT_LOGIN || isLoginAccount(id)) return {};
+  const launch = await llmHost.secretLaunch(node, id, CLAUDE_TOKEN_ENV);
+  return typeof launch === "string" ? {} : { ...launch.env, [ACCOUNT_TAG_ENV]: id };
 }
 
 /**
@@ -2330,15 +2378,15 @@ app.whenReady().then(() => {
   /** A bot's name from the slug in its session key: its preamble, and so its records, carry the name. */
   const botNameOf = (nodeId: string, repoId: string, slug: string): string | undefined =>
     bots.list().find((one) => one.nodeId === nodeId && one.repoId === repoId && botSlug(one.name) === slug)?.name;
-  const workflowOf = async (nodeId: string, repoId: string, full = false, before?: number, bot?: string): Promise<SessionWorkflowResult> => {
+  const workflowOf = async (nodeId: string, repoId: string, full = false, before?: number, bot?: string, as?: AgentKind): Promise<SessionWorkflowResult> => {
     const node = nodes.list().find((candidate) => candidate.id === nodeId);
     const repo = node?.repos.find((candidate) => candidate.id === repoId);
     if (!node || !repo) return { ok: false, reason: "no_transcript" };
     // Each agent's own record, picked by what this session launched with --
     // not what the node is configured for. Without that, a repository that
     // once ran Claude serves that old jsonl as the running Codex session's.
-    // A bot's session has its own executor entry.
-    const executor = sessionExecutor.get(sessionKey(nodeId, repoId, false, bot)) ?? node.agent;
+    // A bot's session has its own executor entry. `as`: that AI's record, asked for by name (a handoff from it).
+    const executor = as ?? sessionExecutor.get(sessionKey(nodeId, repoId, false, bot)) ?? node.agent;
     const format = executor === "shell" ? null : agentSpec(executor).can.transcript;
     // Reading another agent's record would narrate some other session's work.
     if (format === null) return { ok: false, reason: "no_transcript" };
@@ -2415,11 +2463,31 @@ app.whenReady().then(() => {
     const held = await machineOf(node).claudeRecord(folder, 2_000_000);
     return typeof held === "object" ? transcriptId(held.text) : undefined;
   };
+  /**
+   * The line for the new AI, the whole of the handoff written first to the folder's .lepons/handoff.md on its own
+   * machine (handoffFile); a folder that cannot be written to gets the one-line summary as before.
+   */
+  const handoffLine = async (node: NodeConfig, folder: string, workflow: SessionWorkflow, from: string, since?: number): Promise<string | undefined> => {
+    const whole = handoffFile(workflow, from, t, since);
+    if (!whole) return undefined;
+    const machine = machineOf(node);
+    const dir = `${folder.replace(/\/+$/, "")}/.lepons`;
+    const written = await machine.makeDirs(dir).then(() => machine.overwrite(`${dir}/handoff.md`, whole)).catch(() => undefined);
+    // The conversation's own words are not for the repository: kept out of git unless the folder already decided.
+    if (written?.ok) void machine.create(`${dir}/.gitignore`, "handoff.md\n").catch(() => undefined);
+    return handoffPrompt(workflow, from, t, since, written?.ok ? ".lepons/handoff.md" : undefined);
+  };
   // What another AI is told to carry on this folder's conversation; read before the old one is replaced.
-  ipcMain.handle(channels.handoffText, async (_event, nodeId: string, repoId: string, to?: unknown): Promise<Handoff> => {
+  ipcMain.handle(channels.handoffText, async (_event, nodeId: string, repoId: string, to?: unknown, asked?: unknown): Promise<Handoff> => {
     const node = nodes.list().find((candidate) => candidate.id === nodeId);
     const repo = node?.repos.find((candidate) => candidate.id === repoId);
     const key = sessionKey(nodeId, repoId);
+    // Another AI's talk for the one running now to take up ("Claude 대화 이어받기"): its summary only, nothing moves.
+    if (node && repo && isAgentKind(asked)) {
+      const read = await workflowOf(nodeId, repoId, false, undefined, undefined, asked).catch(() => undefined);
+      const text = read?.ok ? await handoffLine(node, repo.path, read.workflow, agents[asked].short) : undefined;
+      return text ? { text } : {};
+    }
     const from = sessionExecutor.get(key) ?? node?.agent;
     if (!node || !repo || !isAgentKind(from)) return {};
     // Moving the chat: the conversation it leaves is kept to come back to, if its AI can be pointed back at it.
@@ -2434,7 +2502,7 @@ app.whenReady().then(() => {
     if (id !== undefined) leftChats.set(key, left.set(from, { id, at: Date.now() }));
     else if (moving) left.delete(from);
     // Two minutes before the switch: a remote machine's clock, which stamps its record, may run behind this one's.
-    const text = read?.ok ? handoffPrompt(read.workflow, agents[from].short, t, back && back.at - 2 * 60_000) : undefined;
+    const text = read?.ok ? await handoffLine(node, repo.path, read.workflow, agents[from].short, back && back.at - 2 * 60_000) : undefined;
     return { ...(text ? { text } : {}), ...(back ? { resume: back.id } : {}) };
   });
   ipcMain.handle(channels.codexModels, async (_event, nodeId: string) => {
@@ -2584,7 +2652,7 @@ app.whenReady().then(() => {
   let usageSoon: ReturnType<typeof setTimeout> | undefined;
   try {
     const homeWatch = fsWatch(homedir(), { persistent: false }, (_event, name) => {
-      if (name !== null && name !== claudeUsageFile && name !== agyUsageFile) return;
+      if (name !== null && accountOfUsageFile(name) === undefined && name !== agyUsageFile) return;
       clearTimeout(usageSoon);
       usageSoon = setTimeout(() => void readUsage("local"), 500);
     });
@@ -3603,6 +3671,7 @@ app.whenReady().then(() => {
         ...draft,
         // A probe the shell never finished keeps what an earlier one learned.
         useTmux: probe.shellRead || existing?.kind !== "ssh" ? probe.capabilities.tmux : existing.useTmux,
+        ...(probe.capabilities.tmuxVersion !== undefined ? { tmuxVersion: probe.capabilities.tmuxVersion } : {}),
         home: probe.capabilities.home || (existing?.home ?? ""),
         ...(probe.capabilities.windows ? { windows: true } : {}),
         // Added again without extra addresses (an import): the ones it had stay.
@@ -3661,7 +3730,8 @@ app.whenReady().then(() => {
     if (node.kind !== "ssh") return false;
     const probe = await probeCapabilities(sshOptions(node));
     if (!probe.ok || !probe.shellRead) return node.useTmux;
-    if (probe.capabilities.tmux !== node.useTmux) nodes.save({ ...node, useTmux: probe.capabilities.tmux });
+    const { tmuxVersion } = probe.capabilities;
+    if (probe.capabilities.tmux !== node.useTmux || tmuxVersion !== node.tmuxVersion) nodes.save({ ...node, useTmux: probe.capabilities.tmux, ...(tmuxVersion !== undefined ? { tmuxVersion } : {}) });
     return probe.capabilities.tmux;
   });
   // tmux installed in a PTY nobody sees, as the AI accounts tab's sign-in runs:
@@ -3718,6 +3788,57 @@ app.whenReady().then(() => {
       });
       ran.channel.on("close", (code: number | null) => finish(code === 0));
     });
+  });
+  // An agent installed over SSH with no terminal at all, so sudo cannot ask for a password (and one that asks anyway
+  // ends the run): its official user-space installer, the line the guide shows. Its last line goes to the window as it
+  // prints; done, a fresh login shell must find it, as a session's will.
+  ipcMain.handle(channels.installAgent, async (event, nodeId: string, agent: unknown): Promise<AgentInstallResult> => {
+    const node = requireNode(nodeId);
+    if (node.kind !== "ssh" || node.windows === true || !isAgentKind(agent)) return { ok: false, why: "failed", tail: [] };
+    // In the same map as tmux's, so quitting stops it too.
+    const id = `${nodeId}\0${agent}`;
+    if (tmuxInstalls.has(id)) return { busy: true };
+    let stopped = false;
+    tmuxInstalls.set(id, () => { stopped = true; });
+    // A login shell, not an interactive one: with no terminal that one only adds "no job control" lines.
+    const ran = await execInPty(sshOptions(node), `"$SHELL" -lc ${posixQuote(installLine(agent, "posix"))} < /dev/null 2>&1`, false).catch(() => undefined);
+    if (!ran || stopped) {
+      ran?.end();
+      tmuxInstalls.delete(id);
+      return { ok: false, why: ran ? "failed" : "unreachable", tail: [] };
+    }
+    let output = "";
+    const code = await new Promise<number>((resolve) => {
+      let over = false;
+      let toldAt = 0;
+      const finish = (exit: number) => {
+        if (over) return;
+        over = true;
+        clearTimeout(timer);
+        tmuxInstalls.delete(id);
+        ran.end();
+        resolve(exit);
+      };
+      const timer = setTimeout(() => finish(1), 10 * 60_000);
+      tmuxInstalls.set(id, () => finish(1));
+      ran.channel.setEncoding("utf8");
+      ran.channel.on("data", (chunk: string) => {
+        output = (output + chunk).slice(-65536);
+        if (sudoAsks(output)) return finish(1);
+        const last = outputTail(output, 1)[0];
+        if (last === undefined || Date.now() - toldAt < 250 || event.sender.isDestroyed()) return;
+        toldAt = Date.now();
+        event.sender.send(channels.installProgress, nodeId, agent, last.slice(0, 160));
+      });
+      ran.channel.on("close", (exit: number | null) => finish(exit ?? 1));
+    });
+    if (code !== 0) {
+      const block = installBlock(output);
+      if (block === undefined) return { ok: false, why: "failed", tail: outputTail(output) };
+      return "sudo" in block ? { ok: false, why: "sudo", tail: [] } : { ok: false, why: "missing", tool: block.missing, tail: [] };
+    }
+    const found = await machineOf(node).run(agentSpec(agent).versionCommand, { login: true, timeoutMs: probeTimeoutMs });
+    return found?.code === 0 && found.output.trim() !== "" ? { ok: true } : { ok: false, why: "notFound", tail: [] };
   });
 
   // A grant names a folder by node and path, so one left behind would share
@@ -4103,6 +4224,132 @@ app.whenReady().then(() => {
     watch.start();
   });
 
+  /**
+   * The token a folder's Claude starts with: none for the PC's own login. A start that is not a move to the next
+   * account (claudeSwitch) begins from the top of the order again, so a spent account is tried again once it is
+   * back. A token removed meanwhile falls back to the PC's own login.
+   */
+  /**
+   * A login of its own's config folder on `node`, made ready to start in: the PC's conversations and setup linked
+   * in (shared, so a move between accounts resumes the same talk), its login and account state its own. Returns the
+   * folder as that PC spells it, or undefined when it could not be made.
+   */
+  const loginFolder = async (agent: AccountAgent, node: NodeConfig, id: string): Promise<string | undefined> => {
+    if (node.kind === "local") {
+      const dir = loginDir(agent, homedir(), id).replace(/\//g, sep);
+      try {
+        const own = join(homedir(), HOME_DIR[agent]);
+        mkdirSync(dir, { recursive: true });
+        // The conversations made where missing, the rest linked only where the PC has them (loginDirScript).
+        mkdirSync(join(own, SHARED_DIRS[agent][0]!), { recursive: true });
+        for (const name of SHARED_DIRS[agent]) {
+          // A junction needs no admin on Windows, as a folder symlink would.
+          if (existsSync(join(own, name)) && !existsSync(join(dir, name))) symlinkSync(join(own, name), join(dir, name), process.platform === "win32" ? "junction" : "dir");
+        }
+        for (const name of SHARED_FILES[agent]) {
+          if (!existsSync(join(own, name))) continue;
+          // ponytail: Windows copies the person's files in at each start (a file link needs Developer Mode), so what an
+          // account's session changes there stays in its folder; symlink them where Developer Mode can be assumed.
+          if (process.platform === "win32") {
+            const there = join(dir, name);
+            if (!existsSync(there) || statSync(join(own, name)).mtimeMs > statSync(there).mtimeMs) copyFileSync(join(own, name), there);
+          }
+          else if (!existsSync(join(dir, name))) symlinkSync(join(own, name), join(dir, name));
+        }
+        return dir;
+      } catch {
+        return undefined;
+      }
+    }
+    if (node.kind !== "ssh") return undefined;
+    const dir = loginDir(agent, node.home, id);
+    const made = await machineOf(node).run(loginDirScript(agent, dir), { timeoutMs: 15_000 }).catch(() => undefined);
+    return made?.code === 0 ? dir : undefined;
+  };
+  /**
+   * The account a folder's Claude or Codex starts on, as its launch: the env (and flags) that point it there, or
+   * none for the PC's own login. A start that is not a move to the next account (accountSwitch) begins with the
+   * first account not at its limit; a token removed meanwhile falls back to the PC's own login.
+   */
+  const accountLaunch = async (agent: AccountAgent, key: string, node: NodeConfig, mayReattach: boolean): Promise<LlmLaunch | "unreachable" | undefined> => {
+    if (!llmHost) return undefined;
+    const moving = (claudeMoving.get(key) ?? 0) > Date.now() - 60_000;
+    claudeMoving.delete(key);
+    // A tmux session reattached goes on with the account it runs on: the order starts again only with a new one.
+    // ponytail: after an app restart that account is not known here (kept in memory); the next limit then moves on from the top.
+    if (!moving && !mayReattach) {
+      claudeAccountOf.delete(key);
+      claudeSpent.delete(key);
+    }
+    const accounts = llmHost.accounts(agent);
+    let account = claudeAccountOf.get(key) ?? firstReady(accounts.order, spentNow(accounts.spent, Date.now()));
+    let launch: LlmLaunch | "unreachable" | undefined;
+    if (isLoginAccount(account) && LOGIN_AGENTS.includes(agent)) {
+      const dir = await loginFolder(agent, node, account);
+      if (!dir) return "unreachable";
+      const env: Record<string, string> = { [CONFIG_ENV[agent]]: dir, ...(agent === "claude" ? { [ACCOUNT_TAG_ENV]: account } : {}) };
+      // Lepons' own MCP server, registered in the PC's own ~/.claude.json: handed to this config folder by file.
+      const mcp = agent === "claude" ? await leponsMcpFile(node, dir) : undefined;
+      launch = { flags: mcp ? `--mcp-config ${node.kind === "local" && process.platform === "win32" ? `"${mcp}"` : posixQuote(mcp)}` : "", env };
+    } else if (account !== DEFAULT_LOGIN && TOKEN_ENV[agent]) {
+      // A key from 내 API 키 in the AI's own variable: Claude's setup-token, Cursor's user API key.
+      const token = await llmHost.secretLaunch(node, account, TOKEN_ENV[agent]!);
+      if (token === "nokey") account = DEFAULT_LOGIN;
+      else launch = token === "unreachable" ? token : { ...token, env: { ...token.env, ...(agent === "claude" ? { [ACCOUNT_TAG_ENV]: account } : {}) } };
+    } else if (account !== DEFAULT_LOGIN) {
+      account = DEFAULT_LOGIN;
+    }
+    if (launch === "unreachable") return launch;
+    claudeAccountOf.set(key, account);
+    if (!window.isDestroyed()) window.webContents.send(channels.sessionAccount, key, agent, account);
+    return launch;
+  };
+  /** Lepons' MCP server for a login's own config folder, as a file it is started with; none while the PC shares nothing. */
+  const leponsMcpFile = async (node: NodeConfig, dir: string): Promise<string | undefined> => {
+    const share = shares.get(node.id);
+    const port = node.kind === "local" ? share?.endpoint.port : share?.tunnel?.remotePort;
+    if (!share || port === undefined) return undefined;
+    const body = JSON.stringify({ mcpServers: { lepons: { type: "http", url: `http://127.0.0.1:${port}/`, headers: { Authorization: `Bearer ${share.endpoint.token}` } } } });
+    const file = `${dir}${node.kind === "local" ? sep : "/"}lepons-mcp.json`;
+    if (node.kind === "local") {
+      try {
+        writeFileSync(file, body, { mode: 0o600 });
+        return file;
+      } catch {
+        return undefined;
+      }
+    }
+    return (await machineOf(node).overwrite(file, body).catch(() => ({ ok: false }))).ok ? file : undefined;
+  };
+  /**
+   * A folder's AI moves to its next account: the one it is on is marked spent -- until its limit resets, as its own
+   * reading says, or for an hour when its sign-in failed -- and the next not spent goes on with the same talk.
+   */
+  ipcMain.handle(channels.claudeSwitch, async (_event, nodeId: string, repoId: string, why?: unknown): Promise<{ resume?: string; account: string } | { none: true }> => {
+    const node = nodes.list().find((candidate) => candidate.id === nodeId);
+    const repo = node?.repos.find((candidate) => candidate.id === repoId);
+    if (!node || !repo || !llmHost) return { none: true };
+    const key = sessionKey(nodeId, repoId);
+    const executor = sessionExecutor.get(key);
+    const agent: AccountAgent = isAccountAgent(executor) ? executor : "claude";
+    const accounts = llmHost.accounts(agent);
+    const now = claudeAccountOf.get(key) ?? firstReady(accounts.order, spentNow(accounts.spent, Date.now()));
+    const usage = newestUsage([...lastUsage.values()]);
+    // This account's own reading only: another account's full window says nothing of when this one is back.
+    // Grok and Cursor leave no reading Lepons can attribute: theirs is the five-hour default, never another AI's window.
+    const reading = agent === "claude" ? usage.claudeByAccount?.[now] : agent === "codex" ? usage.codex : undefined;
+    llmHost.markSpent(agent, now, why === "auth" ? Date.now() + SIGN_IN_RETRY_MS : limitUntil(reading, Date.now()));
+    const spent = claudeSpent.get(key) ?? new Set<string>();
+    claudeSpent.set(key, spent.add(now));
+    const next = nextAccount(accounts.order, now, new Set([...spent, ...spentNow(llmHost.accounts(agent).spent, Date.now())]));
+    if (next === undefined) return { none: true };
+    claudeAccountOf.set(key, next);
+    claudeMoving.set(key, Date.now());
+    // Every account shares the PC's conversations: the next one goes on with this very talk.
+    const resume = await conversationOf(node, repo.path, agent).catch(() => undefined);
+    return { ...(resume ? { resume } : {}), account: next };
+  });
+
   // Shared by openSession (reattach if possible) and restartSession (drop
   // the remote tmux session first, so this always starts a fresh agent).
   const openOrRestartNow = async (
@@ -4141,6 +4388,15 @@ app.whenReady().then(() => {
     if (!sessionExecutor.has(key)) sessionExecutor.set(key, plain ? "shell" : node.agent);
     const ready = await machineOf(node).ready();
     if (!ready.ok) return { kind: "closed", reason: "auth_failed", detail: ready.reason };
+    // The start line is built for the PC's tmux (tmuxCommand), asked again at every open: waited for only when none
+    // is known yet, else it is read meanwhile and the next open uses it.
+    if (node.kind === "ssh" && node.useTmux) {
+      const ask = tmuxVersionOf.ask(nodeId);
+      if (node.tmuxVersion === undefined && !tmuxVersionOf.unread(nodeId)) {
+        const tmuxVersion = await ask;
+        if (tmuxVersion !== undefined) node.tmuxVersion = tmuxVersion;
+      }
+    }
     const folder = node.repos.find((r) => r.id === repoId)?.path;
     // A model pick goes on with the folder's own Codex conversation, by its id: `fork --last` may take a bot's run
     // there, or another terminal's. `--last` only when no id can be read.
@@ -4185,6 +4441,11 @@ app.whenReady().then(() => {
     if (llm === "unreachable" || llm === "nokey") return { kind: "closed", reason: "spawn_failed", detail: t(llm === "nokey" ? "llm.nokeyOpen" : "llm.unreachable") };
     if (llm) llmLaunches.set(key, llm);
     else llmLaunches.delete(key);
+    // Claude and Codex run on the account the order puts first not at its limit, or the one a limit moved them to; bots too.
+    const account = !plain && isAccountAgent(node.agent) && llmHost ? await accountLaunch(node.agent, key, node, !fresh && node.kind === "ssh" && node.useTmux) : undefined;
+    if (account === "unreachable") return { kind: "closed", reason: "unreachable", detail: t("accounts.tokenUnreachable") };
+    if (account) accountLaunches.set(key, account);
+    else accountLaunches.delete(key);
     // Only a name Codex lists, nothing a shell or Codex's own flags would read as more.
     if (model !== undefined && /^\w[\w.:-]*$/.test(model)) modelLaunches.set(key, model);
     else if (fresh) modelLaunches.delete(key);
@@ -4217,13 +4478,38 @@ app.whenReady().then(() => {
     screens.set(key, screen);
     if (survives) survivesDisconnect.add(key);
     else survivesDisconnect.delete(key);
+    // What main types into a person's session by itself goes in only while nobody has typed into it since `from`, nor
+    // in the last 3 s (main cannot tell their keys from Lepons' own); else it goes to the window, which waits until they
+    // stop (auto-type.ts, main.ts typeHandoff). A bot's session keeps its own rules.
+    const openedAt = Date.now();
+    const nobodyTypedSince = (from: number) => () => {
+      const at = lastInputAt.get(key) ?? -Infinity;
+      return at < from && Date.now() - at >= 3000;
+    };
+    const handBack = (text: string) => ({ ms: 20_000, gaveUp: () => void (!window.isDestroyed() && window.webContents.send(channels.handoffHeld, key, text)) });
+    const typeFork = (fork: string, from: number) =>
+      bot === undefined ? typeWhenSettled(session, fork, 1500, undefined, nobodyTypedSince(from), undefined, handBack(fork)) : typeWhenSettled(session, fork);
     const watch = !plain && (node.kind === "local" || node.useTmux) ? {
       node,
       tmux: node.kind === "ssh" ? tmuxSessionName(tmuxScope(key, node.agent)) : undefined,
       notBefore: Infinity,
-      // Typed where it was left, its last conversation continued, as opening offers.
+      // SSH tmux reopens its command channel: an rc may have attached the old one to another AI.
       start: () => void (async () => {
+        if (node.kind === "ssh" && node.useTmux) {
+          await openOrRestart(nodeId, repoId, screen.cols, screen.rows, false, node.agent, bot === undefined, bypass, terminal,
+            bot === undefined ? undefined : firstPrompt, bot, modelLaunches.get(key));
+          return;
+        }
         // 내 LLM is asked again: its tunnel may have a new port by now, its server be off, or its key file be gone.
+        // A token's key file is read once: another one for the line typed again.
+        // Only a token goes by a file read once; a login of its own's folder stays as it is.
+        const launched = accountLaunches.get(key);
+        if (launched?.keyFile !== undefined && node.kind === "ssh" && llmHost) {
+          // The key's own variable, as it first went (Claude's token, Cursor's API key), never assumed Claude's.
+          const again = await llmHost.secretLaunch(node, claudeAccountOf.get(key) ?? DEFAULT_LOGIN, launched.keyEnv ?? CLAUDE_TOKEN_ENV);
+          if (typeof again === "string") return;
+          accountLaunches.set(key, { ...again, env: { ...again.env, ...launched.env } });
+        }
         if (llmLaunches.has(key) && llmHost) {
           const again = await llmHost.launchFor(key, node);
           if (again === "unreachable" || again === "nokey") return;
@@ -4236,7 +4522,7 @@ app.whenReady().then(() => {
         const goOn = (await plan(bot === undefined, false)).launch;
         session.write(`${back}${launchLine(node, key, cwd, goOn, false, false, bypass === true || bot !== undefined, repo?.label, bot !== undefined)}\r`);
         const fork = agentSpec(node.agent).forkCommand;
-        if (fork) typeWhenSettled(session, fork);
+        if (fork) typeFork(fork, Date.now());
       })(),
     } : undefined;
     if (watch) agentWatch.set(key, watch);
@@ -4274,18 +4560,17 @@ app.whenReady().then(() => {
     // once its screen is up. Not where tmux may have reattached a running
     // agy: that would branch the conversation open there.
     const fork = agentSpec(node.agent).forkCommand;
-    if (fork && resume === true && !plain && !(node.kind === "ssh" && node.useTmux && !fresh)) typeWhenSettled(session, fork);
+    if (fork && resume === true && !plain && !(node.kind === "ssh" && node.useTmux && !fresh)) typeFork(fork, openedAt);
     // A bot's line waits for a look to find its AI up: if that AI never starts, the line would run in the shell.
     // Never once a person has typed there meanwhile: it would land in what they wrote.
     // ponytail: that case keeps a 3 s look going until the session closes; give typeWhenSettled a way to give up if it ever costs.
-    const openedAt = Date.now();
     const botReady = () => agentSettled(key) && (lastInputAt.get(key) ?? -Infinity) < openedAt;
     // Soon after the AI's own sign that its prompt takes words (readyMark); a long quiet where it gives none.
     // A handoff its AI never marks up after a question goes to the window after a while, which types it only over a
     // plain prompt (main.ts typeHandoff); a bot's line waits as before.
     const handoff = firstPrompt?.replace(/\s+/g, " ");
-    const held = bot === undefined && handoff ? { ms: 20_000, gaveUp: () => void (!window.isDestroyed() && window.webContents.send(channels.handoffHeld, key, handoff)) } : undefined;
-    if (handoff && !plain) typeWhenSettled(session, handoff, 3000, startQuestion, bot === undefined ? undefined : botReady, agentSpec(node.agent).readyMark, held);
+    const held = bot === undefined && handoff ? handBack(handoff) : undefined;
+    if (handoff && !plain) typeWhenSettled(session, handoff, 3000, startQuestion, bot === undefined ? nobodyTypedSince(openedAt) : botReady, agentSpec(node.agent).readyMark, held);
     return session.open();
   };
 
@@ -4378,7 +4663,7 @@ app.whenReady().then(() => {
     const move = typeof to === "number" && Number.isFinite(to) ? Math.max(0, Math.round(to)) : undefined;
     const search = typeof find?.text === "string" && find.text !== "" ? { text: find.text, up: find.up !== false } : undefined;
     // Over the pane's own connection: the chat leaves copy mode this way before each line it types (sendFromChat).
-    const command = tmuxScrollCommand(name, move, search);
+    const command = tmuxScrollCommand(name, move, search, node.tmuxVersion);
     return parseTmuxScroll((await openTerminal(node.id, key)?.exec(command)) ?? (await scrollPool.run(node.id, sshOptions(node), command)) ?? "");
   });
 
@@ -4440,10 +4725,17 @@ app.whenReady().then(() => {
     if (release.patch) {
       try {
         await mkdir(dir, { recursive: true });
-        const gz = join(dir, release.patch.name);
-        await downloadVerified(release.patch, gz, progress);
-        const staged = join(process.resourcesPath, "app.asar.new");
-        await unpackPatch(gz, staged);
+        const file = join(dir, release.patch.name);
+        await downloadVerified(release.patch, file, progress);
+        let staged = join(process.resourcesPath, "app.asar.new");
+        if (file.endsWith(".exe")) {
+          // Windows: run only a patch signed as this app is (patchTrusted); else the full installer below.
+          const [mine, theirs] = await Promise.all([authenticodeOf(process.execPath), authenticodeOf(file)]);
+          if (!patchTrusted(mine, theirs)) throw new Error(`patch signature: ${theirs.status}`);
+          staged = await runPatchExe(file, process.resourcesPath);
+        } else {
+          await unpackPatch(file, staged);
+        }
         // The swap runs this executable as Node: Electron's RunAsNode fuse
         // has to stay on, or the archive is never replaced.
         apply = (restart) => {
@@ -4912,7 +5204,11 @@ app.whenReady().then(() => {
   }));
   // A remote PC gets the probe a newly added one gets, in one SSH round:
   // which agents are there, then each installed one's sign-in.
-  const accountsOf = (node: NodeConfig) => machineOf(node).agentAccounts();
+  // This PC's report reads PATH afresh first: an AI installed while Lepons runs is not reported missing until a restart.
+  const accountsOf = async (node: NodeConfig) => {
+    if (node.kind === "local") await refreshWindowsPath();
+    return machineOf(node).agentAccounts();
+  };
   ipcMain.handle(channels.agentAccounts, (_event, nodeId: string) => accountsOf(requireNode(nodeId)));
   // The tab's sign-in on another PC, run in a PTY nobody sees: the address it
   // prints opens in this PC's browser, and a code it asks back for comes from

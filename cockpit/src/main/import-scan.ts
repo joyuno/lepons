@@ -2,11 +2,13 @@ import { closeSync, existsSync, openSync, readdirSync, readFileSync, readSync, s
 import { join } from "node:path";
 
 import type { AgentKind, ImportScan, LocalFind, NodeConfig, RemoteFind } from "../shared/ipc.ts";
-import { parseDestination, resolveHost } from "../ssh/ssh-config.ts";
+import { configHosts, parseDestination, resolveHost } from "../ssh/ssh-config.ts";
 
 /**
  * What can be brought into Lepons from where the operator already works:
- * the remote folders VS Code and Cursor remember connecting to, and the
+ * the remote folders VS Code and Cursor remember connecting to (open windows
+ * and the Remote-SSH extension's per-host history), the PCs ~/.ssh/config
+ * names that neither has a folder on, and the
  * folders Claude Code and Codex have sessions in on this machine, and the
  * folders Cursor's editor lists as recently opened. All of it is read from
  * files those tools keep anyway -- nothing is asked of them, nothing of
@@ -31,22 +33,10 @@ export function remoteFoldersFromStorage(json: string): Array<{ authority: strin
     let authority: string;
     let path: string;
     try {
-      authority = decodeURIComponent(match[1]!);
+      authority = readableAuthority(decodeURIComponent(match[1]!));
       path = decodeURIComponent(match[2] ?? "");
     } catch {
       continue;
-    }
-    // Once a user or port is involved, VS Code writes the authority as
-    // hex-encoded JSON: {"hostName":"…","user":"…","port":…}.
-    if (/^[0-9a-f]+$/i.test(authority) && authority.length % 2 === 0) {
-      try {
-        const decoded = JSON.parse(Buffer.from(authority, "hex").toString("utf8")) as { hostName?: string; user?: string; port?: number };
-        if (decoded.hostName) {
-          authority = `${decoded.user ? `${decoded.user}@` : ""}${decoded.hostName}${decoded.port ? `:${decoded.port}` : ""}`;
-        }
-      } catch {
-        // Not JSON after all: a hostname that merely looks like hex.
-      }
     }
     // A workspace file is not a folder to open a session in.
     if (path === "" || path.endsWith(".code-workspace")) continue;
@@ -57,6 +47,69 @@ export function remoteFoldersFromStorage(json: string): Array<{ authority: strin
   }
   return found;
 }
+
+/**
+ * Once a user or port is involved, VS Code writes the authority as
+ * hex-encoded JSON: {"hostName":"…","user":"…","port":…}. Made `user@host[:port]`.
+ */
+function readableAuthority(authority: string): string {
+  if (!/^[0-9a-f]+$/i.test(authority) || authority.length % 2 !== 0) return authority;
+  try {
+    const decoded = JSON.parse(Buffer.from(authority, "hex").toString("utf8")) as { hostName?: string; user?: string; port?: number };
+    if (decoded.hostName) return `${decoded.user ? `${decoded.user}@` : ""}${decoded.hostName}${decoded.port ? `:${decoded.port}` : ""}`;
+  } catch {
+    // Not JSON after all: a hostname that merely looks like hex.
+  }
+  return authority;
+}
+
+/**
+ * The Remote-SSH extension's own per-host folder history (`folder.history.v1`
+ * in its state.vscdb entry): every host and folder its recent list offers,
+ * including ones no window has open, which storage.json alone misses.
+ */
+export function remoteFoldersFromSshHistory(json: string): Array<{ authority: string; path: string }> {
+  let history: unknown;
+  try {
+    history = (JSON.parse(json) as { "folder.history.v1"?: unknown })["folder.history.v1"];
+  } catch {
+    return [];
+  }
+  if (!history || typeof history !== "object") return [];
+  const found: Array<{ authority: string; path: string }> = [];
+  for (const [raw, paths] of Object.entries(history)) {
+    const authority = readableAuthority(raw);
+    for (const path of Array.isArray(paths) ? paths : []) {
+      if (typeof path === "string" && path.startsWith("/") && !path.endsWith(".code-workspace")) found.push({ authority, path });
+    }
+  }
+  return found;
+}
+
+/** The values of a VS Code-family state.vscdb whose key is `key` (or LIKE it), read-only; none if missing, locked or unreadable. */
+async function stateValues(db: string, key: string, like = false): Promise<string[]> {
+  if (!existsSync(db)) return [];
+  try {
+    const { DatabaseSync } = await import("node:sqlite");
+    const open = new DatabaseSync(db, { readOnly: true });
+    try {
+      const rows = open.prepare(`SELECT value FROM ItemTable WHERE key ${like ? "LIKE" : "="} ?`).all(key) as Array<{ value?: unknown }>;
+      return rows.flatMap((row) => (row.value === undefined || row.value === null ? [] : [String(row.value)]));
+    } finally {
+      open.close();
+    }
+  } catch {
+    return [];
+  }
+}
+const stateValue = async (db: string, key: string): Promise<string | undefined> => (await stateValues(db, key))[0];
+
+/**
+ * The VS Code family that keeps the same records (storage.json, state.vscdb): its folder under the app-data folder,
+ * and the name it shows by. Each Remote-SSH extension (Microsoft's, Cursor's, Windsurf's...) keeps its own
+ * `folder.history.v1` under a key with "remote" and "ssh" in it.
+ */
+const VSCODE_FAMILY = [["Code", "VS Code"], ["Code - Insiders", "VS Code"], ["Cursor", "Cursor"], ["Windsurf", "Windsurf"], ["VSCodium", "VSCodium"], ["Trae", "Trae"], ["Kiro", "Kiro"]] as const;
 
 /** `user@host[:port]`, taking the user from ssh config when VS Code did not record one. */
 export function destinationOf(authority: string, userFor: (host: string) => string | undefined): string {
@@ -149,22 +202,26 @@ export async function scanImports(where: { home: string; appData: string; nodes:
 
   // Remote folders, from the VS Code family's own record of what it opened.
   const remote = new Map<string, RemoteFind>();
-  for (const [app, source] of [["Code", "VS Code"], ["Cursor", "Cursor"]] as const) {
-    let json: string;
+  const nodeFor = (destination: string) => {
+    const target = parseDestination(destination);
+    return nodes.find((candidate) => {
+      if (candidate.kind !== "ssh") return false;
+      if (candidate.id === destination) return true;
+      const known = parseDestination(candidate.id);
+      return !!known && !!target && known.host === target.host && (known.user ?? userFor(known.host)) === target.user;
+    });
+  };
+  for (const [app, source] of VSCODE_FAMILY) {
+    let json = "";
     try {
       json = readFileSync(join(appData, app, "User", "globalStorage", "storage.json"), "utf8");
     } catch {
-      continue;
+      // No open-window record; the extension's history may still have some.
     }
-    for (const { authority, path } of remoteFoldersFromStorage(json)) {
+    const histories = await stateValues(join(appData, app, "User", "globalStorage", "state.vscdb"), "%remote%ssh%", true);
+    for (const { authority, path } of [...remoteFoldersFromStorage(json), ...histories.flatMap(remoteFoldersFromSshHistory)]) {
       const destination = destinationOf(authority, userFor);
-      const target = parseDestination(destination);
-      const node = nodes.find((candidate) => {
-        if (candidate.kind !== "ssh") return false;
-        if (candidate.id === destination) return true;
-        const known = parseDestination(candidate.id);
-        return !!known && !!target && known.host === target.host && (known.user ?? userFor(known.host)) === target.user;
-      });
+      const node = nodeFor(destination);
       const found = remote.get(destination) ?? { destination, ...(node ? { nodeId: node.id } : {}), folders: [], sources: [] };
       if (!found.sources.includes(source)) found.sources.push(source);
       if (!found.folders.some((folder) => folder.path === path)) {
@@ -172,6 +229,16 @@ export async function scanImports(where: { home: string; appData: string; nodes:
       }
       remote.set(destination, found);
     }
+  }
+
+  // The PCs ~/.ssh/config names that no folder above is on and Lepons does not have yet: the PC alone,
+  // its folders picked once it is in. A git host (User git, or a known forge) is no PC to work on.
+  for (const host of configHosts(sshConfig)) {
+    const settings = resolveHost(sshConfig, host);
+    if (settings.user === "git" || /(^|\.)(github\.com|gitlab\.com|bitbucket\.org)$/i.test(settings.hostName)) continue;
+    const destination = destinationOf(host, userFor);
+    if (remote.has(destination) || nodeFor(destination)) continue;
+    remote.set(destination, { destination, folders: [], sources: ["SSH config"] });
   }
 
   // Local folders with sessions: where each one ran, and how recently.
@@ -226,20 +293,10 @@ export async function scanImports(where: { home: string; appData: string; nodes:
   // Cursor's own recent-folders list. No per-folder time is kept, so the
   // file's own mtime stands in. Read-only; a locked or missing file is no record.
   const cursorDb = join(appData, "Cursor", "User", "globalStorage", "state.vscdb");
-  if (existsSync(cursorDb)) {
-    try {
-      const { DatabaseSync } = await import("node:sqlite");
-      const db = new DatabaseSync(cursorDb, { readOnly: true });
-      try {
-        const row = db.prepare("SELECT value FROM ItemTable WHERE key = ?").get("history.recentlyOpenedPathsList");
-        const at = statSync(cursorDb).mtimeMs;
-        for (const { path } of cursorFolders(String(row?.value ?? ""))) record(path, "agent", at);
-      } finally {
-        db.close();
-      }
-    } catch {
-      // Unreadable: the other sources still count.
-    }
+  const recent = await stateValue(cursorDb, "history.recentlyOpenedPathsList");
+  if (recent) {
+    const at = statSync(cursorDb).mtimeMs;
+    for (const { path } of cursorFolders(recent)) record(path, "agent", at);
   }
   const localNode = nodes.find((node) => node.kind === "local");
   const sameFolder = (a: string, b: string): boolean => (windows ? a.toLowerCase() === b.toLowerCase() : a === b);

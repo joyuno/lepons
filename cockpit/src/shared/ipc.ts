@@ -67,9 +67,22 @@ export type NodeConfig =
        * so the cockpit checks for it instead of making the operator promise.
        */
       useTmux: boolean;
+      /** Detected too: what its `tmux -V` says ("2.7", "3.2a"), for a start line that tmux takes (tmuxCommand). Absent: not asked yet. */
+      tmuxVersion?: string;
       /** Detected too: a Windows PC whose SSH shell is Git Bash; paths there read C:/Users/... */
       windows?: boolean;
     } & NodeCommon);
+
+/**
+ * Whether a tmux of that version is at least major.minor. Unknown, or not a tmux release number ("master", OpenBSD's
+ * "openbsd-6.6", which is the OS's number): taken as new.
+ */
+export function tmuxAtLeast(version: string | undefined, major: number, minor: number): boolean {
+  const found = /^(?:next-)?(\d+)\.(\d+)/.exec(version ?? "");
+  if (!found) return true;
+  const have = Number(found[1]);
+  return have > major || (have === major && Number(found[2]) >= minor);
+}
 
 /** The id of the one local machine; there is never more than one. */
 export const localNodeId = "local";
@@ -266,8 +279,9 @@ export interface RemoteFind {
   destination: string;
   /** Set when Lepons already has this machine. */
   nodeId?: string;
+  /** None: a PC only ~/.ssh/config names, added alone. */
   folders: Array<{ path: string; known: boolean }>;
-  /** Which tools remembered it: "VS Code", "Cursor". */
+  /** Which tools remembered it: "VS Code", "Cursor", "SSH config". */
   sources: string[];
 }
 
@@ -709,6 +723,10 @@ export interface CockpitApi {
   recheckTmux(nodeId: string): Promise<boolean>;
   /** Installs tmux on a remote PC in a terminal nobody sees; sudo's password is asked in the app. */
   installTmux(nodeId: string): Promise<TmuxInstallResult>;
+  /** Runs an agent's official installer on a Linux or Mac PC over SSH with no terminal, so sudo is never answered; its lines go to onInstallProgress. */
+  installAgent(nodeId: string, agent: AgentKind): Promise<AgentInstallResult>;
+  /** The last line an installAgent run printed, as it prints. */
+  onInstallProgress(handler: (nodeId: string, agent: AgentKind, line: string) => void): void;
   /**
    * `resume` continues the folder's last conversation, or the one whose id it is, as a new session.
    * `terminal` opens the folder's plain terminal, beside its agent session.
@@ -748,9 +766,10 @@ export interface CockpitApi {
   /**
    * A summary of the folder's conversation for another AI to carry on (handoffPrompt); none with nothing asked. With
    * `to`, the folder's chat moves to that AI: the one it leaves is remembered, and going back to an AI remembered so
-   * gives that AI's conversation to go on with (`resume`) and only what was done since it was left.
+   * gives that AI's conversation to go on with (`resume`) and only what was done since it was left. With `from`, the
+   * summary is of that AI's newest conversation in the folder instead, for the AI running now to take up; nothing moves.
    */
-  handoffText(nodeId: string, repoId: string, to?: AgentKind): Promise<Handoff>;
+  handoffText(nodeId: string, repoId: string, to?: AgentKind, from?: AgentKind): Promise<Handoff>;
   /** Codex's own model list on that PC (codexModelList); undefined when it cannot be read there. */
   codexModels(nodeId: string): Promise<Array<{ slug: string; name: string }> | undefined>;
   /** How a quiet session's turn ended, from its record's tail; never rejects. `workedMs`: how long it had been busy. */
@@ -795,8 +814,21 @@ export interface CockpitApi {
   llmFind(nodeId: string): Promise<LlmFound[]>;
   /** Whether that one can work, seen from that PC. */
   llmUp(nodeId: string, id: string): Promise<LlmState>;
-  /** Keeps a key on this PC, after its platform takes it; "refused": the platform turned it down, "locked": no OS lock to keep it under, "nototp": the Authenticator is not set up yet. */
-  llmKeyAdd(platform: string, label: string, key: string): Promise<import("../main/llm-keys.ts").LlmKey | "invalid" | "locked" | "refused" | "nototp">;
+  /** Keeps a key on this PC, after its platform takes it; "refused": the platform turned it down, "locked": no OS lock to keep it under. Without the Authenticator it is kept sealed: used, never shown. */
+  llmKeyAdd(platform: string, label: string, key: string): Promise<import("../main/llm-keys.ts").LlmKey | "invalid" | "locked" | "refused">;
+  /** Claude's account order and whether a limit hit moves on by itself (agent/claude-accounts.ts). */
+  claudeAccounts(agent?: import("../agent/claude-accounts.ts").AccountAgent): Promise<import("../agent/claude-accounts.ts").ClaudeAccounts>;
+  claudeAccountsSet(accounts: Partial<import("../agent/claude-accounts.ts").ClaudeAccounts>, agent?: import("../agent/claude-accounts.ts").AccountAgent): Promise<import("../agent/claude-accounts.ts").ClaudeAccounts>;
+  /** A login of its own for that AI, named; signed in on each PC the first time a session there starts with it. */
+  accountAdd(agent: import("../agent/claude-accounts.ts").AccountAgent, label: string): Promise<import("../agent/claude-accounts.ts").ClaudeAccounts>;
+  /** A new name for an account; a blank one gives back the default wording (a token keeps its key's). */
+  accountRename(agent: import("../agent/claude-accounts.ts").AccountAgent, id: string, label: string): Promise<import("../agent/claude-accounts.ts").ClaudeAccounts>;
+  /** A login of its own taken off the list (its folder on each PC is left). */
+  accountRemove(agent: import("../agent/claude-accounts.ts").AccountAgent, id: string): Promise<import("../agent/claude-accounts.ts").ClaudeAccounts>;
+  /**
+   * The folder's Claude, at its limit, on to its next account: the conversation to go on with, or `none` when every
+   * account has hit its limit in this folder. The restart that follows takes the account.
+   */
   /** An Authenticator code shows the keys for 30 minutes: until when, or why not. */
   llmKeyUnlock(code: string): Promise<number | "wrong" | "nototp">;
   llmKeyLock(): Promise<void>;
@@ -928,6 +960,10 @@ export interface CockpitApi {
   tokenStats(): Promise<import("../agent/token-stats.ts").TokenStats>;
   /** The usage after any read, the ones main makes by itself included (this PC's status line saved a new one). */
   onUsage(handler: (usage: import("../agent/usage.ts").Usage) => void): void;
+  /** The account a folder's Claude or Codex has just started on (agent/claude-accounts.ts). */
+  onSessionAccount(handler: (key: string, agent: import("../agent/claude-accounts.ts").AccountAgent, account: string) => void): void;
+  /** A folder's AI moves to its next account; `why` "auth" when its sign-in failed rather than its limit. */
+  claudeSwitch(nodeId: string, repoId: string, why?: "limit" | "auth"): Promise<{ resume?: string; account: string } | { none: true }>;
   /** A picture saved as a file in that PC's temp: the clipboard's (another PC's terminal), or `bytes` of `type` (the chat's composer, this PC too). */
   pasteImage(nodeId: string, bytes?: Uint8Array, type?: string): Promise<{ ok: true; path: string } | { ok: false; error: string }>;
   /** Files dropped onto a session on another PC, copied into a new folder in its temp: their paths there. */
@@ -1013,6 +1049,13 @@ export interface CockpitApi {
   /** The phone answered the question set on a session's screen (POST /api/answer): type it there (phone/answer.ts), then replyPhoneAnswer. */
   onPhoneAnswer(handler: (requestId: string, key: string, form: PhoneAskForm, answers: PhoneAnswer[]) => void): void;
   replyPhoneAnswer(requestId: string, result: PhoneAnswerResult): void;
+  /**
+   * The phone's input for a session (POST /api/input, `pieces` as inputFor made them), typed by the window once the
+   * person at its pane is not typing and the screen asks what it asked then: replyPhoneInput "go" once typed (main logs
+   * it), "queued" while it is kept past the wait (it still goes later), "gone" when its session closed for good.
+   */
+  onPhoneInputWait(handler: (requestId: string, key: string, pieces: string[]) => void): void;
+  replyPhoneInput(requestId: string, step: "go" | "queued" | "gone"): void;
 }
 
 /** What creating a secret-bearing file inside a repository found out. */
@@ -1039,6 +1082,12 @@ export interface PassphraseRequest {
 
 /** A hidden tmux install's end: worked, failed with its last lines, or one already running on that PC. */
 export type TmuxInstallResult = { ok: true } | { ok: false; tail: string[] } | { busy: true };
+/**
+ * An agent's install over SSH: there and found by a login shell after; or stopped by sudo wanting a password, by a
+ * command the PC lacks (`tool`), by its own failure, or finished with the agent still not found; the PC not reached;
+ * or one already running.
+ */
+export type AgentInstallResult = { ok: true } | { ok: false; why: "sudo" | "missing" | "failed" | "notFound" | "unreachable"; tool?: string; tail: string[] } | { busy: true };
 
 /** A question main would have asked with a native message box. */
 export interface DialogRequest {
@@ -1136,6 +1185,8 @@ export const channels = {
   retryShare: "share:retry",
   recheckTmux: "node:recheckTmux",
   installTmux: "node:installTmux",
+  installAgent: "node:installAgent",
+  installProgress: "node:installProgress",
   shareChanged: "share:changed",
   openSession: "session:open",
   restartSession: "session:restart",
@@ -1184,6 +1235,13 @@ export const channels = {
   llmFind: "llm:find",
   llmUp: "llm:up",
   llmKeyAdd: "llm:key-add",
+  claudeAccounts: "claude:accounts",
+  claudeAccountsSet: "claude:accounts-set",
+  accountAdd: "accounts:add",
+  sessionAccount: "accounts:session",
+  accountRename: "accounts:rename",
+  accountRemove: "accounts:remove",
+  claudeSwitch: "claude:switch",
   llmKeyRemove: "llm:key-remove",
   llmKeyUnlock: "llm:key-unlock",
   llmKeyLock: "llm:key-lock",
@@ -1248,6 +1306,8 @@ export const channels = {
   phoneAutoKeep: "phone:auto-keep",
   phoneAnswer: "phone:answer",
   phoneAnswerReply: "phone:answer-reply",
+  phoneInputWait: "phone:input-wait",
+  phoneInputReply: "phone:input-reply",
   phoneOpen: "phone:open",
   phoneForgot: "phone:forgot",
   phoneQr: "phone:qr",

@@ -1,5 +1,5 @@
 import { exec, spawn } from "node:child_process";
-import { agents, type AgentKind } from "./agents.ts";
+import { agents, programOf, type AgentKind } from "./agents.ts";
 import { inLoginShell, probeTimeoutMs, runRemoteStatus } from "../ssh/capabilities.ts";
 import type { ConnectOptions } from "../ssh/connect.ts";
 import { posixQuote } from "../session/state.ts";
@@ -14,8 +14,8 @@ import { t } from "../i18n/i18n.ts";
  */
 export function localProbe(kind: AgentKind, platform: NodeJS.Platform = process.platform): string {
   return platform === "win32"
-    ? `"${process.env.SystemRoot ?? "C:\\Windows"}\\System32\\where.exe" ${kind} >nul 2>&1`
-    : inLoginShell(`command -v ${kind} >/dev/null 2>&1`);
+    ? `"${process.env.SystemRoot ?? "C:\\Windows"}\\System32\\where.exe" ${programOf(kind)} >nul 2>&1`
+    : inLoginShell(`command -v ${programOf(kind)} >/dev/null 2>&1`);
 }
 
 /**
@@ -53,7 +53,7 @@ export function remoteCheckCode(output: string): number {
 }
 
 export async function checkExecutor(kind: AgentKind, connect?: ConnectOptions): Promise<void> {
-  const probe = `command -v ${kind} >/dev/null 2>&1`;
+  const probe = `command -v ${programOf(kind)} >/dev/null 2>&1`;
   let code: number;
   if (connect) {
     // A marker, not the exit code alone: a shell that could not run the

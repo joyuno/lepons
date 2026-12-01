@@ -201,6 +201,21 @@ test("a start line too long for a Mac's terminal goes into a file, and only a sh
   assert.match(node.execCommands.slice(execsBefore).join("\n"), /^umask 077 && cat > "\$HOME\/\.lepons-start-[0-9a-f]{12}\.sh"$/m);
 });
 
+// A tmux session's line is the terminal's own command (tmuxLoginCommand): whatever an rc starts at login, it can never
+// be typed into. Same terminal size, nothing typed, no file.
+test("a terminal given its command runs it in a pseudo-terminal, nothing typed", async () => {
+  const session = sessionTo({ knownHosts: await trustingStore(), term: { name: "xterm-256color", cols: 132, rows: 41 }, ptyCommand: "echo started", command: "never-typed" });
+  const typedBefore = node.received().length;
+  const execsBefore = node.execCommands.length;
+  const ptysBefore = node.ptyRequests.length;
+  assert.equal((await session.open()).kind, "ready");
+  await waitFor(() => node.execCommands.length > execsBefore);
+  session.close();
+  assert.deepEqual(node.execCommands.slice(execsBefore), ["echo started"]);
+  assert.deepEqual(node.ptyRequests.slice(ptysBefore), [{ term: "xterm-256color", cols: 132, rows: 41 }]);
+  assert.equal(node.received().slice(typedBefore), "");
+});
+
 test("a short start line is typed as it is, with no file", async () => {
   const session = sessionTo({ knownHosts: await trustingStore(), cwd: "/srv/app", command: "claude" });
   const execsBefore = node.execCommands.length;

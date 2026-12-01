@@ -1,5 +1,5 @@
 import type { SetupInfo } from "../shared/ipc.ts";
-import { agents, type AgentKind } from "../agent/agents.ts";
+import { agents, programOf, type AgentKind } from "../agent/agents.ts";
 import { tmuxInstallLine } from "../agent/install.ts";
 import { posixQuote } from "../session/state.ts";
 import { t } from "../i18n/i18n.ts";
@@ -144,7 +144,7 @@ function otherPc(info: SetupInfo): HTMLElement {
       "chmod 600 ~/.ssh/authorized_keys",
       'command -v tmux >/dev/null && echo "tmux: ok" || echo "tmux: missing"',
       ...kinds.map((kind) =>
-        `command -v ${kind} >/dev/null && echo "${kind}: $(${agents[kind].versionCommand} 2>/dev/null | head -1)" || echo "${kind}: missing"`),
+        `command -v ${programOf(kind)} >/dev/null && echo "${kind}: $(${agents[kind].versionCommand} 2>/dev/null | head -1)" || echo "${kind}: missing"`),
     ].join("\n"), t("guide.pasteThere")));
     element.append(hint(t("guide.passwordInstead")));
   }

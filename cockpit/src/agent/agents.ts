@@ -370,9 +370,11 @@ export const agents: Record<AgentKind, AgentSpec> = {
     kind: "agent",
     label: "Cursor",
     short: "Cursor",
-    versionCommand: "agent --version",
+    // cursor-agent, never the bare `agent` its installer also makes: Grok's installer puts an agent.exe of its own in
+    // ~/.grok/bin, and where that comes first on PATH `agent` is Grok -- read as Cursor installed, and run as it.
+    versionCommand: "cursor-agent --version",
     // No effort flag, and no --model, for the same reason as Claude's.
-    sessionCommand: "agent",
+    sessionCommand: "cursor-agent",
     // No resumeCommand: --continue writes into the original chat, which
     // may be open in the editor, and there is no fork (spec 4.7).
     bypassFlag: "--force",
@@ -382,8 +384,8 @@ export const agents: Record<AgentKind, AgentSpec> = {
       posix: "curl https://cursor.com/install -fsS | bash",
       win32: "irm 'https://cursor.com/install?win32=true' | iex",
     },
-    loginCommand: "agent login",
-    loginStatusCommand: "agent status",
+    loginCommand: "cursor-agent login",
+    loginStatusCommand: "cursor-agent status",
     remoteEnv: { NO_OPEN_BROWSER: "1" },
     mcpServeCommand: [],
     sessionEnv: () => ({}),
@@ -476,7 +478,7 @@ export const toolsBridgeAgents = mcpCommandAgents.filter(({ mcp }) => mcp.toolsB
  */
 export function mcpRegisterScript(name: string, url: string, token: string, chosen: readonly AgentKind[]): string {
   const lines = mcpCommandAgents.filter(({ kind }) => name === "lepons" || toolsBridgeAgents.includes(kind)).map(({ kind, label, mcp }) => {
-    const present = `command -v ${kind} >/dev/null 2>&1`;
+    const present = `command -v ${programOf(kind)} >/dev/null 2>&1`;
     const remove = `${mcp.remove(name)} >/dev/null 2>&1`;
     if (!chosen.includes(kind)) return `${present} && ${remove}`;
     const add = `${mcp.add(url, token).replace(" lepons ", ` ${name} `)} 2>&1`;
@@ -496,7 +498,7 @@ export function mcpRegisterScript(name: string, url: string, token: string, chos
 export function mcpUnregisterScript(): string {
   const lines = mcpCommandAgents.map(({ kind, mcp }) => {
     const names = mcp.toolsBridge ? ["lepons", "lepons-tools"] : ["lepons"];
-    return `command -v ${kind} >/dev/null 2>&1 && { ${names.map((name) => mcp.remove(name)).join("; ")}; } >/dev/null 2>&1`;
+    return `command -v ${programOf(kind)} >/dev/null 2>&1 && { ${names.map((name) => mcp.remove(name)).join("; ")}; } >/dev/null 2>&1`;
   });
   return [...lines, "true"].join("; ");
 }
@@ -579,9 +581,16 @@ export function envPrefix(env: Record<string, string>): string {
  * braces, and is never behind a cd. An agent that updates itself is
  * launched as is.
  */
+/**
+ * The program an agent runs as, to look for on a PC: its version command's first word, not its kind's name --
+ * Cursor's kind is "agent" but its program is cursor-agent, the bare `agent` being Grok's too where Grok is installed.
+ */
+export const programOf = (kind: AgentKind): string => agents[kind].versionCommand.split(" ")[0]!;
+
 export function withUpdate(kind: AgentKind, command: string, shell: "posix" | "cmd"): string {
   if (agents[kind].updatesItself) return command;
-  return shell === "cmd" ? `${kind} update & ${command}` : `{ ${kind} update; ${command}; }`;
+  const program = programOf(kind);
+  return shell === "cmd" ? `${program} update & ${command}` : `{ ${program} update; ${command}; }`;
 }
 
 const DENIED_COMMANDS = [
@@ -650,6 +659,7 @@ const UP_QUIET_MS = 400;
  * Once `up` (the CLI's readyMark) has been seen, a short quiet will do.
  * With `held`: a question last seen `held.ms` ago and no quiet without one since (the CLI never marked its prompt up
  * after it, or nothing more came) gives the text back to `held.gaveUp`, untyped -- whoever reads the screen types it.
+ * With both, a quiet that `ready` says no to gives it back at once (someone typed there: the window waits them out).
  */
 export function typeWhenSettled(
   session: Pick<Session, "on" | "off" | "write">,
@@ -701,7 +711,11 @@ export function typeWhenSettled(
         }
         return;
       }
-      if (ready && !ready()) return void (timer = setTimeout(settled, quietMs));
+      if (ready && !ready()) {
+        if (!held) return void (timer = setTimeout(settled, quietMs));
+        stop();
+        return held.gaveUp();
+      }
       stop();
       session.write(text);
       setTimeout(() => session.write("\r"), 150);

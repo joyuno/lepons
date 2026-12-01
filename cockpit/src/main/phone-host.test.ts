@@ -80,7 +80,15 @@ function setup(t: TestContext, options: { kind?: "local" | "ssh"; saved?: object
   const snapshot = (list: PhoneSession[]) => on.get(channels.phoneSnapshot)!({}, list);
   const settings = () => JSON.parse(readFileSync(join(dir, "phone.json"), "utf8"));
   const action = (what: string, value?: string) => handlers.get(channels.relayAction)!({}, what, value) as Promise<PhoneSettingsView | string>;
-  return { host, deps: host.deps, dir, root, other, outside, snapshot, on, handlers, sent, scripts, settings, action };
+  /** The window's word on the last phone input waiting on the person at the PC (renderer onPhoneInputWait). */
+  const reply = (step: "go" | "queued" | "gone") => on.get(channels.phoneInputReply)!({}, sent.findLast(([channel]) => channel === channels.phoneInputWait)![1], step);
+  /** The phone's input with nobody typing at the PC: the window says go at once. */
+  const typeIn = (key: string, pieces: string[]) => {
+    const written = host.deps.write(key, pieces);
+    reply("go");
+    return written;
+  };
+  return { host, deps: host.deps, dir, root, other, outside, snapshot, on, handlers, sent, scripts, settings, action, reply, typeIn };
 }
 
 // ---- what a phone may read ----------------------------------------------
@@ -268,9 +276,9 @@ test("an SSH PC whose key is not ready lists nothing and is not asked", async (t
 test("a plain terminal is never an agent, and a session not ready takes no typing", async (t) => {
   const typed: string[] = [];
   const open = (kind: string) => ({ state: { kind }, write: (text: string) => typed.push(text) });
-  const { deps, sent, dir } = setup(t, {
+  const { deps, sent, dir, reply } = setup(t, {
     overrides: {
-      sessions: new Map([["pc::ready", open("ready")], ["pc::down", open("connecting")]]) as never,
+      sessions: new Map([["pc::ready", open("ready")], ["pc::down", open("connecting")], ["pc::repo::bot:tidy", open("ready")]]) as never,
       sessionExecutor: new Map([["pc::ready", "claude"], ["pc::ready::terminal", "claude"]]) as never,
     },
   });
@@ -280,13 +288,35 @@ test("a plain terminal is never an agent, and a session not ready takes no typin
   assert.equal(deps.write("pc::down", ["hi"]), false);
   assert.equal(deps.write("pc::none", ["hi"]), false);
   assert.deepEqual(typed, []);
-  assert.equal(deps.write("pc::ready", ["hi"]), true);
-  assert.deepEqual(typed, ["hi"]);
-  assert.ok(sent.some(([channel, key]) => channel === channels.phoneInput && key === "pc::ready"));
+  // The window types it, beside the screen it reads: never over the person typing at the PC, nor onto a question
+  // come up since. Main never writes a person's session itself; it logs and tells once the window says it typed.
+  const toldNow = () => sent.filter(([channel, key]) => channel === channels.phoneInput && key === "pc::ready").length;
+  const written = deps.write("pc::ready", ["hi", "\r"]);
+  assert.ok(sent.some(([channel, , key, pieces]) => channel === channels.phoneInputWait && key === "pc::ready" && JSON.stringify(pieces) === '["hi","\\r"]'));
+  assert.equal(toldNow(), 0);
+  reply("go");
+  assert.equal(await written, true);
+  assert.equal(toldNow(), 1, "told on the desktop once typed");
+  // Kept past the window's wait: the phone hears so at once, and it is typed as they stop.
+  const kept = deps.write("pc::ready", ["later"]);
+  reply("queued");
+  assert.equal(await kept, "queued");
+  assert.equal(toldNow(), 1);
+  reply("go");
+  assert.equal(toldNow(), 2);
+  // Its session closed for good before the wait was over: the phone hears it was not typed (409 "closed").
+  const dropped = deps.write("pc::ready", ["never"]);
+  reply("gone");
+  assert.equal(await dropped, false);
+  assert.equal(toldNow(), 2);
+  assert.deepEqual(typed, [], "a person's session is typed into by the window only");
+  // A bot's session keeps its own rules: typed by main at once.
+  assert.equal(deps.write("pc::repo::bot:tidy", ["bot"]), true);
+  assert.deepEqual(typed, ["bot"]);
   const audit = join(dir, "phone-audit.log");
-  await until(() => existsSync(audit) && readFileSync(audit, "utf8").endsWith("\n"));
+  await until(() => existsSync(audit) && readFileSync(audit, "utf8").split("\n").length > 3);
   // When, where, how many bytes; never the text.
-  assert.match(readFileSync(audit, "utf8"), /pc::ready\t2\n$/);
+  assert.match(readFileSync(audit, "utf8"), /pc::ready\t3\n/);
 });
 
 // ---- closing from the phone ----------------------------------------------
@@ -364,7 +394,7 @@ test("the word that the main AI is free does not hold while it connects, nor jus
   const live = { state: { kind: "ready" }, write() {} };
   let asked = 0;
   let gate: Promise<void> | undefined;
-  const { host, deps, snapshot, handlers } = setup(t, {
+  const { host, deps, snapshot, handlers, typeIn } = setup(t, {
     saved: { allowed: false },
     overrides: {
       sessions: new Map([[KEY, live]]) as never,
@@ -401,7 +431,7 @@ test("the word that the main AI is free does not hold while it connects, nor jus
   before = asked;
   t.mock.timers.tick(10_000);
   await until(() => asked > before);
-  deps.write(KEY, ["next"]);
+  typeIn(KEY, ["next"]);
   open();
   await new Promise((done) => setImmediate(done));
   gate = undefined;
@@ -409,7 +439,7 @@ test("the word that the main AI is free does not hold while it connects, nor jus
 
   // So does a read just after: the record has not got the prompt yet.
   t.mock.timers.tick(9_500);
-  deps.write(KEY, ["next"]);
+  typeIn(KEY, ["next"]);
   before = asked;
   t.mock.timers.tick(500);
   await settled(before);
@@ -429,7 +459,7 @@ test("a working session with only background work left says its main AI is free,
   let tail = over;
   let asked = 0;
   const typed: string[] = [];
-  const { host, deps, snapshot, handlers } = setup(t, {
+  const { host, deps, snapshot, handlers, typeIn } = setup(t, {
     saved: { allowed: false },
     overrides: {
       sessions: new Map([[KEY, { state: { kind: "ready" }, write: (text: string) => typed.push(text) }]]) as never,
@@ -460,7 +490,7 @@ test("a working session with only background work left says its main AI is free,
   assert.equal(free(), true);
   assert.equal(events.length, 1, "the phone hears of it");
 
-  deps.write(KEY, ["next"]);
+  typeIn(KEY, ["next"]);
   assert.equal(free(), undefined, "told something, it is on it");
   assert.equal(events.length, 2);
 
@@ -543,7 +573,7 @@ test("a question set Claude's hook saved for this folder comes first, and its fi
 
 // ---- pushes -------------------------------------------------------------
 
-const fakeFetch = (t: TestContext, reply: unknown = { data: {} }) => {
+const fakeFetch = (t: TestContext, reply: unknown = { data: { status: "ok", id: "ticket" } }) => {
   const bodies: Array<Record<string, unknown>> = [];
   t.mock.method(globalThis, "fetch", async (_url: string, init: { body: string }) => {
     bodies.push(JSON.parse(init.body));
@@ -552,6 +582,102 @@ const fakeFetch = (t: TestContext, reply: unknown = { data: {} }) => {
   return bodies;
 };
 const pairedWithPush = { allowed: true, relay: { phone: { key: "a2V5", label: "폰", pushToken: TOKEN } } };
+
+test("looking at the same question in a split pane does not ring again for 20 minutes", async (t) => {
+  const bodies = fakeFetch(t);
+  let now = 1;
+  t.mock.method(Date, "now", () => now);
+  const { snapshot } = setup(t, { saved: pairedWithPush });
+  const waiting: PhoneSession = { ...session("waiting"), folder: "lepons", asks: "approve",
+    ask: { id: "first", question: "Run this?", options: [{ n: 1, label: "Yes", keys: ["down", "enter"] }] },
+  };
+  snapshot([waiting]);
+  await new Promise((done) => setImmediate(done));
+  now += 20 * 60_000 - 1;
+  snapshot([{ ...waiting, mood: "done", pane: { n: 2, tab: 0, shown: true } }]);
+  const repainted: PhoneSession = { ...waiting, auto: { at: now + 60_000, n: 1, option: "Yes" },
+    ask: { id: "repaint", question: "Run this?", options: [{ n: 1, label: "Yes", keys: ["enter"] }] },
+  };
+  snapshot([repainted]);
+  assert.equal(bodies.length, 1);
+  now++;
+  snapshot([{ ...repainted, mood: "done" }]);
+  snapshot([repainted]);
+  assert.equal(bodies.length, 2, "the same alert can ring again after 20 minutes");
+});
+
+test("a changed question or a different session rings within 20 minutes, without grouping an unchanged question", async (t) => {
+  const bodies = fakeFetch(t);
+  let now = 1;
+  t.mock.method(Date, "now", () => now);
+  const { snapshot } = setup(t, { saved: pairedWithPush });
+  const waiting: PhoneSession = { ...session("waiting"), folder: "lepons", asks: "approve",
+    ask: { id: "first", question: "Run this?", options: [{ n: 1, label: "Yes", detail: "Run command A" }] },
+  };
+  snapshot([waiting]);
+  await new Promise((done) => setImmediate(done));
+  now += 60_000;
+  const changed = { ...waiting, ask: { ...waiting.ask!, options: [{ n: 1, label: "Yes", detail: "Run command B" }] } };
+  snapshot([changed]);
+  assert.equal(bodies.length, 2, "a new command can ask without leaving waiting");
+  await new Promise((done) => setImmediate(done));
+  now += 60_000;
+  const other = { ...waiting, key: "pc::other", repoId: "other" };
+  snapshot([changed, other]);
+  assert.equal(bodies.length, 3);
+  assert.deepEqual(bodies[2]!.data, { session: sessionId(other.key) });
+  await new Promise((done) => setImmediate(done));
+  now += 60_000;
+  snapshot([waiting, other]);
+  assert.equal(bodies.length, 4, "switching back after a real change is also a change");
+  assert.deepEqual(bodies[3]!.data, { session: sessionId(waiting.key) });
+});
+
+test("a partial menu redraw does not send the question again, even when another session rings", async (t) => {
+  const bodies = fakeFetch(t);
+  let now = 1;
+  t.mock.method(Date, "now", () => now);
+  const { snapshot } = setup(t, { saved: pairedWithPush });
+  const waiting: PhoneSession = { ...session("waiting"), folder: "lepons", asks: "approve",
+    ask: { id: "first", question: "Run this?", options: [{ n: 1, label: "Yes" }] },
+  };
+  snapshot([waiting]);
+  await new Promise((done) => setImmediate(done));
+  now += 60_000;
+  const redraw = { ...waiting, ask: undefined, asks: undefined, preview: "Run this?" };
+  snapshot([redraw]);
+  assert.equal(bodies.length, 1, "the unparsed frame is not a new question");
+  const other = { ...redraw, key: "pc::other", repoId: "other" };
+  snapshot([redraw, other]);
+  assert.equal(bodies.length, 2, "another session can ring without a parsed menu");
+  assert.deepEqual(bodies[1]!.data, { session: sessionId(other.key) });
+  await new Promise((done) => setImmediate(done));
+  now += 60_000;
+  snapshot([{ ...waiting, ask: { ...waiting.ask!, id: "changed", question: "Run a different command?" } }, other]);
+  assert.equal(bodies.length, 3, "the next parsed question can ring");
+  assert.deepEqual(bodies[2]!.data, { session: sessionId(waiting.key) });
+});
+
+test("an in-flight duplicate is held and a rejected push can ring on the next transition", async (t) => {
+  const replies: Array<(response: Response) => void> = [];
+  t.mock.method(globalThis, "fetch", () => new Promise<Response>((resolve) => replies.push(resolve)));
+  const { snapshot } = setup(t, { saved: pairedWithPush });
+  const fail = () => {
+    snapshot([{ ...session("working"), folder: "lepons" }]);
+    snapshot([{ ...session("failed"), folder: "lepons" }]);
+  };
+  fail();
+  fail();
+  assert.equal(replies.length, 1);
+  replies[0]!(new Response(JSON.stringify({ data: { status: "error" } })));
+  await new Promise((done) => setImmediate(done));
+  fail();
+  assert.equal(replies.length, 2);
+  replies[1]!(new Response(JSON.stringify({ data: { status: "ok", id: "ticket" } })));
+  await new Promise((done) => setImmediate(done));
+  fail();
+  assert.equal(replies.length, 2, "only a successful ticket starts the 20 minutes");
+});
 
 test("a session turning to waiting pushes its folder's name, a named PC and why, never the folder's path", async (t) => {
   const bodies = fakeFetch(t);

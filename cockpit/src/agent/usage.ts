@@ -1,4 +1,4 @@
-import { readFile, stat } from "node:fs/promises";
+import { readdir, readFile, stat } from "node:fs/promises";
 import { homedir } from "node:os";
 import { join } from "node:path";
 
@@ -33,17 +33,29 @@ export interface AgentUsage {
   fiveHour?: UsageWindow;
   week?: UsageWindow;
 }
-export type Usage = Partial<Record<AgentKind, AgentUsage>>;
+export type Usage = Partial<Record<AgentKind, AgentUsage>> & {
+  /** Claude's readings per account ("" the PC's own login; else the account's id): `claude` is the newest of them. */
+  claudeByAccount?: Record<string, AgentUsage>;
+};
 
 export const claudeUsageFile = ".lepons-claude-usage.json";
+/** Where an account's own reading is saved: the PC's login in claudeUsageFile, another account by its tag. */
+export const claudeUsageFileOf = (account: string): string => (account === "" ? claudeUsageFile : `.lepons-claude-usage-${account}.json`);
+/** The account a usage file is for, from its name; undefined: not a usage file. */
+export function accountOfUsageFile(name: string): string | undefined {
+  if (name === claudeUsageFile) return "";
+  return /^\.lepons-claude-usage-([\w-]+)\.json$/.exec(name)?.[1];
+}
 export const agyUsageFile = ".lepons-agy-usage.json";
 /**
  * Saves the status line input only when it carries rate_limits. Every open
  * session runs it, but one that has not replied yet has none -- and that
  * one, writing last, used to wipe the reading every other session had left.
  */
+// Each account to its own file, by the tag its session was started with (LEPONS_CLAUDE_ACCOUNT): one file for all
+// mixed the accounts, whichever replied last.
 export const claudeStatusLineCommand =
-  `t=$(cat); case "$t" in *'"rate_limits"'*) printf '%s' "$t" > ~/${claudeUsageFile};; esac`;
+  `t=$(cat); case "$t" in *'"rate_limits"'*) printf '%s' "$t" > ~/.lepons-claude-usage\${LEPONS_CLAUDE_ACCOUNT:+-$LEPONS_CLAUDE_ACCOUNT}.json;; esac`;
 /**
  * A PreToolUse hook that saves a pending AskUserQuestion's input to ~/.lepons/asks (owner-only), so the phone gets the
  * whole question set (phone/ask.ts hookForm): Claude Code may write it to its record only once it is answered. Quiet
@@ -213,10 +225,25 @@ export async function localUsage(home = homedir()): Promise<Usage> {
     const mtime = await stat(join(home, file)).then((info) => Math.floor(info.mtimeMs / 1000), () => undefined);
     return reading && mtime !== undefined ? { at: mtime, ...reading } : reading;
   };
-  const claude = await saved(claudeUsageFile, parseClaudeUsage);
+  // Every account's own file: the PC's login, and each account a session was started with (claudeStatusLineCommand).
+  const names = await readdir(home).catch(() => [] as string[]);
+  const byAccount: Record<string, AgentUsage> = {};
+  for (const name of names) {
+    const account = accountOfUsageFile(name);
+    const reading = account === undefined ? undefined : await saved(name, parseClaudeUsage);
+    if (account !== undefined && reading) byAccount[account] = reading;
+  }
   const agy = await saved(agyUsageFile, parseAgyUsage);
   const codex = await newestCodexRolloutTail(home).then((tail) => (tail ? parseCodexUsage(tail) : undefined));
-  return { ...(claude ? { claude } : {}), ...(codex ? { codex } : {}), ...(agy ? { agy } : {}) };
+  return { ...claudeOf(byAccount), ...(codex ? { codex } : {}), ...(agy ? { agy } : {}) };
+}
+
+/** `claude`, the newest account's reading, beside every account's own; nothing when no account has one. */
+function claudeOf(byAccount: Record<string, AgentUsage>): Pick<Usage, "claude" | "claudeByAccount"> {
+  const readings = Object.values(byAccount);
+  if (readings.length === 0) return {};
+  const claude = readings.reduce((newest, one) => ((one.at ?? -1) > (newest.at ?? -1) ? one : newest));
+  return { claude, claudeByAccount: byAccount };
 }
 
 // Any folder will do: the limit is the account's, not the session's.
@@ -225,9 +252,10 @@ const newestCodexRolloutTail = (home: string) =>
   latestCodexRollout("", home, true, (tail) => parseCodexUsage(tail) !== undefined);
 
 /** The same readings on another PC, in one SSH command; split with splitRemoteUsage. */
+// One block per account's file: "@@claude <file name> <mtime>", then what it holds.
 export const remoteUsageScript =
-  `stat -c %Y ~/${claudeUsageFile} 2>/dev/null || stat -f %m ~/${claudeUsageFile} 2>/dev/null; echo @@claude; ` +
-  `cat ~/${claudeUsageFile} 2>/dev/null; echo; ` +
+  `for f in "$HOME"/.lepons-claude-usage*.json; do [ -f "$f" ] || continue; ` +
+  `echo "@@claude $(basename "$f") $(stat -c %Y "$f" 2>/dev/null || stat -f %m "$f" 2>/dev/null)"; cat "$f"; echo; done; ` +
   `echo @@agy; stat -c %Y ~/${agyUsageFile} 2>/dev/null || stat -f %m ~/${agyUsageFile} 2>/dev/null; cat ~/${agyUsageFile} 2>/dev/null; echo; ` +
   `echo @@codex; ` +
   `${onePathALine}for f in $(ls -t "$HOME"/.codex/sessions/*/*/*/rollout-*.jsonl 2>/dev/null | head -30); do ` +
@@ -236,17 +264,23 @@ export const remoteUsageScript =
 export function splitRemoteUsage(output: string): Usage {
   const [head = "", codexText = ""] = output.split("@@codex");
   const [claudePart = "", agyPart = ""] = head.split("@@agy");
-  const [atText = "", claudeText = ""] = claudePart.split("@@claude");
   const stamped = (atText: string, reading: AgentUsage | undefined) => {
     const at = Number.parseInt(atText.trim(), 10);
     return reading && Number.isFinite(at) ? { at, ...reading } : reading;
   };
-  const claude = stamped(atText, parseClaudeUsage(claudeText.trim()));
+  const byAccount: Record<string, AgentUsage> = {};
+  for (const block of claudePart.split("@@claude ").slice(1)) {
+    const [first = "", ...rest] = block.split("\n");
+    const [name = "", at = ""] = first.trim().split(/\s+/);
+    const account = accountOfUsageFile(name);
+    const reading = account === undefined ? undefined : stamped(at, parseClaudeUsage(rest.join("\n").trim()));
+    if (account !== undefined && reading) byAccount[account] = reading;
+  }
   // The time on its own line, then the saved input.
   const [agyAt = "", ...agyText] = agyPart.trim().split("\n");
   const agy = stamped(agyAt, parseAgyUsage(agyText.join("\n")));
   const codex = parseCodexUsage(codexText);
-  return { ...(claude ? { claude } : {}), ...(codex ? { codex } : {}), ...(agy ? { agy } : {}) };
+  return { ...claudeOf(byAccount), ...(codex ? { codex } : {}), ...(agy ? { agy } : {}) };
 }
 
 /**
@@ -261,6 +295,14 @@ export function newestUsage(readings: Usage[]): Usage {
       if (candidate && (!out[agent] || (candidate.at ?? -1) > (out[agent]!.at ?? -1))) out[agent] = candidate;
     }
   }
+  // Each account likewise: a token's account reads the same on every PC it runs on.
+  const byAccount: Record<string, AgentUsage> = {};
+  for (const reading of readings) {
+    for (const [account, candidate] of Object.entries(reading.claudeByAccount ?? {})) {
+      if (!byAccount[account] || (candidate.at ?? -1) > (byAccount[account]!.at ?? -1)) byAccount[account] = candidate;
+    }
+  }
+  if (Object.keys(byAccount).length > 0) out.claudeByAccount = byAccount;
   return out;
 }
 

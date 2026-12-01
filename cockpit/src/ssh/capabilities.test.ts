@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 
-import { readProbe } from "./capabilities.ts";
+import { readProbe, readTmuxVersion, tmuxVersions } from "./capabilities.ts";
 import { remoteCheckCode } from "../agent/delegate.ts";
 
 test("the probe reads through rc noise around its markers", () => {
@@ -11,6 +11,34 @@ test("the probe reads through rc noise around its markers", () => {
   assert.equal(capabilities.tmux, true);
   assert.equal(capabilities.home, "/home/me");
   assert.deepEqual(capabilities.agentVersions, { claude: "2.1.0 (Claude Code)" });
+});
+
+// The start line is built for the PC's tmux (tmuxCommand): RHEL 7 has 1.8, RHEL 8 2.7, RHEL 9 3.2a.
+test("the probe reads tmux's version, and none when tmux said nothing", () => {
+  assert.equal(readProbe("tmux:yes\ntmuxv:tmux 2.7\n").capabilities.tmuxVersion, "2.7");
+  assert.equal(readProbe("tmux:yes\ntmuxv:tmux 3.2a\r\n").capabilities.tmuxVersion, "3.2a");
+  assert.equal(readProbe("tmux:no\ntmuxv:\n").capabilities.tmuxVersion, undefined);
+  assert.equal(readTmuxVersion("Last login: x\ntmux 1.8\n"), "1.8");
+  assert.equal(readTmuxVersion("welcome to tmux land, friend\n"), undefined);
+});
+
+// A version kept once was never read again: a tmux upgraded since kept getting the old line. Asked at every open now,
+// panes opening together sharing one ask, and one that said nothing not waited on again.
+test("a PC's tmux version is asked again, once at a time, and each one read is kept", async () => {
+  let answer: string | undefined = "1.8";
+  let reads = 0;
+  const kept: string[] = [];
+  const versions = tmuxVersions(async () => (reads++, answer), (id, version) => kept.push(`${id}=${version}`));
+  assert.deepEqual(await Promise.all([versions.ask("pc"), versions.ask("pc")]), ["1.8", "1.8"]);
+  assert.equal(reads, 1, "panes opening together share one ask");
+  answer = "3.2a";
+  assert.equal(await versions.ask("pc"), "3.2a", "upgraded since");
+  assert.deepEqual(kept, ["pc=1.8", "pc=3.2a"]);
+  answer = undefined;
+  assert.equal(await versions.ask("pc"), undefined);
+  assert.equal(versions.unread("pc"), true);
+  const failing = tmuxVersions(() => Promise.reject(new Error("unreachable")), () => assert.fail("nothing to keep"));
+  assert.equal(await failing.ask("pc"), undefined);
 });
 
 test("an rc line that merely contains a marker is not read as one", () => {

@@ -219,6 +219,8 @@
       #usageText.off { opacity: .7; }
       #usageText.stacked { flex-direction: column; align-items: flex-start; }
       .usageGroup { display: inline-flex; align-items: center; gap: 7px; }
+      /* The Claude account a running session is on, among several. */
+      .usageGroup.inUse .usageAgent { text-decoration: underline; text-underline-offset: 3px; }
       .usageAgent { font-weight: 600; font-size: 10.5px; min-width: 42px; }
       .usageAgent.claude { color: var(--live); }
       .usageAgent.codex { color: var(--link); }
@@ -1391,11 +1393,31 @@
         text-align: left; border: 0; border-left: 2px solid transparent; background: none;
         color: var(--muted); padding: 8px 16px; font-size: 12.5px; cursor: pointer;
       }
+      /* AI · 연결 · 앱: a quiet heading over each group of tabs. */
+      #settingsNav .setGroup { margin: 14px 16px 4px; color: var(--muted); font-size: 11px; font-weight: 600; letter-spacing: .02em; }
+      #settingsNav .setGroup:first-child { margin-top: 6px; }
       #settingsNav button:hover { background: var(--raise); color: var(--text); }
       #settingsNav button.active { background: var(--raise); border-left-color: var(--live); color: var(--text); }
       #settingsPanel { flex: 1; min-width: 0; overflow-y: auto; padding: 18px 22px; font-size: 13px; }
       #settingsPanel h3 { margin: 0 0 4px; font-size: 14px; }
       #settingsPanel .sub { color: var(--muted); font-size: 12px; margin: 0 0 14px; }
+      /* A tab holding several settings: each under its own heading, a hairline between them. */
+      #settingsPanel .setSection { margin-top: 22px; padding-top: 18px; border-top: 1px solid var(--line); }
+      #settingsPanel h3 + .setSection { margin-top: 10px; padding-top: 0; border-top: 0; }
+      #settingsPanel h4 { margin: 0 0 4px; font-size: 13px; font-weight: 600; }
+      /* Claude 계정 순서: the place in the order, then the account; arrows move it. */
+      #settingsPanel .setOrder {
+        display: inline-grid; place-items: center; min-width: 20px; height: 20px; border-radius: 999px; flex: none;
+        border: 1px solid var(--line); background: var(--panel); color: var(--muted); font-size: 11px; font-variant-numeric: tabular-nums;
+      }
+      #settingsPanel .setAccount .setEye + .setEye { margin-left: 0; }
+      #settingsPanel .setClaude { flex-wrap: nowrap; }
+      #settingsPanel .setClaude strong { white-space: nowrap; }
+      #settingsPanel .setClaude .setMuted { flex: 1 1 0; min-width: 0; }
+      #settingsPanel .setEye:disabled { opacity: .35; cursor: default; }
+      #settingsPanel .setAccount .setSwitch { margin-left: auto; }
+      #settingsPanel .setSwitch:disabled { opacity: .45; cursor: default; }
+      #settingsPanel .setGuide ol { margin: 10px 0 0; padding-left: 20px; max-width: 440px; font-size: 12.5px; line-height: 1.65; }
       /* Each choice is a quiet card; the picked one wears the accent. The
          radio dot and check mark are drawn here, not by the OS. */
       #settingsPanel label {
@@ -1457,6 +1479,9 @@
       }
       :is(#settingsPanel, .autoSet) .setBadge.good { color: var(--go); border-color: color-mix(in srgb, var(--go) 40%, var(--line)); }
       :is(#settingsPanel, .autoSet) .setBadge.bad { color: var(--stop); border-color: color-mix(in srgb, var(--stop) 40%, var(--line)); }
+      :is(#settingsPanel, .autoSet) .setBadge.warn { color: var(--live); border-color: color-mix(in srgb, var(--live) 40%, var(--line)); }
+      #settingsPanel .setClaude .setBadge { flex: none; white-space: nowrap; }
+      #settingsPanel .setClaude .setRename { flex: 0 1 180px; min-width: 0; font: inherit; font-weight: 600; padding: 2px 6px; }
       :is(#settingsPanel, .autoSet) .setNote { flex-basis: 100%; margin: 0; color: var(--muted); font-size: 12px; }
       /* 내 API 키: a row per key, then the form that adds one. */
       #settingsPanel .setKeyLogo { display: inline-flex; }

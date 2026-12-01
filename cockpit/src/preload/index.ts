@@ -92,6 +92,10 @@ const api: CockpitApi = {
   retryShare: (nodeId: string) => ipcRenderer.send(channels.retryShare, nodeId),
   recheckTmux: (nodeId: string) => ipcRenderer.invoke(channels.recheckTmux, nodeId),
   installTmux: (nodeId: string) => ipcRenderer.invoke(channels.installTmux, nodeId),
+  installAgent: (nodeId: string, agent: AgentKind) => ipcRenderer.invoke(channels.installAgent, nodeId, agent),
+  onInstallProgress: (handler: (nodeId: string, agent: AgentKind, line: string) => void) => {
+    ipcRenderer.on(channels.installProgress, (_event, nodeId: string, agent: AgentKind, line: string) => handler(nodeId, agent, line));
+  },
   openSession: (nodeId: string, repoId: string | null, cols: number, rows: number, executor?: Executor, resume?: boolean | string, bypass?: boolean, terminal?: boolean, firstPrompt?: string, bot?: string) =>
     ipcRenderer.invoke(channels.openSession, nodeId, repoId, cols, rows, executor, resume, bypass, terminal, firstPrompt, bot),
   restartSession: (nodeId: string, repoId: string | null, cols: number, rows: number, executor?: Executor, resume?: boolean | string, bypass?: boolean, terminal?: boolean, firstPrompt?: string, bot?: string, model?: string) =>
@@ -104,7 +108,7 @@ const api: CockpitApi = {
     ipcRenderer.invoke(channels.stopSession, nodeId, repoId),
   sessionWorkflow: (nodeId: string, repoId: string, bot?: string, full?: boolean, before?: number) =>
     ipcRenderer.invoke(channels.sessionWorkflow, nodeId, repoId, bot, full, before),
-  handoffText: (nodeId: string, repoId: string, to?: AgentKind) => ipcRenderer.invoke(channels.handoffText, nodeId, repoId, to),
+  handoffText: (nodeId: string, repoId: string, to?: AgentKind, from?: AgentKind) => ipcRenderer.invoke(channels.handoffText, nodeId, repoId, to, from),
   codexModels: (nodeId: string) => ipcRenderer.invoke(channels.codexModels, nodeId),
   sessionTurn: (nodeId: string, repoId: string, workedMs: number, bot?: string) =>
     ipcRenderer.invoke(channels.sessionTurn, nodeId, repoId, workedMs, bot),
@@ -125,6 +129,15 @@ const api: CockpitApi = {
   llmFind: (nodeId: string) => ipcRenderer.invoke(channels.llmFind, nodeId),
   llmUp: (nodeId: string, id: string) => ipcRenderer.invoke(channels.llmUp, nodeId, id),
   llmKeyAdd: (platform: string, label: string, key: string) => ipcRenderer.invoke(channels.llmKeyAdd, platform, label, key),
+  claudeAccounts: (agent?: string) => ipcRenderer.invoke(channels.claudeAccounts, agent),
+  claudeAccountsSet: (accounts: unknown, agent?: string) => ipcRenderer.invoke(channels.claudeAccountsSet, accounts, agent),
+  accountAdd: (agent: string, label: string) => ipcRenderer.invoke(channels.accountAdd, agent, label),
+  accountRename: (agent: string, id: string, label: string) => ipcRenderer.invoke(channels.accountRename, agent, id, label),
+  accountRemove: (agent: string, id: string) => ipcRenderer.invoke(channels.accountRemove, agent, id),
+  claudeSwitch: (nodeId: string, repoId: string, why?: string) => ipcRenderer.invoke(channels.claudeSwitch, nodeId, repoId, why),
+  onSessionAccount: (handler: (key: string, agent: "claude" | "codex", account: string) => void) => {
+    ipcRenderer.on(channels.sessionAccount, (_event, key: string, agent: "claude" | "codex", account: string) => handler(key, agent, account));
+  },
   llmKeyRemove: (id: string) => ipcRenderer.invoke(channels.llmKeyRemove, id),
   llmKeyUnlock: (code: string) => ipcRenderer.invoke(channels.llmKeyUnlock, code),
   llmKeyLock: () => ipcRenderer.invoke(channels.llmKeyLock),
@@ -299,6 +312,10 @@ const api: CockpitApi = {
     ipcRenderer.on(channels.phoneAnswer, (_event, requestId: string, key: string, form: PhoneAskForm, answers: PhoneAnswer[]) => handler(requestId, key, form, answers));
   },
   replyPhoneAnswer: (requestId, result) => ipcRenderer.send(channels.phoneAnswerReply, requestId, result),
+  onPhoneInputWait: (handler) => {
+    ipcRenderer.on(channels.phoneInputWait, (_event, requestId: string, key: string, pieces: string[]) => handler(requestId, key, pieces));
+  },
+  replyPhoneInput: (requestId, step) => ipcRenderer.send(channels.phoneInputReply, requestId, step),
   onPhoneChanged: (handler) => {
     ipcRenderer.on(channels.phoneChanged, (_event, view) => handler(view));
   },

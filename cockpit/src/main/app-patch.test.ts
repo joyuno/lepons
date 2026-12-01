@@ -5,7 +5,7 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { gzipSync } from "node:zlib";
 
-import { patchAssetName, runtimeFingerprint, swapArgs, unpackPatch } from "./app-patch.ts";
+import { patchAssetName, patchTrusted, runtimeFingerprint, swapArgs, unpackPatch } from "./app-patch.ts";
 import { scratchDir } from "../scratch-dir.ts";
 
 // The fingerprint decides whether swapping the archive alone is safe, so it
@@ -36,7 +36,18 @@ test("the runtime fingerprint follows dependencies, build config and build/, not
   assert.notEqual(tree({ extra: { "mac-strings/ko.lproj/InfoPlist.strings": "x" } }), base, "a file in a folder of build/");
   assert.equal(tree({ extra: { "mac-strings/.DS_Store": "finder" } }), base, "a dotfile in a folder of build/");
 
-  assert.equal(patchAssetName("1.6.5", "win32", "x64", base), `Lepons-Cockpit-1.6.5-win32-x64-${base}.asar.gz`);
+  assert.equal(patchAssetName("1.6.5", "win32", "x64", base), `Lepons-Cockpit-1.6.5-win32-x64-${base}-patch.exe`);
+  assert.equal(patchAssetName("1.6.5", "darwin", "arm64", base), `Lepons-Cockpit-1.6.5-darwin-arm64-${base}.asar.gz`);
+});
+
+test("a signed app runs only a patch signed as it is; an unsigned one keeps today's checksum trust", () => {
+  const signed = { status: "Valid", subject: "CN=SignPath Foundation, O=SignPath Foundation" };
+  assert.equal(patchTrusted(signed, signed), true);
+  assert.equal(patchTrusted(signed, { status: "NotSigned" }), false, "no unsigned code into a signed install");
+  assert.equal(patchTrusted(signed, { status: "Valid", subject: "CN=Someone Else" }), false);
+  assert.equal(patchTrusted(signed, { status: "HashMismatch", subject: signed.subject }), false, "tampered after signing");
+  assert.equal(patchTrusted({ status: "Unknown" }, signed), false, "an app it could not read takes the full installer");
+  assert.equal(patchTrusted({ status: "NotSigned" }, { status: "NotSigned" }), true);
 });
 
 test("a patch unpacks whole, or not at all", async () => {

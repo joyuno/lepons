@@ -6,6 +6,7 @@ import { join } from "node:path";
 import { setLocale, t } from "../i18n/i18n.ts";
 import type { WorkflowItem } from "../shared/ipc.ts";
 import { answerLink } from "./chat-view.ts";
+import { renderAnswer } from "./markdown.ts";
 import { chatLine, chatStop } from "./tmux-bar.ts";
 import { composerAction, cutRows, STOP_WAIT_MS, stopState, stoppedEnd } from "./chat-view.ts";
 import { skillRows, suggestAsk as askOf } from "./chat-view.ts";
@@ -21,8 +22,10 @@ test("\"$\" asks for Codex's skills anywhere a word starts with it, and its row 
 import { cardNoteStale, focusChat, handoffStep } from "./chat-view.ts";
 
 test("a handed-back handoff goes in only over a plain prompt: a menu holds it, past the wait a note", () => {
-  const plain = { menu: false, working: false, up: true };
+  const plain = { menu: false, working: false, up: true, typing: false };
   assert.equal(handoffStep(plain, 0, 20_000), "type");
+  assert.equal(handoffStep({ ...plain, typing: true }, 1000, 20_000), "wait", "never over what the person is typing");
+  assert.equal(handoffStep({ ...plain, typing: true }, 20_000, 20_000), "stuck", "typing all along: a note with 다시 시도");
   assert.equal(handoffStep({ ...plain, menu: true }, 30_000, 20_000), "hold", "never into a menu, however long: its card is on screen");
   assert.equal(handoffStep({ ...plain, working: true }, 1000, 20_000), "wait");
   assert.equal(handoffStep({ ...plain, working: true }, 20_000, 20_000), "stuck");
@@ -60,7 +63,7 @@ test("the keyboard on a card drawn again: its words, else its first row -- on th
 });
 import { pastedFiles, withAttached } from "./chat-view.ts";
 import { settlesOnSend } from "./chat-view.ts";
-import { canTypeModel, chatAgent, chatRows, chipLabel, composerKey, dropChat, durationWords, fileRows, slashRows, suggestAsk, suggestKey, leaveTerminal, linkAt, liveLine, menuMove, mergeEvents, modelMenu, olderEvents, outputPreview, askedStep, heldOnScreen, promptParts, readAfterSwitch, runningSubs, settlePending, shownModel, subState, typeLine, workSummary, type ChatRow, type ChatView, type WorkRow } from "./chat-view.ts";
+import { MODEL_COMMANDS, modelBlock, PICK_WAIT_MS, pickNow, chatAgent, chatRows, chipLabel, composerKey, dropChat, durationWords, fileRows, slashRows, suggestAsk, suggestKey, leaveTerminal, linkAt, liveLine, menuMove, mergeEvents, modelMenu, olderEvents, outputPreview, askedStep, heldOnScreen, promptParts, readAfterSwitch, runningSubs, settlePending, shownModel, subState, typeLine, workSummary, type ChatRow, type ChatView, type WorkRow } from "./chat-view.ts";
 
 test("a press in the pane leaves the keyboard where the chat already has it: an open menu or list is not closed by it", () => {
   let focused = 0;
@@ -176,6 +179,20 @@ test("an answer's link to a share or device opens nothing; a file's and a web ad
   assert.deepEqual(answerLink("file:///C:/work/a.md"), { path: "C:/work/a.md" });
   assert.deepEqual(answerLink("file://pc/home/u/a.md"), { path: "/home/u/a.md" });
   assert.deepEqual(answerLink("https://example.com/a"), { url: "https://example.com/a" });
+});
+
+test("Markdown links open their local or session-relative path, including the slash-prefixed drive spelling", () => {
+  const design = "/C:/Users/admin/projects/lepons/docs/superpowers/specs/2026-12-01-ai-account-failover-design.md";
+  const href = /<a href="([^"]+)"/.exec(renderAnswer(`[설계안](${design})`))?.[1];
+  assert.ok(href);
+  assert.deepEqual(answerLink(href), { path: design });
+  assert.deepEqual(answerLink("docs/design%20notes.md#L42"), { path: "docs/design notes.md" });
+  assert.deepEqual(answerLink("../docs/superpowers/specs/"), { path: "../docs/superpowers/specs/" });
+  assert.deepEqual(answerLink("C:/work/index.ts:17:4"), { path: "C:/work/index.ts" });
+  assert.deepEqual(answerLink("notes.md"), { path: "notes.md" });
+  for (const href of ["//attacker/share/a.md", "%2f%2fattacker/share/a.md", "%5C%5Cattacker%5Ca.md", "javascript%3Aalert(1)", "C:notes.md", "#section", "!%00.md"]) {
+    assert.equal(answerLink(href), undefined, href);
+  }
 });
 
 test("a sent line waits as 보내는 중 until a prompt newer than the last at its send comes; a failed one stays", () => {
@@ -298,14 +315,39 @@ test("other AIs leave out the current one and mark terminal-only ones", () => {
   assert.deepEqual(modelMenu("codex", ["claude", "codex"]).others, [{ kind: "claude", terminalOnly: false }], "Codex: only carrying the talk on");
 });
 
-test("a model line is typed only into a prompt waiting for words", () => {
+test("a model switch never goes over a question; mid-turn only where the CLI runs it at once", () => {
   const ask = { id: "m", kind: "menu" as const, options: [{ n: 1, label: "Yes" }] };
-  assert.equal(canTypeModel(true, undefined, "idle"), true);
-  assert.equal(canTypeModel(true, undefined, "done"), true);
-  assert.equal(canTypeModel(false, undefined, "idle"), false, "the session takes no typing");
-  assert.equal(canTypeModel(true, undefined, "working"), false, "the AI is at work");
-  assert.equal(canTypeModel(true, ask, "idle"), false, "a question read off the screen");
-  assert.equal(canTypeModel(true, undefined, "waiting"), false, "a question nobody could read: 터미널에서 답해 주세요");
+  const claude = MODEL_COMMANDS.claude?.midTurn === true;
+  assert.equal(claude, true, "Claude Code 2.1.332's /model is immediate");
+  assert.equal(modelBlock(true, undefined, "idle", claude), undefined);
+  assert.equal(modelBlock(true, undefined, "done", claude), undefined);
+  assert.equal(modelBlock(true, undefined, "working", claude), undefined, "Claude at work: typed now, it switches mid-turn");
+  assert.equal(modelBlock(true, undefined, "working", false), "working", "Codex at work: its switch opens the session again");
+  assert.equal(modelBlock(false, undefined, "idle", claude), "offline", "the session takes no typing");
+  assert.equal(modelBlock(true, ask, "working", claude), "question", "a question read off the screen, even mid-turn");
+  assert.equal(modelBlock(true, undefined, "waiting", claude), "question", "a question nobody could read: 터미널에서 답해 주세요");
+  setLocale("ko");
+  assert.equal(t("chat.modelAfterAnswer"), "질문에 먼저 답한 뒤 모델을 바꿀 수 있어요", "a model's own note, not 지금은 보낼 수 없어요");
+});
+
+test("a picked model shows as 적용 중 until the record names it, and gives up 30 s after the first answer begun since that does not", () => {
+  const pick = { kind: "claude" as const, name: "sonnet", at: 100 };
+  const user = (at: number, text = "go on") => ({ kind: "user" as const, at, text });
+  const agent = (at: number) => ({ kind: "agent" as const, at, text: "done" });
+  const before = [user(10), agent(20), user(90), agent(95)];
+  assert.equal(pickNow(pick, "claude-sonnet-5", before, 0), "on", "the record names it");
+  assert.equal(pickNow(pick, "claude-opus-5-5", before, 600_000), pick, "no answer since: still on its way");
+  assert.equal(pickNow(pick, "claude-opus-5-5", [user(1), agent(2), ...before], 600_000), pick, "older talk loaded above decides nothing");
+  assert.equal(pickNow(pick, "claude-opus-5-5", [...before, agent(150)], 600_000), pick, "the answer on its way when it was typed decides nothing");
+  assert.equal(pickNow(pick, "claude-opus-5-5", [...before, user(120, "/model sonnet"), agent(121)], 600_000), pick, "nor the /model line's own echo");
+  const turn = [...before, agent(150), user(200), agent(210)];
+  const answered = pickNow(pick, "claude-opus-5-5", turn, 1000);
+  assert.deepEqual(answered, { ...pick, answeredAt: 1000 }, "the first answer of a turn begun after it, timed as read here");
+  assert.equal(pickNow(answered as typeof pick, "claude-opus-5-5", turn, 1000 + PICK_WAIT_MS - 1), answered);
+  assert.equal(pickNow(answered as typeof pick, "claude-opus-5-5", turn, 1000 + PICK_WAIT_MS), "late");
+  assert.equal(pickNow(answered as typeof pick, "claude-sonnet-5", turn, 1000 + PICK_WAIT_MS), "on", "named in time");
+  setLocale("ko");
+  assert.equal(t("chat.modelApplying", { model: "Sonnet" }), "Sonnet · 적용 중");
 });
 
 test("Claude's model list says the pick becomes the default for new sessions too", () => {
@@ -576,4 +618,33 @@ test("a chat that goes back to an AI's own talk shows it at once, with a picked 
   assert.deepEqual(readAfterSwitch({ ...move, model: "gpt-6.2-sol" }, read, 200), { read: { ok: true, workflow: { ...read.workflow, model: "gpt-6.2-sol" } }, done: false });
   const turned = { ok: true as const, workflow: { model: "gpt-6.2-sol", events: [...read.workflow.events, { kind: "prompt" as const, at: 150, text: "next" }] } };
   assert.deepEqual(readAfterSwitch({ ...move, model: "gpt-6.2-sol" }, turned, 200), { read: turned, done: true });
+});
+
+import { takeOverWhenFree } from "./chat-view.ts";
+
+test("Claude's talk taken up goes in only once nobody types and no menu is up, else a note with 다시 시도", async () => {
+  let clock = 0;
+  const sleep = async (ms: number) => void (clock += ms);
+  const now = () => clock;
+  const run = async (busy: () => boolean, more: { gone?: () => boolean; sends?: boolean } = {}) => {
+    const done: string[] = [];
+    const step = await takeOverWhenFree({
+      busy,
+      gone: more.gone ?? (() => false),
+      send: () => (done.push("sent"), more.sends ?? true),
+      held: () => void done.push("note"),
+      blocked: () => void done.push("blocked"),
+    }, 1000, sleep, now);
+    return [step, ...done];
+  };
+  assert.deepEqual(await run(() => false), ["go", "sent"]);
+  clock = 0;
+  // The person typing in the terminal (keys in the last 3 s, or words on its prompt), or a menu up: it waits them out.
+  assert.deepEqual(await run(() => clock < 600), ["go", "sent"]);
+  clock = 0;
+  assert.deepEqual(await run(() => true), ["late", "note"], "past the wait: a note, never onto their line");
+  assert.deepEqual(await run(() => true, { gone: () => true }), ["gone"], "the session moved to another AI");
+  clock = 0;
+  // A menu came up between the last look and the paste: send() says no.
+  assert.deepEqual(await run(() => false, { sends: false }), ["go", "sent", "blocked"]);
 });

@@ -1,0 +1,96 @@
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import { stripTypeScriptTypes } from "node:module";
+import { test } from "node:test";
+import { runInNewContext } from "node:vm";
+
+import { localPath } from "../shared/image-path.ts";
+import { fileLinkPath, resolvePath } from "../shared/term-paths.ts";
+
+// Exercise the shared terminal/chat routing without launching the desktop app.
+const source = readFileSync(new URL("./main.ts", import.meta.url), "utf8");
+const start = source.indexOf("function openPrinted(");
+const end = source.indexOf("\n}", source.indexOf("function openPrintedUrl(", start)) + 2;
+const routing = stripTypeScriptTypes(source.slice(start, end));
+const key = "pc::repo";
+const event = {};
+const repo = { id: "repo", path: "C:/Users/admin/projects/lepons" };
+const spec = "docs/superpowers/specs/2026-12-01-ai-account-failover-design.md";
+
+function harness(kind: "local" | "ssh", actual: "file" | "folder") {
+  const node = { id: "pc", kind, windows: kind === "ssh", home: "C:/Users/admin", repos: [repo] };
+  const calls: unknown[][] = [];
+  const { openPrinted, openPrintedUrl } = runInNewContext(routing + "\n({ openPrinted, openPrintedUrl })", {
+    findByKey: () => ({ node, repo }), navigator: { platform: "Win32" }, localPath, fileLinkPath, resolvePath,
+    workspace: {
+      leaves: () => [{ id: "other", tabs: [] }, { id: "source", tabs: [{ kind: "session", key }] }],
+      focus: (id: string) => calls.push(["focus", id]),
+    },
+    cockpit: {
+      async locateFile(id: string, path: string) {
+        calls.push(["locate", id, path]);
+        return { ok: true, path, ...(actual === "folder" ? { folder: true } : {}) };
+      },
+      async openLink(id: string, url: string) { calls.push(["browser", id, url]); },
+      async openFolder() { calls.push(["file-manager"]); },
+    },
+    openFileInPane: (_node: unknown, path: string, _name: string, inRepo: unknown) => calls.push(["file", path, inRepo === repo]),
+    revealFolder: (_node: unknown, root: unknown, path: string) => (calls.push(["rail", path, root === repo]), true),
+    showTipAt: () => calls.push(["error"]),
+  });
+  return { calls, openPrinted, openPrintedUrl };
+}
+
+test("the reported Windows link opens a file tab in the source pane", async () => {
+  const { calls, openPrinted } = harness("local", "file");
+  openPrinted(key, event, `/${repo.path}/${spec}`);
+  await Promise.resolve();
+  const path = `${repo.path}/${spec}`;
+  assert.deepEqual(calls, [["locate", "pc", path], ["focus", "source"], ["file", path, true]]);
+});
+
+test("an existing folder is revealed in the rail on either machine", async () => {
+  for (const kind of ["local", "ssh"] as const) {
+    const { calls, openPrintedUrl } = harness(kind, "folder");
+    openPrintedUrl(key, event, `file:///${repo.path}/docs`);
+    await Promise.resolve();
+    assert.deepEqual(calls, [["locate", "pc", `${repo.path}/docs`], ["rail", `${repo.path}/docs`, true]]);
+  }
+});
+
+test("an HTTPS link goes straight to the browser route", async () => {
+  const { calls, openPrintedUrl } = harness("ssh", "file");
+  openPrintedUrl(key, event, "https://example.com/docs/file.md");
+  await Promise.resolve();
+  assert.deepEqual(calls, [["browser", "pc", "https://example.com/docs/file.md"]]);
+});
+
+test("a Windows folder link expands the existing row despite case differences and a trailing slash", () => {
+  const start = source.indexOf("function revealFolder(");
+  const body = stripTypeScriptTypes(source.slice(start, source.indexOf("\n}", start) + 2));
+  const openTrees = new Set<string>();
+  const { revealed, row } = runInNewContext(body + `
+    let revealKey;
+    const revealed = revealFolder(node, repo, path);
+    ({ revealed, row: revealKey })
+  `, {
+    node: { id: "pc", repos: [repo] }, repo, path: "c:/Users/admin/Projects/lepons/DOCS/sUb/",
+    document: { body: { classList: { contains: () => false } } },
+    foldedNodes: new Set(), openTrees, closeSearch: () => {},
+  });
+  assert.equal(revealed, true);
+  assert.equal(row, `pc\0${repo.path}/DOCS/sUb`);
+  assert.ok(openTrees.has(row));
+
+  // The listing then draws `docs/sub`: its spelling takes over, so the rows expand and the folder is scrolled to.
+  const adopt = source.indexOf("function adoptTreeSpelling(");
+  const adoptBody = stripTypeScriptTypes(source.slice(adopt, source.indexOf("\n}", adopt) + 2));
+  const context = { openTrees, revealKey: row, result: "" };
+  runInNewContext(adoptBody + `
+    adoptTreeSpelling("pc\\0${repo.path}/docs");
+    adoptTreeSpelling("pc\\0${repo.path}/docs/sub");
+    result = revealKey;
+  `, context);
+  assert.deepEqual([...openTrees].sort(), [`pc\0${repo.path}/docs`, `pc\0${repo.path}/docs/sub`, "pc\0repo"]);
+  assert.equal(context.result, `pc\0${repo.path}/docs/sub`);
+});

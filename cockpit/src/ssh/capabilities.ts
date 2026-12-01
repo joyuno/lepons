@@ -7,6 +7,8 @@ import { isWindowsUname } from "./windows.ts";
 
 export interface NodeCapabilities {
   tmux: boolean;
+  /** What `tmux -V` says, "tmux " off: "2.7", "3.2a". Undefined without one. */
+  tmuxVersion?: string;
   /** The account home, needed to expose agent data or the whole machine. */
   home: string;
   /** Versions of the agents that machine already has. */
@@ -55,6 +57,7 @@ export const probeScript = [
   'echo "home:$(cygpath -m "$HOME" 2>/dev/null || echo "$HOME")"',
   'echo "os:$(uname -s)"',
   `command -v tmux >/dev/null 2>&1 && echo "tmux:yes" || echo "tmux:no"`,
+  'echo "tmuxv:$(tmux -V 2>/dev/null)"',
   ...Object.values(agents).map(
     (agent) =>
       `v=$(${agent.versionCommand} 2>/dev/null | head -1) && [ -n "$v" ] && ` +
@@ -128,17 +131,19 @@ export async function runRemote(
  * A command in a pseudo-terminal nobody sees, for one that talks only to a
  * terminal -- a sign-in waiting for a pasted code. Wide, so a long address
  * is not wrapped. The connection ends with the command; `end` ends both.
- * Undefined when the PC cannot be reached.
+ * Undefined when the PC cannot be reached. `pty` false: no terminal at all,
+ * its output still as it comes (an installer sudo must not be able to ask in).
  */
 export async function execInPty(
   options: ConnectOptions,
   command: string,
+  pty = true,
 ): Promise<{ channel: ClientChannel; end(): void } | undefined> {
   const result = await connect(options);
   if (!result.ok) return undefined;
   const { client } = result.connection;
   return new Promise((resolve) => {
-    client.exec(command, { pty: { term: "xterm-256color", cols: 400, rows: 40 } }, (err, channel) => {
+    client.exec(command, pty ? { pty: { term: "xterm-256color", cols: 400, rows: 40 } } : {}, (err, channel) => {
       if (err) {
         client.end();
         resolve(undefined);
@@ -159,6 +164,38 @@ function readVersions(output: string): Partial<Record<AgentKind, string>> {
   return found;
 }
 
+/** The version in `tmux -V`'s reply ("tmux 2.7"), the probe's `tmuxv:` line included; undefined when none is there. */
+export function readTmuxVersion(output: string): string | undefined {
+  return /^(?:tmuxv:)?tmux (\S+)\s*$/m.exec(output)?.[1];
+}
+
+/**
+ * Asks of each PC's tmux version (`read`), one at a time per PC: panes opening together share one. `changed` hears
+ * each version read, to keep; `unread` is a PC whose last ask gave none, not to be waited on again.
+ */
+export function tmuxVersions(read: (id: string) => Promise<string | undefined>, changed: (id: string, version: string) => void) {
+  const pending = new Map<string, Promise<string | undefined>>();
+  const unread = new Set<string>();
+  return {
+    unread: (id: string) => unread.has(id),
+    ask(id: string): Promise<string | undefined> {
+      const asking = pending.get(id);
+      if (asking) return asking;
+      const asked = read(id).catch(() => undefined).then((version) => {
+        pending.delete(id);
+        if (version === undefined) unread.add(id);
+        else {
+          unread.delete(id);
+          changed(id, version);
+        }
+        return version;
+      });
+      pending.set(id, asked);
+      return asked;
+    },
+  };
+}
+
 /** Long enough for a slow rc file (nvm, conda), short enough that adding a PC never hangs. */
 export const probeTimeoutMs = 20_000;
 
@@ -168,9 +205,11 @@ export const probeTimeoutMs = 20_000;
  * the probe never ran to the end, so `shellRead` is false.
  */
 export function readProbe(output: string): { capabilities: NodeCapabilities; shellRead: boolean } {
+  const tmuxVersion = readTmuxVersion(output);
   return {
     capabilities: {
       tmux: /tmux:yes/.test(output),
+      ...(tmuxVersion !== undefined ? { tmuxVersion } : {}),
       home: /home:(.+)/.exec(output)?.[1]?.trim() ?? "",
       agentVersions: readVersions(output),
       windows: isWindowsUname(/os:(.*)/.exec(output)?.[1] ?? ""),

@@ -1,0 +1,162 @@
+/**
+ * An AI's accounts, in the order the person set in 설정 → AI 계정. Claude's: the login `claude` has on each PC ("" here),
+ * the sign-in tokens kept in 내 API 키 (`claude setup-token`), each by its key's id, and logins of their own
+ * ("login-…"), each in a config folder of its own (CLAUDE_CONFIG_DIR) whose conversations folder is the PC's own.
+ * Codex's: the PC's login and logins of their own (CODEX_HOME), sharing the PC's sessions the same way. Either way
+ * every account goes on with the same conversations: moving to the next one is a resume, not a handoff.
+ */
+export const DEFAULT_LOGIN = "";
+
+/** What `claude setup-token` prints: an Anthropic OAuth token. Checked only for its shape; Lepons never calls with it. */
+export const CLAUDE_TOKEN = /^sk-ant-[\w-]{20,}$/;
+
+/**
+ * The AIs whose accounts Lepons can order and move between (by agent kind: "agent" is Cursor). Antigravity is not
+ * one: its Google sign-in is one per PC user, with no folder or variable to keep another (AGY_ACCOUNT picks a
+ * plugin's account, not its own).
+ */
+export type AccountAgent = "claude" | "codex" | "grok" | "agent";
+export const ACCOUNT_AGENTS: readonly AccountAgent[] = ["claude", "codex", "grok", "agent"];
+export const isAccountAgent = (kind: unknown): kind is AccountAgent => ACCOUNT_AGENTS.includes(kind as AccountAgent);
+/** The AIs that keep a login of their own in a config folder of its own: Cursor keeps its sign-in by the home folder. */
+export const LOGIN_AGENTS: readonly AccountAgent[] = ["claude", "codex", "grok"];
+/**
+ * The AIs that take a key from 내 API 키 as an account, the key's kind, and the variable it goes in: Claude's
+ * setup-token, Cursor's user API key (CURSOR_API_KEY, which its CLI asks for by name when not signed in).
+ */
+export const TOKEN_KIND: Partial<Record<AccountAgent, "claude" | "cursor">> = { claude: "claude", agent: "cursor" };
+export const TOKEN_ENV: Partial<Record<AccountAgent, string>> = { claude: "CLAUDE_CODE_OAUTH_TOKEN", agent: "CURSOR_API_KEY" };
+
+export interface ClaudeAccounts {
+  order: string[];
+  /** On a limit hit, the folder's session moves to the next account by itself. */
+  auto: boolean;
+  /** Names the person gave: the PC's own login and logins of their own (a token's is its key's label). */
+  names?: Record<string, string>;
+  /** Logins of their own, by id ("login-<uuid>"), in the order added. */
+  logins?: string[];
+  /** Until when (epoch ms) an account is at its limit, or its sign-in failed: skipped until then. */
+  spent?: Record<string, number>;
+}
+
+/** Whether an id is a login of its own, not a token or the PC's login. */
+export const isLoginAccount = (id: string): boolean => id.startsWith("login-");
+
+/** The order as kept, less accounts since removed, with ones added since at the end; the PC's own login always in it. */
+export function claudeOrder(kept: readonly string[] | undefined, others: readonly string[]): string[] {
+  const known = new Set([DEFAULT_LOGIN, ...others]);
+  const order = [...new Set((kept ?? []).filter((id) => known.has(id)))];
+  return [...order, ...[DEFAULT_LOGIN, ...others].filter((id) => !order.includes(id))];
+}
+
+/** Accounts still at their limit at `now`. */
+export function spentNow(spent: Readonly<Record<string, number>> | undefined, now: number): Set<string> {
+  return new Set(Object.entries(spent ?? {}).filter(([, until]) => until > now).map(([id]) => id));
+}
+
+/** The account a new session starts with: the first not at its limit, else the first (it may be back by then). */
+export function firstReady(order: readonly string[], spent: ReadonlySet<string>): string {
+  return order.find((id) => !spent.has(id)) ?? order[0] ?? DEFAULT_LOGIN;
+}
+
+/** The first account after `current`, then from the top, that has not hit its limit; none: all have. */
+export function nextAccount(order: readonly string[], current: string, spent: ReadonlySet<string>): string | undefined {
+  const at = order.indexOf(current);
+  const around = [...order.slice(at + 1), ...order.slice(0, Math.max(at, 0))];
+  return around.find((id) => id !== current && !spent.has(id));
+}
+
+/** One account up (-1) or down (+1); the order unchanged at either end. */
+export function moveAccount(order: readonly string[], id: string, by: -1 | 1): string[] {
+  const at = order.indexOf(id);
+  const to = at + by;
+  if (at < 0 || to < 0 || to >= order.length) return [...order];
+  const next = [...order];
+  [next[at], next[to]] = [next[to]!, next[at]!];
+  return next;
+}
+
+interface Window { usedPercent: number; resetsAt?: number }
+
+/**
+ * Until when an account that hit its limit stays skipped (epoch ms): the reset of the window it filled, as its own
+ * last reading says (the later of the two when both are full); five hours when no reading says.
+ */
+export function limitUntil(reading: { fiveHour?: Window; week?: Window } | undefined, now: number): number {
+  const full = [reading?.fiveHour, reading?.week].filter((window): window is Window => !!window && window.usedPercent >= 95 && !!window.resetsAt);
+  const until = Math.max(0, ...full.map((window) => window.resetsAt! * 1000));
+  return until > now ? until : now + 5 * 60 * 60 * 1000;
+}
+
+/** A failed sign-in is not a limit: tried again in an hour, in case it was fixed meanwhile. */
+export const SIGN_IN_RETRY_MS = 60 * 60 * 1000;
+
+/** When a `claude setup-token` token stops working: a year after it was made, taken as when it went into 내 API 키. */
+export const tokenExpiry = (added: number): number => added + 365 * 24 * 60 * 60 * 1000;
+
+/** Days left before a token stops working, rounded up; shown once 30 or fewer. */
+export function tokenDaysLeft(added: number, now: number): number {
+  return Math.ceil((tokenExpiry(added) - now) / (24 * 60 * 60 * 1000));
+}
+
+/** The name in the environment that tags a session's account, for its own usage file (agent/usage.ts). */
+export const ACCOUNT_TAG_ENV = "LEPONS_CLAUDE_ACCOUNT";
+
+/**
+ * Trouble an account's session shows that only another account fixes, from the foot of its screen: its sign-in is
+ * gone ("auth"), or its plan has no access to the model asked for ("model"). Claude Code's own words, and Codex's.
+ */
+// Only the CLI's own error lines: an "API Error: 401", or its own "· Please run /login" hint after the reason. The
+// AI's prose ("run /login if you are not logged in") must never move a healthy account.
+const signInGone = /\bAPI Error: 401\b|\b(?:oauth (?:access )?token (?:has )?(?:expired|is invalid)|invalid (?:api key|bearer token)|not logged in|login (?:expired|reached its time limit))\b.{0,20}·\s*please run \/login/i;
+const modelBarred = /\bAPI Error\b.{0,80}\bmodel\b.{0,60}\b(?:not available|isn't available|is not available|not supported on your|do(?:es)? not have access|not found)\b/i;
+export function accountTrouble(lines: readonly string[]): "auth" | "model" | undefined {
+  const foot = lines.filter((line) => line.trim() !== "").slice(-8);
+  if (foot.some((line) => signInGone.test(line))) return "auth";
+  if (foot.some((line) => modelBarred.test(line))) return "model";
+  return undefined;
+}
+
+/** Where a login of its own keeps its config on a PC, under that PC's home. */
+export const loginDir = (agent: AccountAgent, home: string, id: string): string =>
+  `${home.replace(/[\\/]+$/, "")}/.lepons/accounts/${agent}/${id}`;
+
+/**
+ * What a login's own folder takes from the PC's: Claude's conversations and the person's own setup, Codex's sessions
+ * and config; everything else (the login itself, its account state) stays its own. The first folder (the
+ * conversations) is made where missing, so a move between accounts always finds the talk; the rest are linked only
+ * where the PC has them, and nothing of the PC's own is made or changed.
+ */
+// Grok (GROK_HOME, xAI's settings reference): its sessions, skills and plugins shared, its auth.json its own.
+// Cursor has none: logins of its own are not offered for it (LOGIN_AGENTS).
+export const SHARED_DIRS: Record<AccountAgent, readonly string[]> = {
+  claude: ["projects", "skills", "agents", "commands", "plugins", "rules", "output-styles", "workflows", "agent-memory", "plans", "file-history"],
+  codex: ["sessions", "prompts", "skills"],
+  grok: ["sessions", "skills", "plugins"],
+  agent: [],
+};
+export const SHARED_FILES: Record<AccountAgent, readonly string[]> = {
+  claude: ["CLAUDE.md", "settings.json", "keybindings.json"],
+  codex: ["config.toml", "AGENTS.md"],
+  grok: ["config.toml"],
+  agent: [],
+};
+/** The PC's own config folder of each AI, under its home. */
+export const HOME_DIR: Record<AccountAgent, string> = { claude: ".claude", codex: ".codex", grok: ".grok", agent: ".cursor" };
+/** The variable that points each AI at a config folder of its own. */
+export const CONFIG_ENV: Record<AccountAgent, string> = { claude: "CLAUDE_CONFIG_DIR", codex: "CODEX_HOME", grok: "GROK_HOME", agent: "CURSOR_CONFIG_DIR" };
+
+/**
+ * The POSIX lines that make a login's own folder on a PC, linking in what it shares; run every launch, so what the
+ * PC gains later is linked too. Nothing of the PC's own is changed but its folders made where missing.
+ */
+export function loginDirScript(agent: AccountAgent, dir: string): string {
+  const q = (text: string) => `'${text.replace(/'/g, `'\\''`)}'`;
+  const home = `"$HOME"/${HOME_DIR[agent]}`;
+  return [
+    `d=${q(dir)}; s=${home}; mkdir -p "$d" "$s/${SHARED_DIRS[agent][0]}"`,
+    `for n in ${SHARED_DIRS[agent].join(" ")}; do [ -d "$s/$n" ] && { [ -e "$d/$n" ] || [ -L "$d/$n" ] || ln -s "$s/$n" "$d/$n"; }; done`,
+    `for f in ${SHARED_FILES[agent].join(" ")}; do [ -e "$s/$f" ] && { [ -e "$d/$f" ] || [ -L "$d/$f" ] || ln -s "$s/$f" "$d/$f"; }; done`,
+    "true",
+  ].join("; ");
+}

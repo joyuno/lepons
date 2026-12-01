@@ -1,12 +1,36 @@
 // The settings window's left tabs and the theme choice. Pure, so it is tested.
 
-export type SettingsTab = "theme" | "font" | "language" | "startup" | "agents" | "llmKeys" | "tokens" | "allow" | "key" | "remotes" | "phone" | "pet" | "update" | "tour" | "about";
+/** A tab in the left column; under the AI, 연결 and 앱 headings, the ones used most first. */
+export type SettingsTab = "agents" | "llmKeys" | "tokens" | "remotes" | "phone" | "display" | "general";
 
-const TABS: SettingsTab[] = ["agents", "llmKeys", "tokens", "update", "remotes", "phone", "theme", "font", "language", "startup", "pet", "allow", "key", "tour", "about"];
+/** One setting, drawn under its own heading when a tab holds more than one. */
+export type SettingsSection =
+  | "agents" | "claudeAccounts" | "codexAccounts" | "grokAccounts" | "cursorAccounts" | "llmKeys" | "tokens" | "remotes" | "allow" | "key" | "phone"
+  | "theme" | "font" | "pet" | "startup" | "language" | "update" | "tour" | "about";
+
+export const SETTINGS_GROUPS: Array<{ group: "ai" | "connect" | "app"; tabs: SettingsTab[] }> = [
+  { group: "ai", tabs: ["agents", "llmKeys", "tokens"] },
+  { group: "connect", tabs: ["remotes", "phone"] },
+  { group: "app", tabs: ["display", "general"] },
+];
+
+const SECTIONS: Record<SettingsTab, SettingsSection[]> = {
+  agents: ["agents", "claudeAccounts", "codexAccounts", "grokAccounts", "cursorAccounts"],
+  llmKeys: ["llmKeys"],
+  tokens: ["tokens"],
+  remotes: ["remotes", "allow", "key"],
+  phone: ["phone"],
+  display: ["theme", "font", "pet"],
+  general: ["startup", "language", "update", "tour", "about"],
+};
+
+export function settingsTabs(): SettingsTab[] {
+  return SETTINGS_GROUPS.flatMap(({ tabs }) => tabs);
+}
 
 // Allowing other PCs in (sshd) is only set up by Lepons on Windows.
-export function settingsTabs(platform: string): SettingsTab[] {
-  return platform === "win32" ? [...TABS] : TABS.filter((tab) => tab !== "allow");
+export function tabSections(tab: SettingsTab, platform: string): SettingsSection[] {
+  return SECTIONS[tab].filter((section) => section !== "allow" || platform === "win32");
 }
 
 export type ThemeChoice = "light" | "dark" | "system";

@@ -29,6 +29,7 @@ test("the ask's id follows what is asked, ticked and the tab; a tab out of range
   const ask = phoneAsk(lines, menu);
   assert.equal(ask.tab, undefined);
   assert.equal(phoneAsk(lines, menu).id, ask.id, "the same screen, the same id");
+  assert.notEqual(phoneAsk(lines, menu.map((option) => (option.n === 2 ? { ...option, detail: "A different action" } : option))).id, ask.id, "changed action details");
   assert.notEqual(phoneAsk(lines, menu.map((option) => (option.n === 2 ? { ...option, checked: true } : option))).id, ask.id, "a tick");
   assert.notEqual(phoneAsk(lines, menu, () => 0).id, ask.id, "the tab");
   assert.equal(phoneAsk(lines, menu, () => 7).tab, undefined);

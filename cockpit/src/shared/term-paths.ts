@@ -7,7 +7,7 @@
  * and one whose first folder reads as a host (github.com/a/b.git) is left out.
  * The extension is ASCII, and what follows it may be Korean: "a.ts에서".
  */
-const pathPattern = /(?<![\p{L}\p{N}_./\\:@~-])((?:[A-Za-z]:[\\/]|~\/|\.{1,2}\/|\/)?(?:[\p{L}\p{N}_.@+-]+[\\/])*[\p{L}\p{N}_.@+-]*[\p{L}\p{N}_@+-]\.[A-Za-z0-9]{1,10})(?::\d+(?::\d+)?)?(?![A-Za-z0-9_/\\])/gu;
+const pathPattern = /(?<![\p{L}\p{N}_./\\:@~-])((?:\/?[A-Za-z]:[\\/]|~\/|\.{1,2}\/|\/)?(?:[\p{L}\p{N}_.@+-]+[\\/])*[\p{L}\p{N}_.@+-]*[\p{L}\p{N}_@+-]\.[A-Za-z0-9]{1,10})(?::\d+(?::\d+)?)?(?![A-Za-z0-9_/\\])/gu;
 const hostFirst = /^[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,}\//;
 /**
  * Folders: an absolute path two folders deep or more (C:\Users\me, /etc/nginx,
@@ -20,7 +20,7 @@ const hostFirst = /^[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,}\//;
  * After a slash only once it is shaped as a path, two folders deep or from a root: "이/가" and "을/를" are a choice of particles.
  */
 const particles = "에서|에게|으로|까지|부터|처럼|에|를|을|은|는|이|가|로|의|와|과|도|만";
-const folderPattern = new RegExp(String.raw`(?<![\p{L}\p{N}_./\\:@~-])((?:[A-Za-z]:[\\/]|~\/|\/)(?:[\p{L}\p{N}_.@+-]+[\\/])+[\p{L}\p{N}_.@+-]*[\p{L}\p{N}_@+-]|(?:[A-Za-z]:[\\/]|~\/|\.{1,2}\/|\/)?(?:[\p{L}\p{N}_.@+-]+[\\/])+|(?:(?:[A-Za-z]:[\\/]|~\/|\.{1,2}\/|\/)(?:[\p{L}\p{N}_.@+-]+[\\/])+|(?:[\p{L}\p{N}_.@+-]+[\\/]){2,})(?:${particles}))(?![\p{L}\p{N}_@+\\/-]|\.[\p{L}\p{N}_@+-])`, "gu");
+const folderPattern = new RegExp(String.raw`(?<![\p{L}\p{N}_./\\:@~-])((?:\/?[A-Za-z]:[\\/]|~\/|\/)(?:[\p{L}\p{N}_.@+-]+[\\/])+[\p{L}\p{N}_.@+-]*[\p{L}\p{N}_@+-]|(?:\/?[A-Za-z]:[\\/]|~\/|\.{1,2}\/|\/)?(?:[\p{L}\p{N}_.@+-]+[\\/])+|(?:(?:\/?[A-Za-z]:[\\/]|~\/|\.{1,2}\/|\/)(?:[\p{L}\p{N}_.@+-]+[\\/])+|(?:[\p{L}\p{N}_.@+-]+[\\/]){2,})(?:${particles}))(?![\p{L}\p{N}_@+\\/-]|\.[\p{L}\p{N}_@+-])`, "gu");
 const particleAtEnd = new RegExp(`(?:${particles})$`, "u");
 
 /**
@@ -69,7 +69,8 @@ export function findPaths(line: string): Array<{ index: number; text: string; pa
 
 /** Where a printed path is: absolute as it is, otherwise from the session's folder (or home, for ~/). Slashes forward. */
 export function resolvePath(root: string, home: string, printed: string): string {
-  const path = printed.replace(/\\/g, "/");
+  let path = printed.replace(/\\/g, "/");
+  if (/^\/[A-Za-z]:\//.test(path) && (/^[A-Za-z]:[\\/]/.test(root) || /^[A-Za-z]:[\\/]/.test(home))) path = path.slice(1);
   if (/^[A-Za-z]:\//.test(path) || path.startsWith("/")) return path;
   if (path.startsWith("~/")) return `${home.replace(/\/+$/, "")}${path.slice(1)}`;
   const parts = root.replace(/\/+$/, "").split("/");

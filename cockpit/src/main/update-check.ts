@@ -129,7 +129,8 @@ export async function checkForUpdate(
     // made before there was one, the DMG to drag over.
     const patchName = target && platform !== "darwin" && patchAssetName(latest, target.platform, target.arch, target.fingerprint);
     const patch = patchName ? verifiedAsset(release?.assets, (name) => name === patchName) : undefined;
-    const installer = platform === "win32" ? verifiedAsset(release?.assets, (name) => name.endsWith(".exe"))
+    // Not a patch exe (…-patch.exe): run as an installer it would write an archive nowhere and install nothing.
+    const installer = platform === "win32" ? verifiedAsset(release?.assets, (name) => name.endsWith(".exe") && !name.endsWith("-patch.exe"))
       : platform === "darwin" ? verifiedAsset(release?.assets, (name) => name.endsWith(".zip") && (!target || name.includes(`-${target.arch}.`)))
         ?? verifiedAsset(release?.assets, (name) => name.endsWith(".dmg") && (!target || name.includes(`-${target.arch}.`)))
       : undefined;

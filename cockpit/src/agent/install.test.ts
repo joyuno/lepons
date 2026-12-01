@@ -1,7 +1,7 @@
 import { mock, test } from "node:test";
 import assert from "node:assert/strict";
 
-import { accountAction, canTypeInto, freshWindowsPath, installLine, installQuestion, loginPrompt, loginReply, loginWatch, outputTail, regValue, sudoAsks, terminalShell } from "./install.ts";
+import { accountAction, canTypeInto, freshWindowsPath, installBlock, installLine, installQuestion, loginPrompt, loginReply, loginWatch, outputTail, regValue, sudoAsks, terminalShell } from "./install.ts";
 
 test("the installer line a plain session gets: Windows for this PC on Windows and a remote Windows PC", () => {
   assert.equal(terminalShell({ kind: "local" }, "win32"), "cmd");
@@ -62,7 +62,7 @@ test("the AI accounts tab's button: install what is missing, sign in what is not
   assert.deepEqual(accountAction({ kind: "codex", version: "1", signedIn: false }, local, "win32"), { action: "login", line: "codex login" });
   // The browser callback to localhost cannot reach a remote PC.
   assert.deepEqual(accountAction({ kind: "codex", version: "1" }, remote, "win32"), { action: "login", line: "codex login --device-auth" });
-  assert.deepEqual(accountAction({ kind: "agent", version: "1" }, remote, "win32"), { action: "login", line: "NO_OPEN_BROWSER='1' agent login" });
+  assert.deepEqual(accountAction({ kind: "agent", version: "1" }, remote, "win32"), { action: "login", line: "NO_OPEN_BROWSER='1' cursor-agent login" });
 });
 
 test("a hidden sign-in's address and code are read off its output, ANSI and wrapping and all", () => {
@@ -142,6 +142,22 @@ test("a hidden tmux install sees sudo waiting for its password only at the end o
   assert.equal(sudoAsks("Password:"), true);
   assert.equal(sudoAsks("[sudo] password for me: \r\nSetting up tmux (3.4-1) ...\r\n"), false);
   assert.equal(sudoAsks("Setting up tmux"), false);
+});
+
+test("an agent's installer run without a terminal says when sudo or a missing command stopped it", () => {
+  assert.deepEqual(installBlock("Installing...\r\n[sudo] password for me: "), { sudo: true });
+  assert.deepEqual(installBlock("sudo: a terminal is required to read the password; either use the -S option\n"), { sudo: true });
+  assert.deepEqual(installBlock("sudo: a password is required\n"), { sudo: true });
+  assert.deepEqual(installBlock("bash: line 1: curl: command not found\n"), { missing: "curl" });
+  assert.deepEqual(installBlock("sh: 1: npm: not found\n"), { missing: "npm" });
+  assert.deepEqual(installBlock("zsh: command not found: node\n"), { missing: "node" });
+  assert.equal(installBlock("Error: package not found\ncurl: (22) The requested URL returned error: 404\n"), undefined);
+  assert.deepEqual(installBlock("sudo: dnf: command not found"), { missing: "dnf" });
+});
+
+test("the install question says Lepons runs it itself when every one goes over SSH", () => {
+  assert.equal(installQuestion([{ machine: "vm", agent: "codex" }], t, true).detail, "install.askDetailSsh{}");
+  assert.equal(installQuestion([{ machine: "vm", agent: "codex" }], t).detail, "install.askDetail{}");
 });
 
 test("a failed hidden install shows its last three lines, without colours or control characters", () => {

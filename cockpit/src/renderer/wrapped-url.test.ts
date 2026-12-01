@@ -16,10 +16,21 @@ test("an address on one line is found as it is, without the sentence's closing m
   assert.deepEqual(found[0]!.parts, [{ row: 0, index: 5, length: 22 }]);
 });
 
+test("file URLs in plain text are whole links and do not treat another scheme as a link", () => {
+  const at = rows("See (file:///C:/work/design%20notes.md), then FILE:///srv/log/ or profile://host/a.");
+  assert.deepEqual(urlsAt(at, 0, 100).map((one) => one.url), ["file:///C:/work/design%20notes.md", "FILE:///srv/log/"]);
+});
+
 test("one the terminal wrapped is joined, from either row", () => {
   const at = rows("see https://example.com/aaaa", ["bbbb/cc?x=1 done", true]);
   for (const row of [0, 1]) assert.deepEqual(urlsAt(at, row, 28).map((one) => one.url), ["https://example.com/aaaabbbb/cc?x=1"]);
   assert.deepEqual(urlsAt(at, 1, 28)[0]!.parts, [{ row: 0, index: 4, length: 24 }, { row: 1, index: 0, length: 11 }]);
+});
+
+test("wrapping right after the scheme does not lose the link", () => {
+  const at = rows("file://", ["/C:/work/a.md", true]);
+  assert.deepEqual(urlsAt(at, 1, 7).map((one) => one.url), ["file:///C:/work/a.md"]);
+  assert.deepEqual(urlsAt(rows("file://"), 0, 80), []);
 });
 
 test("one a program broke at the terminal's edge carries on past the next line's indent", () => {
@@ -79,6 +90,16 @@ test("a folder broken over rows is found whole, as a folder", () => {
   const found = pathsAt(rows(first, "  ile/src/app/ and done."), 1, first.length);
   assert.deepEqual(found.map((one) => [one.path, one.folder]), [["/home/me/projects/lepons/mobile/src/app", true]]);
   assert.deepEqual(found[0]!.parts, [{ row: 0, index: 12, length: 28 }, { row: 1, index: 2, length: 12 }]);
+});
+
+test("a slash-prefixed drive link survives terminal wrapping from every row", () => {
+  const first = "    /C:/Users/admin/";
+  const second = "projects/lepons/docs/superpowers/specs/2026-";
+  const last = "12-01-ai-account-failover-design.md";
+  const at = rows(first, "    " + second, "    " + last);
+  for (const row of [0, 1, 2]) {
+    assert.deepEqual(pathsAt(at, row, first.length).map((one) => one.path), ["/C:/Users/admin/" + second + last]);
+  }
 });
 
 test("a short path on a line that ends early, or a word at the edge, is not joined to the next line", () => {

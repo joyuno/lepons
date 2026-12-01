@@ -8,9 +8,45 @@ export function reportsDrags(tracking: string): boolean {
  * (tmux, Claude Code's fullscreen view) the text beyond that screen is the
  * program's, so a drag that goes looking for it -- past the top or bottom, or
  * by the wheel -- has to be handed to the program, which can scroll and select it.
+ * Only a full row past the text, and a cell from the press: the hand drifting a
+ * few px under the last line, or a click's slip, stays xterm's selection. Handed
+ * over, Claude Code copied the few cells it was given on the release (seen 11/30
+ * as text copied out of nowhere while typing in its prompt).
  */
-export function dragLeavesScreen(tracking: string, y: number, top: number, bottom: number): boolean {
-  return reportsDrags(tracking) && (y < top || y >= bottom);
+export function handsOver(
+  tracking: string,
+  press: { x: number; y: number },
+  at: { x: number; y: number },
+  box: { left: number; right: number; top: number; bottom: number },
+  cols: number,
+  rows: number,
+): boolean {
+  const cell = (box.right - box.left) / cols;
+  const row = (box.bottom - box.top) / rows;
+  const past = at.y < box.top - row || at.y >= box.bottom + row;
+  const moved = Math.abs(at.x - press.x) >= cell || Math.abs(at.y - press.y) >= row;
+  return reportsDrags(tracking) && past && moved;
+}
+
+/**
+ * A key that types (a letter, a space, Enter, Backspace, the IME composing Korean: keyCode 229) lets go of a
+ * selection left on the screen, so a later Ctrl+C interrupts instead of copying it. xterm lets go only once typing
+ * reaches the program, which a syllable still composing never does. Moving, Ctrl/Cmd/Alt chords (Ctrl+C itself) and
+ * Shift with the arrows keep it.
+ */
+export function clearsSelection(event: { type: string; key: string; keyCode: number; ctrlKey: boolean; metaKey: boolean; altKey: boolean }): boolean {
+  if (event.type !== "keydown" || event.ctrlKey || event.metaKey || event.altKey) return false;
+  return event.key.length === 1 || event.key === "Enter" || event.key === "Backspace" || event.key === "Process" || event.keyCode === 229;
+}
+
+/**
+ * Ctrl+C (Cmd+C on a Mac: `ctrl` false) with `selection` on the screen: copies it when it holds more than blanks;
+ * does nothing within a second of a drag the program took and copied itself (handsOver), where habit brings a Ctrl+C
+ * that must not interrupt the agent; otherwise it is the program's -- SIGINT, the clipboard left as it was.
+ */
+export function ctrlCDoes(selection: string, ctrl: boolean, sinceHandOffMs: number): "copy" | "swallow" | "pass" {
+  if (selection.trim() !== "") return "copy";
+  return ctrl && sinceHandOffMs < 1000 ? "swallow" : "pass";
 }
 
 /**

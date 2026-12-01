@@ -1,4 +1,7 @@
+import { execFile } from "node:child_process";
 import { randomUUID } from "node:crypto";
+import { rm } from "node:fs/promises";
+import { homedir } from "node:os";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
@@ -6,6 +9,7 @@ import type { IpcMain } from "electron";
 
 import { isLlmPlatform, LLM_KEY_ENV, LLM_PLATFORMS, LLM_PORTS, llmBaseUrl, modelsFrom, opencodeLlm, platformHeaders, platformModels, validModel, type LlmPlatform, type LocalLlm } from "../agent/local-llm.ts";
 import type { Machine } from "../machine/machine.ts";
+import { CLAUDE_TOKEN, claudeOrder, CONFIG_ENV, isAccountAgent, LOGIN_AGENTS, loginDir, TOKEN_KIND, type AccountAgent, type ClaudeAccounts } from "../agent/claude-accounts.ts";
 import { posixQuote } from "../session/state.ts";
 import { channels, sessionKey, type LlmFound, type LlmSaved, type LlmState, type NodeConfig } from "../shared/ipc.ts";
 import type { ConnectOptions } from "../ssh/connect.ts";
@@ -14,7 +18,22 @@ import { startLlmKeys, type LlmKey, type Vault } from "./llm-keys.ts";
 import type { TwoFactor } from "./phone-host.ts";
 
 /** What is kept: the connections registered, and which folder's OpenCode runs on which. */
-interface Saved { llms: LocalLlm[]; folders: Record<string, string> }
+interface Saved { llms: LocalLlm[]; folders: Record<string, string>; claude?: ClaudeAccounts; codex?: ClaudeAccounts; grok?: ClaudeAccounts; agent?: ClaudeAccounts }
+
+/** An AI's accounts as kept, only in the shape Lepons writes them: the file can be edited by hand. */
+function accountsRead(kept: Partial<ClaudeAccounts> | undefined): ClaudeAccounts | undefined {
+  if (!kept || !Array.isArray(kept.order)) return undefined;
+  const strings = (list: unknown): string[] => (Array.isArray(list) ? list.filter((id): id is string => typeof id === "string") : []);
+  const record = <T>(value: unknown, keepOne: (one: unknown) => one is T): Record<string, T> =>
+    value && typeof value === "object" ? Object.fromEntries(Object.entries(value).filter(([, one]) => keepOne(one))) as Record<string, T> : {};
+  return {
+    order: strings(kept.order),
+    auto: kept.auto === true,
+    names: record(kept.names, (one): one is string => typeof one === "string"),
+    logins: strings(kept.logins).filter((id) => id.startsWith("login-")),
+    spent: record(kept.spent, (one): one is number => typeof one === "number"),
+  };
+}
 
 export interface LlmHostDeps {
   userData: string;
@@ -38,7 +57,8 @@ const UNLOCK_MS = 30 * 60_000;
  * and removed by the line itself (`keyFile`), and removed by Lepons a minute
  * later in case the line never ran.
  */
-export interface LlmLaunch { flags: string; env: Record<string, string>; keyFile?: string }
+/** `keyEnv`: the variable `keyFile` is read into; LEPONS_LLM_KEY unless named. */
+export interface LlmLaunch { flags: string; env: Record<string, string>; keyFile?: string; keyEnv?: string }
 
 export interface LlmHost {
   /**
@@ -47,6 +67,16 @@ export interface LlmHost {
    * there -- never a quiet fall back to another model.
    */
   launchFor(key: string, node: NodeConfig): Promise<LlmLaunch | "" | "unreachable" | "nokey">;
+  /** Claude's accounts as set in 설정 → AI 계정 (agent/claude-accounts.ts), tokens removed since left out. */
+  claudeAccounts(): ClaudeAccounts;
+  /** An AI's accounts (Claude's or Codex's), as claudeAccounts. */
+  accounts(agent: AccountAgent): ClaudeAccounts;
+  /** An account skipped until `until` (epoch ms): at its limit, or its sign-in failed. Kept across restarts. */
+  markSpent(agent: AccountAgent, id: string, until: number): void;
+  /** An account's name to show: the one given, a token's key label, or undefined for the default wording. */
+  accountName(agent: AccountAgent, id: string): string | undefined;
+  /** A key from 내 API 키 in a session's variable `name`: in its environment here, through a key file on another PC. */
+  secretLaunch(node: NodeConfig, keyId: string, name: string): Promise<LlmLaunch | "unreachable" | "nokey">;
   stop(): void;
 }
 
@@ -80,7 +110,11 @@ export function startLlmHost(deps: LlmHostDeps): LlmHost {
         && (llm.keyId === undefined || typeof llm.keyId === "string")
         && (llm.tunnel === undefined || (typeof llm.tunnel.nodeId === "string" && Number.isInteger(llm.tunnel.port))));
       const folders = saved.folders && typeof saved.folders === "object" ? Object.fromEntries(Object.entries(saved.folders).filter(([, id]) => typeof id === "string")) : {};
-      return { llms, folders };
+      const accounts = Object.fromEntries((["claude", "codex", "grok", "agent"] as const).flatMap((agent) => {
+        const kept = accountsRead(saved[agent]);
+        return kept ? [[agent, kept]] : [];
+      }));
+      return { llms, folders, ...accounts };
     } catch {
       return { llms: [], folders: {} };
     }
@@ -228,6 +262,109 @@ export function startLlmHost(deps: LlmHostDeps): LlmHost {
   /** Key files on other PCs not yet read and removed by their line, and how to remove each. */
   const pending = new Map<string, () => void>();
 
+  /**
+   * Another PC's key, in a file only this account reads, gone once the launch line has read it; removed here too
+   * after KEY_FILE_MS in case the line never ran. Undefined when it could not be written.
+   */
+  const keyFileOn = async (node: NodeConfig, dir: string, secret: string): Promise<string | undefined> => {
+    const machine = deps.machineOf(node);
+    // One left by a line that never ran (a reattach, a quit, a dropped link) goes now.
+    await machine.run(`find ${posixQuote(dir)} -maxdepth 1 -name '*.key' -mmin +${KEY_FILE_MS / 60_000} -exec rm -f {} +`, { timeoutMs: 6000 }).catch(() => undefined);
+    const keyFile = `${dir}/${randomUUID()}.key`;
+    if (!(await machine.create(keyFile, secret)).ok) return undefined;
+    const drop = () => {
+      pending.delete(keyFile);
+      void machine.remove(keyFile).catch(() => undefined);
+    };
+    pending.set(keyFile, drop);
+    setTimeout(drop, KEY_FILE_MS).unref();
+    return keyFile;
+  };
+
+  /**
+   * An AI's accounts: the order kept, against what there is now -- Claude's tokens in 내 API 키 and its logins of
+   * their own; Codex's logins. Limits past are dropped as they are read.
+   */
+  const accountsOf = (agent: AccountAgent): ClaudeAccounts => {
+    const kept = saved[agent];
+    const tokens = TOKEN_KIND[agent] ? keys.list().filter((key) => key.platform === TOKEN_KIND[agent]).map((key) => key.id) : [];
+    const logins = kept?.logins ?? [];
+    const now = Date.now();
+    const spent = Object.fromEntries(Object.entries(kept?.spent ?? {}).filter(([id, until]) => until > now && (id === "" || tokens.includes(id) || logins.includes(id))));
+    return {
+      order: claudeOrder(kept?.order, [...tokens, ...logins]),
+      auto: kept?.auto === true,
+      names: kept?.names ?? {},
+      logins,
+      spent,
+    };
+  };
+  const agentOf = (input: unknown): AccountAgent => (isAccountAgent(input) ? input : "claude");
+  const keep = (agent: AccountAgent, change: Partial<ClaudeAccounts>): ClaudeAccounts => {
+    write({ ...saved, [agent]: { ...accountsOf(agent), ...change } });
+    return accountsOf(agent);
+  };
+  const accountName = (agent: AccountAgent, id: string): string | undefined =>
+    saved[agent]?.names?.[id] ?? (TOKEN_KIND[agent] ? keys.list().find((key) => key.id === id)?.label : undefined);
+  deps.ipcMain.handle(channels.claudeAccounts, (_event, agent?: unknown) => accountsOf(agentOf(agent)));
+  deps.ipcMain.handle(channels.claudeAccountsSet, (_event, input: unknown, agent?: unknown): ClaudeAccounts => {
+    const given = (input ?? {}) as Partial<ClaudeAccounts>;
+    const which = agentOf(agent);
+    const order = Array.isArray(given.order) ? given.order.filter((id): id is string => typeof id === "string") : accountsOf(which).order;
+    return keep(which, { order, ...(typeof given.auto === "boolean" ? { auto: given.auto } : {}) });
+  });
+  // A login of its own: made here, signed in on each PC the first time a session there starts with it.
+  deps.ipcMain.handle(channels.accountAdd, (_event, agent: unknown, label: unknown): ClaudeAccounts => {
+    const which = agentOf(agent);
+    // Cursor keeps its sign-in by the home folder, not a config folder: its accounts are API keys only.
+    if (!LOGIN_AGENTS.includes(which)) return accountsOf(which);
+    const id = `login-${randomUUID()}`;
+    const now = accountsOf(which);
+    const name = typeof label === "string" && label.trim() ? label.trim().slice(0, 40) : undefined;
+    return keep(which, { logins: [...now.logins ?? [], id], order: [...now.order, id], names: { ...now.names, ...(name ? { [id]: name } : {}) } });
+  });
+  deps.ipcMain.handle(channels.accountRename, (_event, agent: unknown, id: unknown, label: unknown): ClaudeAccounts => {
+    const which = agentOf(agent);
+    if (typeof id !== "string" || typeof label !== "string") return accountsOf(which);
+    const name = label.trim().slice(0, 40);
+    // A token's name is its key's, so 내 API 키 says the same.
+    if (TOKEN_KIND[which] && keys.list().some((key) => key.id === id)) {
+      keys.rename(id, name);
+      return accountsOf(which);
+    }
+    const names = { ...accountsOf(which).names };
+    if (name) names[id] = name;
+    else delete names[id];
+    return keep(which, { names });
+  });
+  deps.ipcMain.handle(channels.accountRemove, (_event, agent: unknown, id: unknown): ClaudeAccounts => {
+    const which = agentOf(agent);
+    const now = accountsOf(which);
+    if (typeof id !== "string" || !now.logins?.includes(id)) return now;
+    const { [id]: _gone, ...names } = now.names ?? {};
+    forgetLogin(which, id);
+    return keep(which, { logins: now.logins.filter((one) => one !== id), order: now.order.filter((one) => one !== id), names });
+  });
+  /**
+   * A login taken off the list: signed out (which also drops a Mac's Keychain entry for it) and its folder removed --
+   * its sign-in and Lepons' MCP token file go with it -- here and on every PC reachable now. Best effort: a PC off now
+   * keeps its folder, unused.
+   * ponytail: a PC that was unreachable is not cleaned later; sweep ~/.lepons/accounts when that matters.
+   */
+  const forgetLogin = (agent: AccountAgent, id: string): void => {
+    const logout = { claude: "claude auth logout", codex: "codex logout", grok: "grok logout", agent: "cursor-agent logout" }[agent];
+    for (const node of deps.nodes()) {
+      if (node.kind === "local") {
+        const dir = loginDir(agent, homedir(), id);
+        execFile(logout.split(" ")[0]!, logout.split(" ").slice(1), { env: { ...process.env, [CONFIG_ENV[agent]]: dir }, shell: process.platform === "win32", windowsHide: true, timeout: 20_000 },
+          () => rm(dir, { recursive: true, force: true }).catch(() => undefined));
+      } else if (node.kind === "ssh") {
+        const dir = posixQuote(loginDir(agent, node.home, id));
+        void deps.machineOf(node).run(`${CONFIG_ENV[agent]}=${dir} ${logout} >/dev/null 2>&1; rm -rf ${dir}`, { login: true, timeoutMs: 30_000 }).catch(() => undefined);
+      }
+    }
+  };
+
   /** The key a connection names, if it is still in 내 API 키. */
   const secretOf = (llm: LocalLlm): string | undefined => (llm.keyId ? keys.secret(llm.keyId) : undefined);
 
@@ -273,7 +410,7 @@ export function startLlmHost(deps: LlmHostDeps): LlmHost {
   });
   deps.ipcMain.handle(channels.llmRemove, (_event, id: string): LlmSaved => {
     dropTunnel(id);
-    write({ llms: saved.llms.filter((llm) => llm.id !== id), folders: Object.fromEntries(Object.entries(saved.folders).filter(([, llm]) => llm !== id)) });
+    write({ ...saved, llms: saved.llms.filter((llm) => llm.id !== id), folders: Object.fromEntries(Object.entries(saved.folders).filter(([, llm]) => llm !== id)) });
     return view();
   });
   deps.ipcMain.handle(channels.setFolderLlm, (_event, nodeId: string, repoId: string, id: string | null) => {
@@ -326,18 +463,19 @@ export function startLlmHost(deps: LlmHostDeps): LlmHost {
     return (await takesTools(node, reach, llm.model)) ? "up" : "notools";
   });
   // 내 API 키: the list never carries a key, and a key goes in once, checked with its platform first.
-  deps.ipcMain.handle(channels.llmKeyAdd, async (_event, platform: unknown, label: unknown, key: unknown): Promise<LlmKey | "invalid" | "locked" | "refused" | "nototp"> => {
-    // A key is only kept where it can be seen again behind the second check.
-    if (!deps.twoFactor.ready()) return "nototp";
+  deps.ipcMain.handle(channels.llmKeyAdd, async (_event, platform: unknown, label: unknown, key: unknown): Promise<LlmKey | "invalid" | "locked" | "refused"> => {
     if (isLlmPlatform(platform) && typeof key === "string" && await keyRefused(platform, key.trim())) return "refused";
-    return keys.add(platform, label, key);
+    // A Claude sign-in token (claude setup-token) is not checked by a call: only that it is one.
+    if (platform === "claude" && (typeof key !== "string" || !CLAUDE_TOKEN.test(key.trim()))) return "invalid";
+    // With no Authenticator the key still goes in and works, but nothing could ever show it again behind a second check.
+    return keys.add(platform, label, key, !deps.twoFactor.ready());
   });
   // A key goes with the connections that use it: they could not open without it.
   deps.ipcMain.handle(channels.llmKeyRemove, (_event, id: string): LlmSaved => {
     keys.remove(id);
     const gone = saved.llms.filter((llm) => llm.keyId === id).map((llm) => llm.id);
     for (const one of gone) dropTunnel(one);
-    write({ llms: saved.llms.filter((llm) => !gone.includes(llm.id)), folders: Object.fromEntries(Object.entries(saved.folders).filter(([, llm]) => !gone.includes(llm))) });
+    write({ ...saved, llms: saved.llms.filter((llm) => !gone.includes(llm.id)), folders: Object.fromEntries(Object.entries(saved.folders).filter(([, llm]) => !gone.includes(llm))) });
     return view();
   });
   // The keys themselves: one Authenticator code shows them for 30 minutes.
@@ -378,20 +516,24 @@ export function startLlmHost(deps: LlmHostDeps): LlmHost {
       const launch: LlmLaunch = { flags: `-m ${built.model}`, env };
       if (secret === undefined) return launch;
       if (node.kind === "local") return { ...launch, env: { ...env, [LLM_KEY_ENV]: secret } };
-      // Another PC: a file only this account reads, gone once the line has read it.
-      const machine = deps.machineOf(node);
-      const dir = settings.slice(0, settings.lastIndexOf("/"));
-      // One left by a line that never ran (a reattach, a quit, a dropped link) goes now.
-      await machine.run(`find ${posixQuote(dir)} -maxdepth 1 -name '*.key' -mmin +${KEY_FILE_MS / 60_000} -exec rm -f {} +`, { timeoutMs: 6000 }).catch(() => undefined);
-      const keyFile = `${dir}/${randomUUID()}.key`;
-      if (!(await machine.create(keyFile, secret)).ok) return "unreachable";
-      const drop = () => {
-        pending.delete(keyFile);
-        void machine.remove(keyFile).catch(() => undefined);
-      };
-      pending.set(keyFile, drop);
-      setTimeout(drop, KEY_FILE_MS).unref();
-      return { ...launch, keyFile };
+      const keyFile = await keyFileOn(node, settings.slice(0, settings.lastIndexOf("/")), secret);
+      return keyFile ? { ...launch, keyFile } : "unreachable";
+    },
+    claudeAccounts: () => accountsOf("claude"),
+    accounts: (agent) => accountsOf(agent),
+    markSpent: (agent, id, until) => {
+      keep(agent, { spent: { ...accountsOf(agent).spent, [id]: until } });
+    },
+    accountName,
+    secretLaunch: async (node, keyId, name) => {
+      const secret = keys.secret(keyId);
+      if (secret === undefined) return "nokey";
+      if (node.kind === "local") return { flags: "", env: { [name]: secret } };
+      if (node.kind !== "ssh") return "unreachable";
+      const dir = `${node.home.replace(/\/+$/, "")}/.lepons/llm`;
+      await deps.machineOf(node).makeDirs(dir).catch(() => undefined);
+      const keyFile = await keyFileOn(node, dir, secret);
+      return keyFile ? { flags: "", env: {}, keyFile, keyEnv: name } : "unreachable";
     },
     stop: () => {
       for (const drop of [...pending.values()]) drop();

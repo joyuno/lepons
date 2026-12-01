@@ -92,9 +92,9 @@ export interface PhoneDeps {
   accounts(): Promise<Array<{ pc: string; agents: AccountRow[] }>>;
   /**
    * Types into a session, the pieces in order (see inputFor). False when the
-   * session is not open to take it.
+   * session is not open to take it; "queued" when it is kept to be typed once the person at the PC stops typing there.
    */
-  write(key: string, pieces: string[]): boolean;
+  write(key: string, pieces: string[]): boolean | Promise<boolean | "queued">;
   /** Has the PC type a whole question set's answers (phone/answer.ts): "stale" when `form` is not the set on screen, "bad" when the answers do not fit it. */
   answer(key: string, form: string, answers: PhoneAnswer[]): Promise<PhoneAnswerResult | "stale" | "bad">;
   /** The session's workflow, as the desktop's workflow view reads it. */
@@ -632,7 +632,8 @@ export function createPhoneApi(deps: PhoneDeps, auth: PhoneAuth, now: () => numb
       if (pieces === "bad" || pieces === "long" || pieces === "exit" || pieces === "shell") {
         return fail(pieces === "long" ? 413 : pieces === "exit" ? 422 : pieces === "shell" ? 403 : 400, pieces);
       }
-      const written = deps.write(key, pieces);
+      const written = await deps.write(key, pieces);
+      if (written === "queued") return ok(at, { ok: true, queued: true });
       if (written) liveInput(key);
       return written ? ok(at, { ok: true }) : fail(409, "closed");
     }

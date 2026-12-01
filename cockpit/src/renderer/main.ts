@@ -5,7 +5,7 @@ import { SearchAddon } from "@xterm/addon-search";
 import { renderMarkdown, selectionSource } from "./markdown.ts";
 
 import { fileLinkPath, resolvePath, typedPaths } from "../shared/term-paths.ts";
-import { botOfKey, localNodeId, machineLabel, osName, sessionKey } from "../shared/ipc.ts";
+import { botOfKey, localNodeId, machineLabel, osName, sessionKey, tmuxAtLeast } from "../shared/ipc.ts";
 import { attachHover, hideTip, showTipAt } from "./hover.ts";
 import { iconFile, type IconMap } from "./file-icons.ts";
 import { treeHits } from "./tree-search.ts";
@@ -15,6 +15,7 @@ import { renderCode } from "./code-view.ts";
 import { createEditor } from "./editor.ts";
 import { agents, isAgentKind, usageLimitAgents } from "../agent/agents.ts";
 import type { AgentKind, Executor } from "../agent/agents.ts";
+import { ACCOUNT_AGENTS, accountTrouble, DEFAULT_LOGIN, isAccountAgent, isLoginAccount, tokenDaysLeft, type AccountAgent, type ClaudeAccounts } from "../agent/claude-accounts.ts";
 import type { BrowseResult } from "../browse/types.ts";
 import { LLM_PLATFORMS, type LlmPlatform, type LocalLlm } from "../agent/local-llm.ts";
 import type {
@@ -47,12 +48,13 @@ import { newActivity, onMenu, onOutput, onTick, onTurnEnd, petMood, type Activit
 import { isTerminalReport, pcFailReason, pcState, sessionStatus, turnMark, turnsEnded, type PcState, type TurnEnd } from "../shared/status.ts";
 import { between, moved } from "./reorder.ts";
 import { chatLine, chatStop, positionAt, thumbOf, type SendResult, type TmuxView } from "./tmux-bar.ts";
+import { AUTO_WAIT_MS, mayType, personTyping, phoneInput, phoneStep, untilFree } from "./auto-type.ts";
 import { cutOff, livePins, looksOffline, pinKey, savedPins } from "./pins.ts";
 import { statusFrom } from "../phone/status.ts";
 import { layoutOf, leaves, readLayout, restorable, type SavedLayout } from "./restore.ts";
 import { chatAgent, createChatView, dropChat, handoffStep, leaveTerminal, liveLine, readAfterSwitch, typeLine, type ChatView, type Switch } from "./chat-view.ts";
 import { answerCard, chatCard, PC_KEYS, type ChatCard } from "./chat-ask.ts";
-import { canSplit, MAX_PANES, MAX_TABS, paneFits, splitOrder } from "./pane-size.ts";
+import { canSplit, dragSizes, MAX_PANES, MAX_TABS, paneFits, splitOrder } from "./pane-size.ts";
 import { bandOf, botTabName, dropAllowed, dropZone, projectOf, projectOfFile, type Zone } from "./tabs.ts";
 import { editedPaths, outside, overlap } from "./worktree-files.ts";
 import { homeTerminal, leafView, projectZone, shownFile, shownKey, shownTab, Workspace, type Direction, type PaneFile, type PaneLeaf, type PaneNode, type PaneSplit, type PaneTab, type Landing, type ProjectZone } from "./workspace.ts";
@@ -61,7 +63,7 @@ import { chatViewOn, fontFamily, fontSize, fontStack, isThemeChoice, resolveThem
 import { initSettings, openSettings, phoneChanged, refreshSettings, remotesChanged } from "./settings.ts";
 import { relayLamp, relayRow } from "./relay-state.ts";
 import { cleanCode, codeShaped, firstUnfinished, keyInGroups, passwordProblem, progressShare, progressText, stepAfter, stepBefore, stepForward, STORE_LINKS, timeLeft, type SetupFacts, type SetupStep } from "./phone-setup.ts";
-import { dragLeavesScreen, firstDragX, reportedY, reportsDrags } from "./term-drag.ts";
+import { clearsSelection, ctrlCDoes, firstDragX, handsOver, reportedY, reportsDrags } from "./term-drag.ts";
 import { createWorkflowMap } from "./workflowmap/view.ts";
 import { automationEscape, botsUpdated, initAutomation, openBotPage, showAutomation, skipText } from "./automation.ts";
 import { showApproval } from "./approval.ts";
@@ -180,6 +182,8 @@ interface SessionMeta {
   card?: ChatCard;
   /** The agent's usage-limit line is on screen, for the stop push. */
   limited?: boolean;
+  /** Its account's sign-in is gone, or its plan lacks the model asked for (accountTrouble): only another account helps. */
+  trouble?: "auth" | "model";
 }
 const sessionMeta = new Map<string, SessionMeta>();
 /** Each session's output rhythm: working, or waiting on the operator. */
@@ -235,6 +239,83 @@ function screenLines(term: Terminal): string[] {
 }
 
 /**
+ * The screen's rows, each with its plain cells only too (`typed`: a cell dim, inverse or in a colour -- a placeholder,
+ * the CLI's own cursor -- as a space): what a person typed into a prompt is drawn plain (auto-type.ts promptHasWords).
+ */
+function typedRows(term: Terminal): Array<{ text: string; typed: string }> {
+  const buffer = term.buffer.active;
+  const cell = buffer.getNullCell();
+  const rows: Array<{ text: string; typed: string }> = [];
+  for (let y = Math.max(0, buffer.length - term.rows); y < buffer.length; y++) {
+    const line = buffer.getLine(y);
+    if (!line) continue;
+    let typed = "";
+    for (let x = 0; x < line.length; x++) {
+      if (line.getCell(x, cell)?.getWidth() === 0) continue;
+      typed += cell.isFgDefault() && !cell.isDim() && !cell.isInverse() ? cell.getChars() || " " : " ";
+    }
+    rows.push({ text: line.translateToString(true), typed });
+  }
+  return rows;
+}
+
+/** When the person last pressed a key in each session's terminal: real keydowns, never what Lepons pastes there. */
+const keyAt = new Map<string, number>();
+/** The phone's lines for each session waiting on the person at the PC, oldest first: each goes in only after the one before. */
+const phoneWaits = new Map<string, string[]>();
+/**
+ * Which session is under each key now, counted up as one is closed (forgetSessions): the phone's input waits for the
+ * one it was sent to, and a reconnect or a restart keeps it -- only a close moves it on.
+ */
+const sessionInstance = new Map<string, number>();
+
+/** Whether the person is typing in the session's pane (auto-type.ts personTyping), its screen read now. None here: nobody. */
+function typingHere(key: string): boolean {
+  const entry = terminals.get(key);
+  return entry !== undefined && personTyping(keyAt.get(key), Date.now(), menuOnScreen(key), typedRows(entry.term));
+}
+
+/**
+ * The question on the session's screen, read now (as a card's press reads it): "" none; else its menu's labels, or "?"
+ * for one only a hint or the chat's card names. ponytail: two such unnamed questions read the same.
+ */
+function askOnScreen(key: string): string {
+  return menuOnScreen(key) ? activityOf(key).menu ?? "?" : "";
+}
+
+/** May automatic typing go into the session now (auto-type.ts mayType), meant for the screen asking `aimed` ("": none)? */
+function mayTypeNow(key: string, aimed = ""): boolean {
+  const entry = terminals.get(key);
+  // None open here: nobody types in it, and no screen to read.
+  if (!entry) return aimed === "";
+  return mayType({ ask: askOnScreen(key), aimed, keyAt: keyAt.get(key), now: Date.now(), rows: typedRows(entry.term) });
+}
+
+/** The look auto-type.ts untilFree takes for typing into a session: gone with it, held while someone types there or a question is up that it was not meant for. */
+const freeToType = (key: string, aimed = ""): "go" | "wait" | "gone" => states.get(key)?.kind !== "ready" ? "gone" : mayTypeNow(key, aimed) ? "go" : "wait";
+
+/**
+ * A note over the pane (over its chat too) that Lepons held its typing back: with 다시 시도 when `retry` is given,
+ * which takes the note off and runs it. The note, for dropHeld.
+ */
+function heldBack(key: string, text: string, retry?: () => void): { text: string; actions: Array<[string, () => void]> } {
+  const note: { text: string; actions: Array<[string, () => void]> } = { text, actions: [] };
+  if (retry) note.actions.push([t("chat.retry"), () => {
+    dropHeld(key, note);
+    retry();
+  }]);
+  sessionNotes.set(key, note);
+  renderPanesFollowingFocus();
+  return note;
+}
+/** That note off the pane, if it is still the one there. */
+function dropHeld(key: string, note: unknown): void {
+  if (sessionNotes.get(key) !== note) return;
+  sessionNotes.delete(key);
+  renderPanesFollowingFocus();
+}
+
+/**
  * Runs 500ms after output for a session goes quiet (150ms while its last read
  * found a menu), not on every chunk -- reacting per-chunk would capture
  * mid-repaint noise from a spinner or status line that redraws continuously.
@@ -283,12 +364,19 @@ function syncAutoAnswer(key: string, menu: MenuOption[] | undefined): void {
 function fireAutoAnswer(key: string, labels: string): void {
   const armed = autoAnswers.get(key);
   autoAnswers.delete(key);
-  if (armed && activityOf(key).menu === labels && states.get(key)?.kind === "ready") {
-    typeInto(key, String(armed.n));
-    showToast(t("auto.answered", { folder: findByKey(key)?.repo.label ?? "", n: armed.n }));
-  }
+  if (armed) answerWhenFree(key, labels, armed.n);
   renderPanes();
   sendPhoneSnapshot();
+}
+
+/** The armed digit, once nobody is typing in the pane (auto-type.ts), while the same question is on its running session's screen. */
+function answerWhenFree(key: string, labels: string, n: number): void {
+  void untilFree(() => (activityOf(key).menu !== labels ? "gone" : freeToType(key, labels)), AUTO_WAIT_MS).then((step) => {
+    if (step === "late") return void heldBack(key, t("auto.held", { n }), () => answerWhenFree(key, labels, n));
+    if (step !== "go") return;
+    typeInto(key, String(n));
+    showToast(t("auto.answered", { folder: findByKey(key)?.repo.label ?? "", n }));
+  });
 }
 
 /** 취소, on the PC or the phone: this question waits for the person. */
@@ -319,19 +407,20 @@ function capturePreview(key: string): void {
   const agentScreen = sessionExecutors.get(key) !== "shell" && !findByKey(key)?.terminal;
   const asks = menu && menuAsks(menu);
   const limited = agentScreen && limitOnScreen(lines);
+  const trouble = agentScreen ? accountTrouble(lines) : undefined;
   const seen = sessionMeta.get(key) ?? { waiting: false, history: [] };
   const ask = menu && askOf(entry.term, menu);
   const askUser = ask !== undefined && agentScreen && askUserMenu(reflowed);
   // The chat's card: that menu, or what only the PC reads; a key hint is no question while the AI's own line says it works.
   const card = agentScreen ? chatCard(reflowed, ask, liveLine(lines.join("\n")) !== undefined) : undefined;
-  if (seen.asks !== asks || (seen.limited ?? false) !== limited || seen.ask?.id !== ask?.id || (seen.askUser ?? false) !== askUser || seen.card?.id !== card?.id) sessionMeta.set(key, { ...seen, asks, limited, ask, askUser, card });
+  if (seen.asks !== asks || (seen.limited ?? false) !== limited || seen.trouble !== trouble || seen.ask?.id !== ask?.id || (seen.askUser ?? false) !== askUser || seen.card?.id !== card?.id) sessionMeta.set(key, { ...seen, asks, limited, trouble, ask, askUser, card });
   // A new question reaches the phone now, not at the next tick; an unchanged snapshot is not sent again.
   if (seen.ask?.id !== ask?.id || (seen.askUser ?? false) !== askUser) sendPhoneSnapshot();
   // And the chat's card, as the question comes, goes or moves (its cursor too).
   if (seen.card?.id !== card?.id) chatViews.get(key)?.showAsk();
   backToChat(key);
   // The limit line came or went: the note over the pane follows it.
-  if ((seen.limited ?? false) !== limited) noteLimits();
+  if ((seen.limited ?? false) !== limited || seen.trouble !== trouble) noteLimits();
   // After asks is set: the snapshot this may send rings with this menu's line, not the last one's.
   if (agentScreen) syncAutoAnswer(key, menu);
   const text = statusFrom(lines);
@@ -468,6 +557,7 @@ function fileTree(node: NodeConfig, repo: RepoConfig, path: string, key: string,
     // Paths are kept with forward slashes throughout, on both platforms.
     const childPath = `${path.replace(/\/$/, "")}/${entry.name}`;
     const childKey = `${node.id}\0${childPath}`;
+    adoptTreeSpelling(childKey);
     const expanded = openTrees.has(childKey);
     const item = document.createElement("button");
     item.className = "fileRow" + (entry.isDirectory ? "" : " leaf");
@@ -607,7 +697,11 @@ function closeSearch(treeKey: string): void {
  */
 function revealFolder(node: NodeConfig, repo: RepoConfig, path: string): boolean {
   const base = repo.path.replace(/\/+$/, "");
-  if (path !== base && !path.startsWith(`${base}/`)) return false;
+  const folder = path.replace(/\/+$/, "");
+  const windows = /^[A-Za-z]:\//.test(base);
+  const root = windows ? base.toLowerCase() : base;
+  const compare = windows ? folder.toLowerCase() : folder;
+  if (compare !== root && !compare.startsWith(`${root}/`)) return false;
   if (document.body.classList.contains("railCollapsed")) {
     setRailCollapsed(false);
     afterRailResize();
@@ -619,11 +713,22 @@ function revealFolder(node: NodeConfig, repo: RepoConfig, path: string): boolean
   for (const each of node.repos) if (each.id !== repo.id && (each.id === family || each.worktree?.of === family)) openTrees.delete(`${node.id}\0${each.id}`);
   const treeKey = `${node.id}\0${repo.id}`;
   openTrees.add(treeKey);
-  const parts = path.slice(base.length + 1).split("/").filter(Boolean);
+  const parts = folder.slice(base.length + 1).split("/").filter(Boolean);
   for (let i = 1; i <= parts.length; i++) openTrees.add(`${node.id}\0${base}/${parts.slice(0, i).join("/")}`);
-  revealKey = parts.length > 0 ? `${node.id}\0${path}` : undefined;
+  revealKey = parts.length > 0 ? `${node.id}\0${base}/${parts.join("/")}` : undefined;
   closeSearch(treeKey);
   return true;
+}
+
+/**
+ * Windows paths ignore case, so a folder link may have opened `key` as `DOCS/sUb`: the listing's own spelling takes
+ * over, for the row to expand, scroll into view and fold again like any other.
+ */
+function adoptTreeSpelling(key: string): void {
+  if (!/\0[A-Za-z]:\//.test(key)) return;
+  const lower = key.toLowerCase();
+  for (const open of openTrees) if (open !== key && open.toLowerCase() === lower) { openTrees.delete(open); openTrees.add(key); }
+  if (revealKey?.toLowerCase() === lower) revealKey = key;
 }
 
 /**
@@ -1522,6 +1627,13 @@ function renderRail(): void {
       }
       group.append(warn);
     }
+    // tmux before 2.4 (RHEL 7's 1.8): its sessions open, without the scrollbar (attachTmuxBar).
+    if (node.kind === "ssh" && node.useTmux && !tmuxAtLeast(node.tmuxVersion, 2, 4)) {
+      const warn = document.createElement("div");
+      warn.className = "warn";
+      warn.textContent = t("rail.oldTmux", { version: node.tmuxVersion ?? "" });
+      group.append(warn);
+    }
 
     const outage = share?.outage;
     if (outage) {
@@ -1690,8 +1802,10 @@ function attachTmuxBar(key: string, element: HTMLElement): void {
   });
 }
 
-function drawTmuxBar(entry: { element: HTMLElement; bar: HTMLElement; thumb: HTMLElement; view?: TmuxView }): void {
-  const place = entry.view && thumbOf(entry.view, entry.element.clientHeight);
+function drawTmuxBar(key: string, entry: { element: HTMLElement; bar: HTMLElement; thumb: HTMLElement; view?: TmuxView }): void {
+  const node = findByKey(key)?.node;
+  // A reconnect can learn a new version; before 2.4 there is no `send -X`, but chat still needs copy-mode reads.
+  const place = node?.kind === "ssh" && tmuxAtLeast(node.tmuxVersion, 2, 4) && entry.view && thumbOf(entry.view, entry.element.clientHeight);
   entry.bar.hidden = !place;
   if (!place) return;
   entry.thumb.style.top = `${place.top}px`;
@@ -1709,7 +1823,7 @@ async function readTmux(key: string, to?: number, find?: { text: string; up: boo
     const view = await cockpit.tmuxScroll(key, to, find);
     if (!view) return;
     entry.view = view;
-    if (!entry.dragging) drawTmuxBar(entry);
+    if (!entry.dragging) drawTmuxBar(key, entry);
     return view;
   } catch {
     // Unreachable for now: the bar keeps what it had.
@@ -1828,8 +1942,8 @@ function renderPanesFollowingFocus(): void {
 
 /**
  * A path a session printed (its terminal's or its chat's Ctrl+click), or one a program marked up as a file:// link: a
- * file opens in a tab of its pane's column, on the session's PC; a folder opens in Explorer or Finder on this PC, and
- * another PC's is shown in the rail's tree, as no file manager here can show it. Relative to the session's folder.
+ * file opens in a tab of its pane's column, on the session's PC; a folder is shown in the rail's tree.
+ * Relative to the session's folder.
  */
 function openPrinted(key: string, event: MouseEvent, printed: string, folder?: boolean): void {
   const found = findByKey(key);
@@ -1840,9 +1954,14 @@ function openPrinted(key: string, event: MouseEvent, printed: string, folder?: b
   // Checked first, so a path that is not there says so, with the full path it looked at.
   void cockpit.locateFile(found.node.id, path, found.repo.path, folder).then((located) => {
     if (!located.ok) return showTipAt(located.error, event);
-    if (!located.folder) return openFileInPane(found.node, located.path, located.path.slice(located.path.lastIndexOf("/") + 1), found.repo);
-    if (found.node.kind === "local") return void cockpit.openFolder(found.node.id, located.path).then((problem) => problem && showTipAt(problem, event));
-    if (!revealFolder(found.node, found.repo, located.path)) showTipAt(t("files.folderOutside", { path: located.path }), event);
+    if (!located.folder) {
+      const owner = workspace.leaves().find((leaf) => leaf.tabs.some((tab) => tab.kind === "session" && tab.key === key));
+      if (owner) workspace.focus(owner.id);
+      return openFileInPane(found.node, located.path, located.path.slice(located.path.lastIndexOf("/") + 1), found.repo);
+    }
+    if (revealFolder(found.node, found.repo, located.path) ||
+        found.node.repos.some((repo) => repo !== found.repo && revealFolder(found.node, repo, located.path))) return;
+    showTipAt(t("files.folderOutside", { path: located.path }), event);
   });
 }
 
@@ -1858,7 +1977,7 @@ function openPrintedUrl(key: string, event: MouseEvent, text: string): void {
     if (problem) return showTipAt(problem, event);
     const local = /^https?:\/\/(localhost|127\.0\.0\.1|0\.0\.0\.0|\[::1\])(:(\d+))?/i.exec(text);
     if (found.node.kind !== "ssh" || !local) return;
-    const port = Number(local[3] ?? (text.startsWith("https") ? 443 : 80));
+    const port = Number(local[3] ?? (/^https:/i.test(text) ? 443 : 80));
     const ports = sessionForwards.get(key) ?? new Set<number>();
     sessionForwards.set(key, ports.add(port));
     renderPanes();
@@ -1892,11 +2011,21 @@ function chatFor(key: string): ChatView {
       const found = findByKey(key);
       // A bot's session keeps its own AI.
       if (!found || found.bot !== undefined) return [];
-      return (await agentReportOf(found.node.id)).filter((account) => account.version !== undefined && !account.unknown).map((account) => account.kind);
+      // Asked again past half a minute: an AI installed by hand meanwhile shows the next time the menu opens.
+      return (await agentReportOf(found.node.id, 30_000)).filter((account) => account.version !== undefined && !account.unknown).map((account) => account.kind);
     },
     continueWith: (kind) => {
       const found = findByKey(key);
       if (found && found.bot === undefined) void continueWith(found.node.id, found.repo.id, kind);
+    },
+    claudeTalk: async () => {
+      const found = findByKey(key);
+      if (!found || found.bot !== undefined) return false;
+      return ((await cockpit.pastConversations(found.node.id, found.repo.id).catch(() => null)) ?? []).some((past) => past.agent === "claude");
+    },
+    claudeHandoff: async () => {
+      const found = findByKey(key);
+      return found && found.bot === undefined ? (await cockpit.handoffText(found.node.id, found.repo.id, undefined, "claude")).text : undefined;
     },
     codexModels: async () => {
       const found = findByKey(key);
@@ -1911,6 +2040,7 @@ function chatFor(key: string): ChatView {
       const entry = terminals.get(key);
       return entry ? screenLines(entry.term).join("\n") : "";
     },
+    typing: () => typingHere(key),
     // From the session's PC, only as chatImagePath allows (checked here, and again in main): a drive path or one
     // inside the session's folder; never a `\\host` path, which would connect to that host.
     photo: async (name) => {
@@ -2047,12 +2177,12 @@ const HANDOFF_WAIT_MS = 20_000;
  */
 function typeHandoff(key: string, text: string): void {
   let until = Date.now() + HANDOFF_WAIT_MS;
-  const stuck = () => chatViews.get(key)?.notice(t("chat.handoffStuck"), () => typeHandoff(key, text));
+  const stuck = () => heldBack(key, t("chat.handoffStuck"), () => typeHandoff(key, text));
   const look = () => {
     const entry = terminals.get(key);
     // The session went: the handoff with it.
     if (!entry || states.get(key)?.kind !== "ready") return;
-    const screen = { menu: menuOnScreen(key), working: liveLine(screenLines(entry.term).join("\n")) !== undefined, up: !activityOf(key).agentGone };
+    const screen = { menu: menuOnScreen(key), working: liveLine(screenLines(entry.term).join("\n")) !== undefined, up: !activityOf(key).agentGone, typing: typingHere(key) };
     const step = handoffStep(screen, Date.now(), until);
     if (step === "hold") until = Date.now() + HANDOFF_WAIT_MS;
     if (step === "stuck") return void stuck();
@@ -2100,12 +2230,15 @@ function menuOnScreen(key: string): boolean {
  * What the chat sends (chat-view.ts typeLine), never over a menu on screen: read before the paste, and again before its Enter.
  * A remote tmux pane is brought out of copy mode first (chatLine), its view read back to know it left. The Enter goes
  * the paste's way (`type`: behind a let-go still on its way), never past it. False at once: nothing typed (a menu);
- * else how the line and its Enter went (SendResult). Read again just after: the record has it by then.
+ * else how the line and its Enter went (SendResult). Read again just after: the record has it by then. A line that
+ * waited (copy mode) goes in only once nobody is typing in the pane (auto-type.ts), else it is not sent (다시 보내기).
  */
 function sendFromChat(key: string, text: string, typing?: () => boolean): false | Promise<SendResult> {
   const entry = terminals.get(key);
   if (!entry || menuOnScreen(key)) return false;
-  return chatLine(leaveCopyMode(key), (entered) => typeLine(text, {
+  const leave = leaveCopyMode(key);
+  const left = leave && (async () => await leave() && await untilFree(() => freeToType(key), AUTO_WAIT_MS) === "go");
+  return chatLine(left, (entered) => typeLine(text, {
     blocked: () => menuOnScreen(key),
     bracketed: entry.term.modes.bracketedPasteMode,
     paste: (line) => entry.term.paste(line),
@@ -2173,8 +2306,10 @@ function terminalFor(key: string) {
   // Addresses a program printed -- a dev server, a pull request -- open with
   // Ctrl+click, as in an editor's terminal: a plain click is for selecting.
   const urlTip = (event: MouseEvent, url: string) => {
+    const file = fileLinkPath(url);
+    if (file !== undefined) return showTipAt(t(/[\\/]$/.test(file) ? "link.openPath" : "link.openFile"), event);
     const found = findByKey(key);
-    const local = /^https?:\/\/(localhost|127\.0\.0\.1|0\.0\.0\.0|\[::1\])(?![\w.-])/.test(url);
+    const local = /^https?:\/\/(localhost|127\.0\.0\.1|0\.0\.0\.0|\[::1\])(?![\w.-])/i.test(url);
     showTipAt(found?.node.kind === "ssh" && local ? t("link.openRemote", { machine: machineLabel(found.node) }) : t("link.open"), event);
   };
   const openPrintedPath = (event: MouseEvent, printed: string, folder?: boolean) => openPrinted(key, event, printed, folder);
@@ -2217,8 +2352,7 @@ function terminalFor(key: string) {
   });
   // A file path the agent printed opens in a tab of this pane's column, on
   // the session's PC, also with Ctrl+click. Relative to the session's folder.
-  // A folder opens in Explorer or Finder on this PC; another PC's is shown in
-  // the rail's tree, as no file manager here can show it.
+  // A folder is shown in the rail's tree on either PC.
   term.registerLinkProvider({
     provideLinks(y, callback) {
       const found = findByKey(key);
@@ -2243,7 +2377,6 @@ function terminalFor(key: string) {
   // a selection on screen, xterm reads Shift+press as "extend it".
   const isMac = navigator.platform.startsWith("Mac");
   const forceKey = isMac ? "altKey" : "shiftKey";
-  let pressedAt = { x: 0, y: 0 };
   // Past the screen the text is the program's: tmux's history, or Claude Code's
   // own view. xterm has no such lines to select, and the wheel report it sends
   // counts as user input and clears its selection. So a drag going there is
@@ -2321,11 +2454,9 @@ function terminalFor(key: string) {
         return;
       }
       if (!handed) {
-        // On screen the terminal's own selection stays (Ctrl+C or the menu copies it); only a drag past the edge,
-        // into history the screen does not hold, is tmux's to copy.
-        if (!dragLeavesScreen(term.modes.mouseTrackingMode, moved.clientY, box.top, box.bottom)) return;
-        // A click's jitter over the edge is not a drag: tmux would copy on its release.
-        if (Math.hypot(moved.clientX - press.clientX!, moved.clientY - press.clientY!) <= 4) return;
+        // On screen the terminal's own selection stays (Ctrl+C or the menu copies it); only a drag a row past the
+        // edge, into history the screen does not hold, is the program's to copy -- never a click's slip (handsOver).
+        if (!handsOver(term.modes.mouseTrackingMode, { x: press.clientX!, y: press.clientY! }, { x: moved.clientX, y: moved.clientY }, box, term.cols, term.rows)) return;
         handOverDrag?.(moved.clientX, moved.clientY);
       }
       const y = reportedY(moved.clientY, box.top, box.bottom, term.rows, statusRows);
@@ -2337,7 +2468,7 @@ function terminalFor(key: string) {
       watch.abort();
       handOverDrag = undefined;
       if (!handed) return;
-      draggedAt = handedOverAt = performance.now();
+      handedOverAt = performance.now();
       lastRelease = up;
       kept = tmuxBars.has(key);
       // In copy mode now, as far as anything here knows, until tmux says (isKept).
@@ -2364,7 +2495,6 @@ function terminalFor(key: string) {
     }
   }, { capture: true, passive: true });
   element.addEventListener("mousedown", (event) => {
-    pressedAt = { x: event.clientX, y: event.clientY };
     if (event.isTrusted && event.button === 0 && isKept()) letGo();
     // The find bar's own clicks: not the program's, and its input must take focus.
     if (findBar?.contains(event.target as Node)) return;
@@ -2385,12 +2515,8 @@ function terminalFor(key: string) {
   // program as user input, and user input clears the selection -- so Ctrl+C
   // found nothing and went out as SIGINT. Bare moves are held back while
   // something is selected; the program's hover comes back once it goes.
-  // draggedAt: a real drag, not the jitter of a click that meant to focus.
-  let draggedAt = -Infinity;
   element.addEventListener("mousemove", (event) => {
-    if (event.buttons & 1) {
-      if (Math.hypot(event.clientX - pressedAt.x, event.clientY - pressedAt.y) > 4) draggedAt = performance.now();
-    } else if (term.hasSelection() && term.modes.mouseTrackingMode !== "none") {
+    if (!(event.buttons & 1) && term.hasSelection() && term.modes.mouseTrackingMode !== "none") {
       event.stopPropagation();
     }
   }, { capture: true });
@@ -2501,6 +2627,10 @@ function terminalFor(key: string) {
   // (otherwise it must stay SIGINT, the way Windows Terminal behaves);
   // Ctrl+V pastes, and the Ctrl+Shift+ variants land on the same branches.
   term.attachCustomKeyEventHandler((event) => {
+    // The person at this pane's keys: Lepons' own typing (auto-type.ts) waits them out.
+    if (event.type === "keydown") keyAt.set(key, Date.now());
+    // Typing lets go of a selection left on the screen (a slip, a double click): a later Ctrl+C interrupts, not copies it.
+    if (clearsSelection(event) && term.hasSelection()) term.clearSelection();
     // Shift+Enter is a new line in the agent's prompt, not a send. xterm
     // sends a bare CR for it, which both agents read as Enter; ESC CR
     // (Alt+Enter) is what each takes as a new line -- checked by hand in
@@ -2551,22 +2681,27 @@ function terminalFor(key: string) {
       }
       return false;
     }
-    if (pressed === "c" && term.hasSelection()) {
-      // Handled here, so a Mac's Edit-menu Copy does not copy it a second time.
-      event.preventDefault();
-      cockpit.writeClipboard(term.getSelection());
-      // Copied and let go, as Windows Terminal does: the next Ctrl+C interrupts
-      // rather than copying the same text again. Cmd+C on a Mac never
-      // interrupts, and keeps it the way a Mac's terminal does.
+    if (pressed === "c") {
+      const does = ctrlCDoes(term.getSelection(), event.ctrlKey, performance.now() - Math.max(handedOverAt, copiedAt));
+      // A drag the program took and copied itself just now: the Ctrl+C habit brings next must not interrupt the agent.
+      if (does === "swallow") return false;
+      if (does === "copy") {
+        // Handled here, so a Mac's Edit-menu Copy does not copy it a second time.
+        event.preventDefault();
+        cockpit.writeClipboard(term.getSelection());
+        // Copied and let go, as Windows Terminal does: the next Ctrl+C interrupts
+        // rather than copying the same text again. Cmd+C on a Mac never
+        // interrupts, and keeps it the way a Mac's terminal does.
+        if (event.ctrlKey) term.clearSelection();
+        return false;
+      }
+      // Only blanks selected: let go of them; the clipboard stays as it was, and Ctrl+C interrupts.
       if (event.ctrlKey) term.clearSelection();
-      return false;
     }
-    // A drag that just ended but left nothing selected (the program cleared
-    // it, or the press never reached the selection): the operator meant to
-    // copy, and sending SIGINT would interrupt the agent instead. Nothing.
-    if (pressed === "c" && event.ctrlKey && (performance.now() - draggedAt < 1000 || performance.now() - copiedAt < 5000)) return false;
     return true;
   });
+  // Korean begun with the IME: its first keys may never reach the handler above as keydowns.
+  term.textarea?.addEventListener("compositionstart", () => term.clearSelection());
   // A copied image, with no text beside it, into an agent. Both read
   // the clipboard themselves on Alt+V (checked on Windows: Claude Code
   // 2.1 attaches it only on Alt+V, Codex 0.154 on either), so a session
@@ -2922,7 +3057,7 @@ function findByKey(key: string): { node: NodeConfig; repo: NodeConfig["repos"][n
 function makeResizeHandle(split: PaneSplit, index: number): HTMLElement {
   const handle = document.createElement("div");
   handle.className = "paneHandle paneHandle-" + split.direction;
-  let dragState: { startClient: number; startA: number; startB: number; frameScheduled: boolean; delta: number } | null = null;
+  let dragState: { startClient: number; startA: number; startB: number; pxA: number; pxB: number; frameScheduled: boolean; delta: number } | null = null;
 
   // Mutates the two sibling panes directly instead of calling renderPanes()
   // -- a full rebuild on every drag frame would recreate this very handle
@@ -2932,13 +3067,9 @@ function makeResizeHandle(split: PaneSplit, index: number): HTMLElement {
   const apply = (): void => {
     if (!dragState) return;
     dragState.frameScheduled = false;
-    const span = split.direction === "row" ? handle.parentElement!.clientWidth : handle.parentElement!.clientHeight;
-    if (!span) return;
-    // The whole span holds every child's share, not only these two: with
-    // three or more side by side, the pair's sum would lag the cursor.
-    const ratio = (dragState.delta / span) * split.sizes.reduce((sum, size) => sum + size, 0);
-    const a = Math.max(0.2, dragState.startA + ratio);
-    const b = Math.max(0.2, dragState.startB - ratio);
+    // Side by side the floor stays what it was, a fifth of a share (in px at the press): MIN_DRAG_PX is a height.
+    const least = split.direction === "row" && dragState.startA > 0 ? 0.2 * (dragState.pxA / dragState.startA) : undefined;
+    const [a, b] = dragSizes(dragState.startA, dragState.startB, dragState.pxA, dragState.pxB, dragState.delta, least);
     split.sizes[index] = a;
     split.sizes[index + 1] = b;
     const prev = handle.previousElementSibling as HTMLElement | null;
@@ -2951,10 +3082,17 @@ function makeResizeHandle(split: PaneSplit, index: number): HTMLElement {
   handle.addEventListener("pointerdown", (event) => {
     if (event.button !== 0) return;
     handle.setPointerCapture(event.pointerId);
+    // The two panes as they are now, read at the press: the window may have changed size or monitor since the last draw.
+    const along = (element: Element | null) => {
+      const box = element?.getBoundingClientRect();
+      return box ? (split.direction === "row" ? box.width : box.height) : 0;
+    };
     dragState = {
       startClient: split.direction === "row" ? event.clientX : event.clientY,
       startA: split.sizes[index]!,
       startB: split.sizes[index + 1]!,
+      pxA: along(handle.previousElementSibling),
+      pxB: along(handle.nextElementSibling),
       frameScheduled: false,
       delta: 0,
     };
@@ -3361,7 +3499,7 @@ function tabButton(leaf: PaneLeaf, tab: PaneTab, index: number): HTMLButtonEleme
   if (tab.kind === "session") {
     const found = findByKey(tab.key);
     const executor = sessionExecutors.get(tab.key) ?? (found?.terminal ? "shell" : found?.node.agent);
-    name.textContent = found?.bot !== undefined ? botTabName(botsByKey.get(tab.key)?.name ?? found.bot) : executor === "shell" || !executor ? t("session.shell") : agents[executor].label;
+    name.textContent = found?.bot !== undefined ? botTabName(botsByKey.get(tab.key)?.name ?? found.bot) : executor === "shell" || !executor ? t("session.shell") : agents[executor].label + accountSuffix(tab.key);
     // The session's lamp, kept current by paintLamps(): amber while it waits.
     const lamp = document.createElement("span");
     lamp.className = "lamp";
@@ -3863,6 +4001,8 @@ function closeTerminalsFor(nodeId: string): void {
 
 /** The same teardown for one stopped session as for a whole removed machine. */
 function forgetSessions(matches: (key: string) => boolean): void {
+  // The phone's lines waiting there were the closed session's: they go with it, never into one opened again later.
+  for (const key of phoneWaits.keys()) if (matches(key)) sessionInstance.set(key, (sessionInstance.get(key) ?? 0) + 1);
   for (const key of [...mcpReconnect]) if (matches(key)) mcpReconnect.delete(key);
   for (const key of [...mcpRestart]) if (matches(key)) mcpRestart.delete(key);
   const removedActive = activeKey !== undefined && matches(activeKey);
@@ -4544,12 +4684,7 @@ async function openLlmDialog(nodeId: string, existing?: LocalLlm): Promise<void>
   /** Keeps the pasted key and picks it; false when it was not kept, and the note says why. */
   const addKey = async (): Promise<boolean> => {
     note.textContent = t("llm.checking");
-    let made = await cockpit.llmKeyAdd(platform ?? "server", "", keyInput.value).catch(() => "invalid" as const);
-    if (made === "nototp") {
-      note.textContent = t("keys.nototp");
-      if (!(await setupTwoFactor())) return false;
-      made = await cockpit.llmKeyAdd(platform ?? "server", "", keyInput.value).catch(() => "invalid" as const);
-    }
+    const made = await cockpit.llmKeyAdd(platform ?? "server", "", keyInput.value).catch(() => "invalid" as const);
     if (typeof made === "string") {
       note.textContent = t(`keys.${made}`);
       return false;
@@ -4689,17 +4824,24 @@ function setResume(on: boolean): void {
 }
 
 /**
- * Each PC's agent report, asked once a run: it is slow (every CLI, or an SSH
- * probe), and the picker only uses it to dim what is not installed.
+ * Each PC's agent report: it is slow (every CLI, or an SSH probe), so it is kept, and asked again once older than
+ * `maxAgeMs` (the chat chip's list of other AIs, the AI picker), or once dropped: an install finished there, or a session opened
+ * there with an AI it did not list.
  */
-const agentReports = new Map<string, Promise<AgentAccount[]>>();
-function agentReportOf(nodeId: string): Promise<AgentAccount[]> {
-  let report = agentReports.get(nodeId);
-  if (!report) {
-    report = cockpit.agentAccounts(nodeId).catch(() => []);
-    agentReports.set(nodeId, report);
-  }
+const agentReports = new Map<string, { at: number; report: Promise<AgentAccount[]> }>();
+function agentReportOf(nodeId: string, maxAgeMs = Infinity): Promise<AgentAccount[]> {
+  const held = agentReports.get(nodeId);
+  if (held && Date.now() - held.at <= maxAgeMs) return held.report;
+  const report = cockpit.agentAccounts(nodeId).catch(() => []);
+  agentReports.set(nodeId, { at: Date.now(), report });
   return report;
+}
+/** A session of `kind` came up on that PC: a report that has it missing is out of date. */
+function sawAgent(nodeId: string, kind: AgentKind): void {
+  const held = agentReports.get(nodeId);
+  void held?.report.then((accounts) => {
+    if (agentReports.get(nodeId) === held && !accounts.some((account) => account.kind === kind && account.version !== undefined)) agentReports.delete(nodeId);
+  });
 }
 
 /** Dims the tiles of agents the PC does not have, once its report is in. A PC that could not say dims nothing. */
@@ -4708,7 +4850,8 @@ function markMissingAgents(nodeId: string): void {
     tile.classList.remove("missing");
     tile.querySelector(".exMissing")?.remove();
   }
-  void agentReportOf(nodeId).then((accounts) => {
+  // Asked again once 30 s old: an AI installed by hand in a terminal since must not stay dimmed as missing.
+  void agentReportOf(nodeId, 30_000).then((accounts) => {
     if (!el<HTMLDialogElement>("executorDialog").open) return;
     for (const account of accounts) {
       if (account.unknown || account.version !== undefined) continue;
@@ -5045,6 +5188,7 @@ async function afterOpen(results: Array<{ key: string; opened: SessionState; exe
   for (const { key, opened, executor } of results) {
     sessionNotes.delete(key);
     const found = findByKey(key);
+    if (found && opened.kind === "ready" && executor !== "shell") sawAgent(found.node.id, executor);
     if (!found || opened.kind !== "closed" || executor === "shell") continue;
     const retry: [string, () => void] = [t("install.retry"), () => void reopen(key)];
     if (opened.reason === "agent_missing") missing.push({ key, machine: machineLabel(found.node), agent: executor });
@@ -5058,7 +5202,7 @@ async function afterOpen(results: Array<{ key: string; opened: SessionState; exe
     queuedMissing.push(...missing);
     return;
   }
-  const question = installQuestion(missing, t);
+  const question = installQuestion(missing, t, missing.every(({ key }) => installsItself(key)));
   el<HTMLElement>("installTitle").textContent = question.message;
   el<HTMLParagraphElement>("installText").textContent = question.detail;
   dialog.returnValue = "";
@@ -5071,19 +5215,89 @@ async function afterOpen(results: Array<{ key: string; opened: SessionState; exe
     for (const { key, agent } of missing) {
       sessionNotes.set(key, {
         text: t("install.declined", { agent: agents[agent].label }),
-        actions: [[t("install.run"), () => void installFor(key, agent).then(() => waitForInstall(key, agent))], [t("guide.open"), () => void openGuide("here")]],
+        actions: [[t("install.run"), () => void startInstall([key], agent)], [t("guide.open"), () => void openGuide("here")]],
       });
     }
     renderPanes();
     return;
   }
-  // One terminal per machine and agent, in the first of its folders asked for.
-  const seen = new Set<string>();
+  // One install per machine and agent, for all of its folders asked for.
+  const groups = new Map<string, { keys: string[]; agent: AgentKind }>();
   for (const { key, machine, agent } of missing) {
-    if (!seen.has(machine + "\0" + agent)) await installFor(key, agent);
-    seen.add(machine + "\0" + agent);
-    waitForInstall(key, agent);
+    const group = groups.get(machine + "\0" + agent) ?? { keys: [], agent };
+    groups.set(machine + "\0" + agent, { ...group, keys: [...group.keys, key] });
   }
+  for (const { keys, agent } of groups.values()) await startInstall(keys, agent);
+}
+
+/** Over SSH to a Linux or Mac PC Lepons runs the installer itself (installOver); elsewhere it is typed into a terminal. */
+const installsItself = (key: string): boolean => {
+  const node = findByKey(key)?.node;
+  return node?.kind === "ssh" && node.windows !== true;
+};
+
+/** Installs `agent` for these sessions of one machine: run over SSH, or typed into the first one's folder terminal. */
+async function startInstall(keys: string[], agent: AgentKind): Promise<void> {
+  // Not waited on: a minute's download holds up no other machine's install.
+  if (installsItself(keys[0]!)) return void installOver(keys, agent);
+  await installFor(keys[0]!, agent);
+  for (const key of keys) waitForInstall(key, agent);
+}
+
+/** The installs over SSH running now, by node and agent: the sessions waiting on each, told its newest line. */
+const installsRunning = new Map<string, { keys: Set<string>; line(text: string): void }>();
+cockpit.onInstallProgress((nodeId, agent, line) => installsRunning.get(`${nodeId}\0${agent}`)?.line(line));
+
+/**
+ * Lepons runs the agent's official installer on that PC over SSH (main's installAgent), its newest line on each
+ * session's note. Installed and found there, the sessions open again. Stopped -- sudo wanted a password (never
+ * typed), a command it needs is missing, it failed -- the note says why, with the line to run there by hand.
+ */
+async function installOver(asked: string[], agent: AgentKind): Promise<void> {
+  const found = findByKey(asked[0]!);
+  if (!found) return;
+  const nodeId = found.node.id;
+  const label = agents[agent].label;
+  const id = `${nodeId}\0${agent}`;
+  // Asked again while one runs (another session's 설치하기): these sessions wait on that run, and hear how it went.
+  const joined = installsRunning.get(id);
+  const keys = joined?.keys ?? new Set<string>();
+  for (const key of asked) keys.add(key);
+  const say = (text: string, actions: Array<[string, () => void]> = []) => {
+    for (const key of keys) sessionNotes.set(key, { text, actions });
+    renderPanes();
+  };
+  const running = t("install.agentRunning", { agent: label });
+  say(running);
+  if (joined) return;
+  installsRunning.set(id, { keys, line: (line) => say(`${running} · ${line}`) });
+  const result = await cockpit.installAgent(nodeId, agent).catch(() => ({ ok: false as const, why: "failed" as const, tail: [] }));
+  installsRunning.delete(id);
+  const again: [string, () => void] = [t("install.retry"), () => void installOver([...keys], agent)];
+  // Run by hand there, or by a run this window lost track of (it was reloaded): the way back in, as waitForInstall's.
+  const reopenAll: [string, () => void] = [t("install.reopen"), () => {
+    agentReports.delete(nodeId);
+    for (const key of keys) void reopen(key);
+  }];
+  // main is still running one this window no longer follows: said so, with the ways on once it ends.
+  if ("busy" in result) return say(running, [reopenAll, again]);
+  if (result.ok) {
+    agentReports.delete(nodeId);
+    showToast(t("install.agentDone", { agent: label }));
+    for (const key of keys) void reopen(key);
+    return;
+  }
+  const line = installLine(agent, "posix");
+  const why = result.why === "sudo" ? t("install.needsAdmin")
+    : result.why === "missing" ? t("install.noTool", { tool: result.tool ?? "" })
+    : result.why === "notFound" ? t("install.notFound", { agent: label })
+    : result.why === "unreachable" ? t("install.cannotReach", { machine: machineLabel(found.node) })
+    : t("install.agentFailed", { agent: label });
+  say([why, ...result.tail, t("install.manual", { command: line })].join(" · "), [
+    [t("guide.copy"), () => cockpit.writeClipboard(line)],
+    again,
+    reopenAll,
+  ]);
 }
 
 /** The agent's pane while its install runs next door: the way back in. */
@@ -6500,16 +6714,17 @@ function renderImport(): void {
       const text = document.createElement("span");
       text.className = "rowText";
       const name = document.createElement("b");
-      name.textContent = row.name;
+      // A PC only ~/.ssh/config names comes in alone; its folders are picked once it is in.
+      name.textContent = row.path === "" ? t("import.pcOnly") : row.name;
       const path = document.createElement("span");
       path.className = "sub";
-      path.textContent = row.path;
-      path.title = row.path;
+      path.textContent = row.path === "" ? t("import.pcOnlySub") : row.path;
+      path.title = path.textContent;
       text.append(name, path);
       const meta = document.createElement("span");
       meta.className = "rowMeta" + (row.reason ? " bad" : "");
       meta.textContent = row.reason ?? (row.known ? t("import.known") : row.sources.join(" · "));
-      line.append(box, lucideIcon("folder"), text, meta);
+      line.append(box, lucideIcon(row.path === "" ? "terminal" : "folder"), text, meta);
       importList.append(line);
     }
   }
@@ -6578,7 +6793,7 @@ async function runImport(): Promise<void> {
       }
       for (const row of rows) {
         try {
-          await cockpit.addRemoteFolder(nodeId, row.path);
+          if (row.path !== "") await cockpit.addRemoteFolder(nodeId, row.path);
           results.set(row.id, undefined);
         } catch (error) {
           results.set(row.id, failureText(error));
@@ -7015,7 +7230,10 @@ function openInNewPane(node: NodeConfig, path: string): void {
   // Already open: shown where it is.
   if (workspace.files().some((file) => file.nodeId === node.id && file.path === path)) return openFileInPane(node, path, name);
   const empty = workspace.leaves().find((leaf) => leaf.project === null);
-  const beside = empty ? undefined : [workspace.focused, ...workspace.leaves().map((leaf) => leaf.id)].find((id) => autoSplitWay(id) !== null);
+  // Split off its own project's pane first, so the file lands beside that folder's AI.
+  const project = projectOfFile(node.repos, node.id, path);
+  const own = workspace.leaves().find((leaf) => leaf.project === project)?.id;
+  const beside = empty ? undefined : [own, workspace.focused, ...workspace.leaves().map((leaf) => leaf.id)].find((id) => id !== undefined && autoSplitWay(id) !== null);
   if (!empty && beside === undefined) return showToast(t("openWith.noRoom"), 6000);
   const leaf = empty ?? workspace.split(beside!, autoSplitWay(beside!)!);
   const file: PaneFile = { nodeId: node.id, path, name };
@@ -7034,14 +7252,16 @@ cockpit.onFileAction(async (action, nodeId, path, isDirectory) => {
   const name = baseName(path);
   switch (action) {
     case "openToSide": {
-      const way = autoSplitWay(workspace.focused);
-      if (!way || !splitPane(workspace.focused, way)) return openFileInPane(node, path, name);
-      const leaf = workspace.focusedLeaf()!;
-      const file: PaneFile = { nodeId, path, name };
-      workspace.addTab(leaf, projectOfFile(node.repos, nodeId, path), { kind: "file", file });
-      mountFileTab(file);
-      renderPanes();
-      renderRail();
+      // Open beside the AI in its own pane: one already open there among other tabs is taken out
+      // into an empty pane, else one split off its pane; open alone already, it is just shown.
+      const from = workspace.leaves().find((leaf) => leaf.tabs.some((tab) => tab.kind === "file" && tab.file.nodeId === nodeId && tab.file.path === path));
+      if (!from) return openInNewPane(node, path);
+      const index = from.tabs.findIndex((tab) => tab.kind === "file" && tab.file.nodeId === nodeId && tab.file.path === path);
+      if (from.tabs.length === 1) return openFileInPane(node, path, name);
+      const empty = workspace.leaves().find((leaf) => leaf.project === null);
+      const way = empty ? null : autoSplitWay(from.id);
+      if (!empty && !way) return showToast(t("openWith.noRoom"), 6000);
+      moveTab(from, index, empty ?? from, empty ? "center" : way === "row" ? "right" : "bottom", from.tabs[index]!);
       return;
     }
     case "cut":
@@ -7459,7 +7679,8 @@ const usageToggle = el<HTMLButtonElement>("usageToggle");
 let usageShown = localStorage.getItem("usageHidden") !== "1";
 /** What to draw: per running agent, its live 5-hour and 7-day windows. */
 type UsageWindow = { usedPercent: number; resetsAt?: number };
-type UsageRow = { agent: AgentKind; windows: Array<{ label: string; window: UsageWindow }> };
+/** `account`: one of Claude's accounts, when more than one has a reading; the row is then that account's alone. */
+type UsageRow = { agent: AgentKind; account?: string; windows: Array<{ label: string; window: UsageWindow }> };
 let usageRows: UsageRow[] = [];
 
 function usageRowsFrom(usage: Awaited<ReturnType<typeof cockpit.usage>>): UsageRow[] {
@@ -7475,16 +7696,28 @@ function usageRowsFrom(usage: Awaited<ReturnType<typeof cockpit.usage>>): UsageR
     [...states].filter(([, state]) => state.kind === "ready").map(([key]) => sessionExecutors.get(key)),
   );
   const rows: UsageRow[] = [];
+  // A window the reading lacks gets no bar: plans differ, and a weekly limit
+  // alone is normal. Claude also leaves one out from its reset until its next
+  // reply, so a bar can go for that long; no bar over a guess at what it reads.
+  const windowsOf = (data: NonNullable<typeof usage.claude>) => [
+    ...(data.fiveHour ? [{ label: "5h", window: live(data.fiveHour)! }] : []),
+    ...(data.week ? [{ label: "7d", window: live(data.week)! }] : []),
+  ];
   for (const agent of usageLimitAgents) {
     const data = usage[agent];
     if (!running.has(agent) || !data) continue;
-    // A window the reading lacks gets no bar: plans differ, and a weekly limit
-    // alone is normal. Claude also leaves one out from its reset until its next
-    // reply, so a bar can go for that long; no bar over a guess at what it reads.
-    const windows = [
-      ...(data.fiveHour ? [{ label: "5h", window: live(data.fiveHour)! }] : []),
-      ...(data.week ? [{ label: "7d", window: live(data.week)! }] : []),
-    ];
+    // Several Claude accounts read: one row each, in the order set, so one account's bars never stand for another's.
+    const byAccount = agent === "claude" ? usage.claudeByAccount ?? {} : {};
+    if (Object.keys(byAccount).length > 1) {
+      const order = accountsByAgent.claude?.order ?? [];
+      const ids = Object.keys(byAccount).sort((a, b) => (order.indexOf(a) + 1 || 99) - (order.indexOf(b) + 1 || 99));
+      for (const account of ids) {
+        const windows = windowsOf(byAccount[account]!);
+        if (windows.length > 0) rows.push({ agent, account, windows });
+      }
+      continue;
+    }
+    const windows = windowsOf(data);
     if (windows.length > 0) rows.push({ agent, windows });
   }
   return rows;
@@ -7543,8 +7776,16 @@ function paintUsage(): void {
       group.className = "usageGroup";
       const name = document.createElement("span");
       name.className = `usageAgent ${row.agent}`;
-      name.textContent = agents[row.agent].short;
-      group.append(name, ...row.windows.map(({ label, window }) => battery(row.agent, label, window, seen)));
+      name.textContent = row.account === undefined ? agents[row.agent].short : `${agents[row.agent].short} · ${accountLabel("claude", row.account)}`;
+      // The account a running session is on now, marked; one at its limit says until when.
+      if (row.account !== undefined) {
+        const inUse = [...sessionAccounts.keys()].some((key) => { const on = accountOn(key); return on?.agent === "claude" && on.id === row.account; });
+        group.classList.toggle("inUse", inUse);
+        const until = accountsByAgent.claude?.spent?.[row.account];
+        if (until && until > Date.now()) attachHover(name, () => t("accounts.spentUntil", { time: formatDate(until, { weekday: "short", hour: "numeric", minute: "2-digit" }) }));
+      }
+      const tag = row.account === undefined ? row.agent : `${row.agent}:${row.account}`;
+      group.append(name, ...row.windows.map(({ label, window }) => battery(tag, label, window, seen)));
       usageText.append(group);
     }
     // One line while they fit; one agent per line once they wrap.
@@ -7556,6 +7797,81 @@ function paintUsage(): void {
   noteLimits();
   usageToggle.innerHTML = svg(usageShown ? '<path d="M4 6l4 4 4-4"/>' : '<path d="M4 10l4-4 4 4"/>');
   usageToggle.title = t(usageShown ? "usage.hide" : "usage.show");
+}
+
+/** Claude's and Codex's accounts (설정 → AI 계정), read at start and each time the settings close. */
+const accountsByAgent: Partial<Record<AccountAgent, ClaudeAccounts>> = {};
+let claudeAccounts: ClaudeAccounts | undefined;
+/** 내 API 키's Claude tokens: their names, and when each went in (it lasts a year). */
+let tokenKeys = new Map<string, { label: string; added: number }>();
+const readClaudeAccounts = () => void Promise.all([Promise.all(ACCOUNT_AGENTS.map((agent) => cockpit.claudeAccounts(agent))), cockpit.llmList()]).then(([each, saved]) => {
+  ACCOUNT_AGENTS.forEach((agent, at) => (accountsByAgent[agent] = each[at]));
+  claudeAccounts = accountsByAgent.claude;
+  // Claude's setup-tokens last a year; Cursor's API keys until revoked (no countdown).
+  tokenKeys = new Map(saved.keys.filter((key) => key.platform === "claude" || key.platform === "cursor").map((key) => [key.id, { label: key.label, added: key.platform === "claude" ? key.added : Infinity }]));
+  renderPanes();
+}).catch(() => undefined);
+readClaudeAccounts();
+/** The account each folder's Claude or Codex runs on now, as main last started it. */
+const sessionAccounts = new Map<string, { agent: AccountAgent; id: string }>();
+/** An account's name: the one given, a token's key name, else what kind it is. */
+function accountLabel(agent: AccountAgent, id: string): string {
+  const given = accountsByAgent[agent]?.names?.[id] ?? tokenKeys.get(id)?.label;
+  if (given) return given;
+  return id === DEFAULT_LOGIN ? t("accounts.default") : isLoginAccount(id) ? t("accounts.login") : agents[agent].short;
+}
+/** " · 업무" after a session's AI, once its AI has more than one account to tell apart. */
+function accountSuffix(key: string): string {
+  const on = accountOn(key);
+  return on && (accountsByAgent[on.agent]?.order.length ?? 0) > 1 ? ` · ${accountLabel(on.agent, on.id)}` : "";
+}
+/** The account a folder's AI is on, only while that AI is the one running there (a shell or another AI since: none). */
+function accountOn(key: string): { agent: AccountAgent; id: string } | undefined {
+  const on = sessionAccounts.get(key);
+  return on && sessionExecutors.get(key) === on.agent && states.get(key)?.kind === "ready" ? on : undefined;
+}
+/** Tokens near their year's end, told once a day each. */
+const tokenToldOn = new Map<string, string>();
+cockpit.onSessionAccount((key, agent, id) => {
+  sessionAccounts.set(key, { agent, id });
+  const token = tokenKeys.get(id);
+  const days = token ? tokenDaysLeft(token.added, Date.now()) : Infinity;
+  const today = new Date().toDateString();
+  if (days <= 30 && tokenToldOn.get(id) !== today) {
+    tokenToldOn.set(id, today);
+    showToast(t(days <= 0 ? "accounts.tokenEnded" : "accounts.tokenEnding", { account: accountLabel(agent, id), days: String(days) }), 8000);
+  }
+  renderPanes();
+});
+el<HTMLDialogElement>("settingsDialog").addEventListener("close", readClaudeAccounts);
+/** Folders on their way to the next Claude account: one move per limit hit. */
+const accountMoves = new Set<string>();
+/** Folders whose every Claude account has hit its limit: no more moves until the limit is gone, the note offers another AI. */
+const accountsSpent = new Set<string>();
+
+/** Claude or Codex at its limit (or signed out), on to the next account in the order, the same conversation going on there. */
+async function nextClaudeAccount(nodeId: string, repoId: string, why: "limit" | "auth" = "limit"): Promise<void> {
+  const key = sessionKey(nodeId, repoId);
+  if (accountMoves.has(key)) return;
+  const executor = sessionExecutors.get(key);
+  const agent: AccountAgent = isAccountAgent(executor) ? executor : "claude";
+  accountMoves.add(key);
+  try {
+    const moved = await cockpit.claudeSwitch(nodeId, repoId, why).catch(() => ({ none: true as const }));
+    readClaudeAccounts();
+    if ("none" in moved) {
+      accountsSpent.add(key);
+      showToast(t("accounts.allSpent", { agent: agents[agent].short }), 6000);
+      return noteLimits();
+    }
+    showToast(t("accounts.moved", { account: accountLabel(agent, moved.account) }), 6000);
+    // The old screen's limit line is not the new account's: read afresh from its own screen.
+    const meta = sessionMeta.get(key);
+    if (meta) sessionMeta.set(key, { ...meta, limited: false, trouble: undefined });
+    await restartPaneSession(nodeId, repoId, { executor: agent, resume: moved.resume ?? true, firstPrompt: t("accounts.goOn") });
+  } finally {
+    accountMoves.delete(key);
+  }
 }
 
 /** Folders told their AI's limit is nearly spent or hit: the note, and the reset it told of. */
@@ -7575,16 +7891,29 @@ function noteLimits(): void {
     const agent = sessionExecutors.get(key);
     const found = findByKey(key);
     const running = state.kind === "ready" && found !== undefined && isAgentKind(agent);
+    // The reading of the account this session runs on, when each account has its own row.
+    const on = accountOn(key);
     const spent = running
-      ? usageRows.find((row) => row.agent === agent)?.windows.find(({ window }) => window.usedPercent >= 95)?.window
+      ? usageRows.find((row) => row.agent === agent && (row.account === undefined || row.account === (on?.id ?? DEFAULT_LOGIN)))?.windows.find(({ window }) => window.usedPercent >= 95)?.window
       : undefined;
-    // The agent's own words on its screen (limitOnScreen): hit, whatever the last reading said.
-    const hit = running && sessionMeta.get(key)?.limited === true;
+    const trouble = running ? sessionMeta.get(key)?.trouble : undefined;
+    // The agent's own words on its screen (limitOnScreen): hit, whatever the last reading said. A sign-in gone is
+    // treated the same: only another account goes on from there.
+    const hit = running && (sessionMeta.get(key)?.limited === true || trouble === "auth");
     const resetsAt = spent?.resetsAt;
     // Only while the note up is this one: a reconnect clears notes, another can take its place.
     const mine = limitNoted.get(key);
     const ours = mine !== undefined && sessionNotes.get(key) === mine.note;
     if (mine && !ours) limitNoted.delete(key);
+    if (!hit) accountsSpent.delete(key);
+    // The plan has no access to the model asked for: said once, with the way to pick another.
+    if (trouble === "model" && found && !sessionNotes.has(key)) {
+      sessionNotes.set(key, { text: t("accounts.modelBarred"), actions: [[t("common.close"), () => {
+        sessionNotes.delete(key);
+        renderPanes();
+      }]] });
+      changed = true;
+    }
     if ((!spent && !hit) || !found || (limitClosed.has(key) && limitClosed.get(key) === resetsAt)) {
       if (ours) {
         limitNoted.delete(key);
@@ -7596,11 +7925,21 @@ function noteLimits(): void {
     // Another note (an install, a reconnect) says something more pressing.
     if ((!ours && sessionNotes.has(key)) || (ours && mine.resetsAt === resetsAt && mine.hit === hit)) continue;
     const { node, repo } = found;
+    // Another account of this AI to go on with: moved by itself when set to, else offered first in the note.
+    const mine2 = isAccountAgent(agent) ? accountsByAgent[agent] : undefined;
+    const another = (mine2?.order.length ?? 0) > 1 && !accountsSpent.has(key);
+    const why = trouble === "auth" ? "auth" : "limit";
+    if (hit && another && mine2?.auto) {
+      void nextClaudeAccount(node.id, repo.id, why);
+      continue;
+    }
     const short = agents[agent as AgentKind].short;
     const reset = resetsAt ? ` · ${t("limit.reset", { time: formatDate(resetsAt * 1000, { weekday: "short", hour: "numeric", minute: "2-digit" }) })}` : "";
     const note: NonNullable<ReturnType<typeof sessionNotes.get>> = {
-      text: `${spent ? t("limit.near", { agent: short, used: Math.round(spent.usedPercent) }) : t("limit.hit", { agent: short })}${reset}`,
+      text: trouble === "auth" ? t("accounts.signedOut", { agent: short, account: accountLabel(agent as AccountAgent, on?.id ?? DEFAULT_LOGIN) })
+        : `${spent ? t("limit.near", { agent: short, used: Math.round(spent.usedPercent) }) : t("limit.hit", { agent: short })}${reset}`,
       actions: [
+        ...(another ? [[t("accounts.next", { agent: short }), () => void nextClaudeAccount(node.id, repo.id, why)] as [string, () => void]] : []),
         // Switching restarts the folder's own session; a bot keeps its AI, so it only gets the note.
         ...(found.bot === undefined ? [[t("limit.switch"), () => void addAgentInWorktree(node.id, repo.id, "change")] as [string, () => void]] : []),
         [t("common.close"), () => {
@@ -8115,6 +8454,58 @@ cockpit.onPhoneInput((key) => {
   clearTimeout(phoneToastTimer);
   phoneToastTimer = setTimeout(() => dropToast(toast), 4000);
 });
+
+/** Said on the PC about the phone's input: on the session's chat when it has one, and as a toast (its pane may be gone). */
+function phoneSaid(key: string, words: "phone.inputDropped" | "phone.inputNoEnter"): void {
+  const found = findByKey(key);
+  const text = t(words, { name: found ? `${machineLabel(found.node)} · ${found.repo.label}` : key });
+  chatViews.get(key)?.notice(text);
+  showToast(text);
+}
+// The phone's input (POST /api/input), a person's own send there, typed here beside the screen it reads (auto-type.ts
+// phoneInput): once nobody types in the pane and the screen asks what it asked when the phone sent it -- never onto a
+// question come up since, read again before its Enter. Past AUTO_WAIT_MS the phone is told it is kept and the pane says
+// so; it waits through a reconnect or a restart of the session it was sent to, never into another opened later under
+// the same key: the one it was sent to closed (forgetSessions), or its folder gone, drops it, said on the PC.
+cockpit.onPhoneInputWait((requestId, key, pieces) => void (async () => {
+  phoneWaits.set(key, [...phoneWaits.get(key) ?? [], requestId]);
+  const sent = sessionInstance.get(key) ?? 0;
+  const aimed = terminals.has(key) ? askOnScreen(key) : "";
+  let note: unknown;
+  const end = await phoneInput({
+    step: () => phoneStep({
+      sent,
+      now: findByKey(key) ? sessionInstance.get(key) ?? 0 : NaN,
+      first: phoneWaits.get(key)?.[0] === requestId,
+      ready: states.get(key)?.kind === "ready",
+      may: states.get(key)?.kind === "ready" && mayTypeNow(key, aimed),
+    }),
+    type: () => {
+      const [first, ...rest] = pieces;
+      typeInto(key, first!);
+      // After the text has landed, or the agent reads the Enter as part of it; none if a question came up meanwhile
+      // (its Enter would answer it), and the PC says the line waits there without one.
+      if (rest.length) setTimeout(() => {
+        if ((sessionInstance.get(key) ?? 0) !== sent) return;
+        if (!terminals.has(key) || askOnScreen(key) === aimed) typeInto(key, rest.join(""));
+        else phoneSaid(key, "phone.inputNoEnter");
+      }, 300);
+    },
+    queued: () => {
+      cockpit.replyPhoneInput(requestId, "queued");
+      note = heldBack(key, t("phone.inputHeld"));
+    },
+    dropped: () => phoneSaid(key, "phone.inputDropped"),
+  });
+  // Typed here: main only logs it and tells the desktop, as for its own write.
+  cockpit.replyPhoneInput(requestId, end);
+  if (note) dropHeld(key, note);
+  // The next one waits past this one's Enter (300 ms), or the two would run together on a slow echo.
+  if (end === "go") await new Promise((done) => setTimeout(done, 400));
+  const left = phoneWaits.get(key)?.filter((id) => id !== requestId) ?? [];
+  if (left.length) phoneWaits.set(key, left);
+  else phoneWaits.delete(key);
+})());
 
 // The phone's "다시 연결" on a PC row: the rail's, without the picker.
 cockpit.onPhoneReconnect((nodeId) => {

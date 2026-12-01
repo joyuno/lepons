@@ -1,4 +1,5 @@
 import type { t as translate } from "../i18n/i18n.ts";
+import { formatDate } from "../i18n/i18n.ts";
 import type { PcState } from "../shared/status.ts";
 import type { AgentAccount, PhoneSettingsView, SettingsAction, SettingsInfo } from "../shared/ipc.ts";
 import type { TokenStats } from "../agent/token-stats.ts";
@@ -8,10 +9,11 @@ import { accountAction } from "../agent/install.ts";
 import { AUTO_MINUTES, autoAnswerWait, autoMinutes } from "../phone/auto-answer.ts";
 import type { SetupStep } from "./phone-setup.ts";
 import { relayRow, relayStopped } from "./relay-state.ts";
-import { FONT_FAMILIES, FONT_SIZE, settingsTabs, type SettingsTab, type ThemeChoice } from "./settings-tabs.ts";
-import { LLM_PLATFORMS, type LlmPlatform } from "../agent/local-llm.ts";
+import { FONT_FAMILIES, FONT_SIZE, SETTINGS_GROUPS, settingsTabs, tabSections, type SettingsSection, type SettingsTab, type ThemeChoice } from "./settings-tabs.ts";
+import { isLlmPlatform, LLM_PLATFORMS, type LlmPlatform } from "../agent/local-llm.ts";
 import type { LlmKey } from "../main/llm-keys.ts";
-import { platformLogos } from "./agent-logos.ts";
+import { agentLogos, platformLogos } from "./agent-logos.ts";
+import { DEFAULT_LOGIN, isLoginAccount, LOGIN_AGENTS, moveAccount, TOKEN_KIND, tokenDaysLeft, type AccountAgent, type ClaudeAccounts } from "../agent/claude-accounts.ts";
 import { buttons, line } from "./automation.ts";
 
 /**
@@ -145,31 +147,56 @@ export function refreshSettings(): void {
 function render(): void {
   if (!deps || !info) return;
   const { t } = deps;
-  const tabs = settingsTabs(info.platform);
+  const tabs = settingsTabs();
   if (!current || !tabs.includes(current)) current = tabs[0]!;
   const shown = current;
   // Whatever menu was open goes with the panel it was in.
   closeMenu = undefined;
-  nav.replaceChildren(...tabs.map((tab) => {
-    const button = document.createElement("button");
-    button.type = "button";
-    button.textContent = t(`settings.tab.${tab}`);
-    button.classList.toggle("active", tab === shown);
-    button.addEventListener("click", () => {
-      current = tab;
-      render();
-    });
-    return button;
+  nav.replaceChildren(...SETTINGS_GROUPS.flatMap(({ group, tabs: inGroup }) => {
+    const heading = document.createElement("p");
+    heading.className = "setGroup";
+    heading.textContent = t(`settings.group.${group}`);
+    return [heading, ...inGroup.map((tab) => {
+      const button = document.createElement("button");
+      button.type = "button";
+      button.textContent = t(`settings.tab.${tab}`);
+      button.classList.toggle("active", tab === shown);
+      if (tab === shown) button.setAttribute("aria-current", "page");
+      button.addEventListener("click", () => {
+        current = tab;
+        render();
+      });
+      return button;
+    })];
   }));
   const title = document.createElement("h3");
   title.textContent = t(`settings.tab.${shown}`);
-  const sub = document.createElement("p");
-  sub.className = "sub";
-  sub.textContent = t(`settings.${shown}.sub`);
   // Lamps redraw the panel often; a control keyboard focus was on keeps it.
   const focused = (document.activeElement as HTMLElement | null)?.dataset.focus;
-  panel.replaceChildren(title, sub, ...panels[shown](deps, info));
+  const sections = tabSections(shown, info.platform);
+  // One setting reads as before; several each get a heading and what they are for.
+  const body = sections.length === 1 ? [subLine(t(`settings.${sections[0]}.sub`)), ...panels[sections[0]!](deps, info)]
+    : sections.map((section) => {
+      const box = document.createElement("section");
+      box.className = "setSection";
+      // The tab's own setting needs no second heading of the same name.
+      if (section !== shown) {
+        const heading = document.createElement("h4");
+        heading.textContent = t(`settings.tab.${section}`);
+        box.append(heading);
+      }
+      box.append(subLine(t(`settings.${section}.sub`)), ...panels[section](deps!, info!));
+      return box;
+    });
+  panel.replaceChildren(title, ...body);
   if (focused) panel.querySelector<HTMLElement>(`[data-focus="${CSS.escape(focused)}"]`)?.focus();
+}
+
+/** What a setting is for, under its heading. */
+function subLine(text: string): HTMLParagraphElement {
+  const p = line(text);
+  p.className = "sub";
+  return p;
 }
 
 function radio(group: string, label: string, checked: boolean, pick: () => void): HTMLLabelElement {
@@ -467,7 +494,7 @@ function keyRow(t: typeof translate, key: LlmKey, used: number, open: boolean): 
   name.textContent = key.label;
   const hint = document.createElement("span");
   hint.className = "setMuted";
-  hint.textContent = `${key.platform === "server" ? t("llm.server") : key.platform === "other" ? t("keys.other") : LLM_PLATFORMS[key.platform].label} · ${key.hint}`;
+  hint.textContent = `${keyKindLabel(t, key.platform)} · ${key.hint}`;
   const badge = document.createElement("span");
   badge.className = "setBadge";
   badge.textContent = t("keys.used", { n: used });
@@ -535,6 +562,189 @@ function keyRow(t: typeof translate, key: LlmKey, used: number, open: boolean): 
   return row;
 }
 
+/** The kind the next drawn key form starts on: Claude, when the AI 계정 guide sent the person here. */
+let keyFormPlatform: LlmKey["platform"] | undefined;
+
+/**
+ * Claude's accounts, in the order a limit hit moves through them (agent/claude-accounts.ts): the PC's own login and
+ * each token in 내 API 키, moved up or down; the switch that moves on by itself; and how to make a token.
+ */
+/**
+ * An AI's accounts, in the order a limit moves through them: each can be renamed; Claude's tokens come from 내 API 키,
+ * and either AI can add logins of its own, each signed in on a PC the first time a session there starts with it.
+ */
+function accountsPanel(deps: SettingsDeps, agent: AccountAgent): HTMLElement[] {
+  const { t, pcs, runInTerminal } = deps;
+  const list = document.createElement("div");
+  list.append(line(t("settings.agents.checking")));
+  const save = (change: Partial<ClaudeAccounts>) => void cockpit.claudeAccountsSet(change, agent).then(() => render());
+  const short = agents[agent].short;
+  void Promise.all([cockpit.claudeAccounts(agent), cockpit.llmList()]).then(([accounts, saved]) => {
+    const { order } = accounts;
+    const now = Date.now();
+    const nameOf = (id: string) => accounts.names?.[id] ?? saved.keys.find((one) => one.id === id)?.label
+      ?? (id === DEFAULT_LOGIN ? t("accounts.default") : isLoginAccount(id) ? t("accounts.login") : short);
+    const rows = order.map((id, at) => {
+      const key = saved.keys.find((one) => one.id === id);
+      const row = document.createElement("div");
+      row.className = "setAccount setClaude";
+      const place = document.createElement("span");
+      place.className = "setOrder";
+      place.textContent = String(at + 1);
+      const logo = document.createElement("span");
+      logo.className = "setKeyLogo";
+      logo.innerHTML = agentLogos[agent];
+      const name = document.createElement("strong");
+      name.textContent = nameOf(id);
+      const hint = document.createElement("span");
+      hint.className = "setMuted";
+      hint.textContent = id === DEFAULT_LOGIN ? t("accounts.defaultHint", { agent: short }) : isLoginAccount(id) ? t("accounts.loginHint") : `${key ? keyKindLabel(t, key.platform) : ""} · ${key?.hint ?? ""}`;
+      // A token near its year's end, or past it; an account at its limit, until when.
+      const badges: HTMLElement[] = [];
+      // Claude's setup-token lasts a year; a Cursor API key until revoked.
+      const days = key?.platform === "claude" ? tokenDaysLeft(key.added, now) : Infinity;
+      if (days <= 30) badges.push(badge(t(days <= 0 ? "accounts.expired" : "accounts.expiresIn", { days: String(days) }), "bad"));
+      const until = accounts.spent?.[id];
+      if (until && until > now) badges.push(badge(t("accounts.spentUntil", { time: formatDate(until, { weekday: "short", hour: "numeric", minute: "2-digit" }) }), "warn"));
+      const button = (glyph: string, label: string, focus: string, act: () => void, off = false) => {
+        const b = document.createElement("button");
+        b.type = "button";
+        b.className = "setEye";
+        b.textContent = glyph;
+        b.title = label;
+        b.dataset.focus = `${focus}:${id}`;
+        b.setAttribute("aria-label", `${name.textContent} ${label}`);
+        b.disabled = off;
+        b.addEventListener("click", act);
+        return b;
+      };
+      // The name edited in place: Enter keeps it, Esc leaves it as it was; left blank, the default wording comes back.
+      const rename = button("✎", t("accounts.rename"), "rename", () => {
+        const field = document.createElement("input");
+        field.type = "text";
+        field.maxLength = 40;
+        field.value = accounts.names?.[id] ?? key?.label ?? "";
+        field.placeholder = nameOf(id);
+        field.setAttribute("aria-label", t("accounts.rename"));
+        field.className = "setRename";
+        const done = (keep: boolean) => {
+          if (keep) void cockpit.accountRename(agent, id, field.value).then(() => render());
+          else render();
+        };
+        field.addEventListener("keydown", (event) => {
+          if (event.key === "Enter") done(true);
+          if (event.key === "Escape") {
+            event.preventDefault();
+            done(false);
+          }
+        });
+        field.addEventListener("blur", () => done(true), { once: true });
+        name.replaceWith(field);
+        field.focus();
+        field.select();
+      });
+      const remove = isLoginAccount(id)
+        ? [button("×", t("accounts.remove"), "remove", () => void cockpit.accountRemove(agent, id).then(() => render()))]
+        : [];
+      row.append(place, logo, name, hint, ...badges, rename,
+        button("↑", t("claude.up"), "move:-1", () => save({ order: moveAccount(order, id, -1) }), at === 0),
+        button("↓", t("claude.down"), "move:1", () => save({ order: moveAccount(order, id, 1) }), at === order.length - 1),
+        ...remove);
+      return row;
+    });
+    // A login of its own, named here; it signs in where it is first used.
+    const add = document.createElement("div");
+    add.className = "setKeyFields";
+    const label = document.createElement("input");
+    label.type = "text";
+    label.maxLength = 40;
+    label.placeholder = t("accounts.newName");
+    label.setAttribute("aria-label", t("accounts.newName"));
+    const adding = buttons([t("accounts.addLogin"), () => void cockpit.accountAdd(agent, label.value).then(() => render())]);
+    label.addEventListener("keydown", (event) => {
+      if (event.key === "Enter") void cockpit.accountAdd(agent, label.value).then(() => render());
+    });
+    add.append(label, adding);
+    const how = document.createElement("p");
+    how.className = "setNote";
+    how.textContent = t({ claude: "accounts.loginHow", codex: "accounts.loginHowCodex", grok: "accounts.loginHowGrok", agent: "accounts.cursorHow" }[agent]);
+    // The switch: the remote PCs' own, on and off at a click.
+    const auto = document.createElement("div");
+    auto.className = "setAccount";
+    const autoName = document.createElement("strong");
+    autoName.textContent = t("claude.auto");
+    const toggle = document.createElement("button");
+    toggle.type = "button";
+    toggle.className = "setSwitch";
+    toggle.dataset.focus = `${agent}Auto`;
+    toggle.setAttribute("role", "switch");
+    toggle.setAttribute("aria-checked", String(accounts.auto));
+    toggle.setAttribute("aria-label", t("claude.auto"));
+    toggle.disabled = order.length < 2;
+    toggle.addEventListener("click", () => save({ auto: !accounts.auto }));
+    auto.append(autoName, toggle);
+    if (order.length < 2) {
+      const why = document.createElement("p");
+      why.className = "setNote";
+      why.textContent = t("claude.autoOne");
+      auto.append(why);
+    }
+    const own = document.createElement("p");
+    own.className = "setNote";
+    own.textContent = t("accounts.ownOnly");
+    // Cursor keeps its sign-in by the home folder: its other accounts are API keys, added in 내 API 키.
+    const ways = LOGIN_AGENTS.includes(agent) ? [add, how] : [how, buttons([t("accounts.addCursorKey"), () => {
+      keyFormPlatform = TOKEN_KIND[agent];
+      current = "llmKeys";
+      render();
+    }])];
+    list.replaceChildren(...rows, auto, ...ways, own);
+    if (guide) guide.open = order.length < 2;
+  });
+  if (agent !== "claude") return [list];
+  // How to make a token: open until there is a second account, a click away after.
+  const guide = document.createElement("details");
+  guide.className = "setAdvanced setGuide";
+  const summary = document.createElement("summary");
+  summary.textContent = t("claude.guide");
+  const steps = document.createElement("ol");
+  steps.append(...[1, 2, 3, 4].map((n) => {
+    const item = document.createElement("li");
+    item.textContent = t(`claude.step${n}`);
+    return item;
+  }));
+  const here = pcs()[0];
+  const go = buttons(
+    ...(here ? [[t("claude.make"), () => {
+      dialog.close();
+      runInTerminal(here.id, "claude setup-token");
+    }] as [string, () => void]] : []),
+    [t("claude.register"), () => {
+      keyFormPlatform = "claude";
+      current = "llmKeys";
+      render();
+    }],
+  );
+  go.querySelector("button")?.classList.add("go");
+  const safe = document.createElement("p");
+  safe.className = "setNote";
+  safe.textContent = t("claude.safe");
+  guide.append(summary, steps, go, safe);
+  return [list, guide];
+}
+
+/** A small label beside an account: a token's days left, a limit until when. */
+function badge(text: string, tone: "bad" | "warn"): HTMLElement {
+  const span = document.createElement("span");
+  span.className = `setBadge ${tone}`;
+  span.textContent = text;
+  return span;
+}
+
+/** What a key in 내 API 키 is for, in words. */
+const keyKindLabel = (t: typeof translate, kind: LlmKey["platform"]): string =>
+  kind === "server" ? t("llm.server") : kind === "other" ? t("keys.other") : kind === "claude" ? t("keys.claude") : kind === "cursor" ? t("keys.cursor") : LLM_PLATFORMS[kind].label;
+
 /** An eye, for 키 보기. */
 const EYE = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12z"/><circle cx="12" cy="12" r="3"/></svg>';
 
@@ -549,13 +759,12 @@ let lockTimer: ReturnType<typeof setTimeout> | undefined;
 function keyGuard(deps: SettingsDeps, totpReady: boolean, paired: boolean, until: number | undefined): HTMLElement[] {
   const { t } = deps;
   clearTimeout(lockTimer);
+  // Recommended, not required: a key goes in either way, but only behind the Authenticator can it be seen again.
   if (!totpReady) {
     const why = document.createElement("p");
     why.className = "setNote";
     why.textContent = t("keys.twoFactorWhy");
-    const go = buttons([t("keys.twoFactorSetup"), () => void deps.setupTwoFactor().then(() => render())]);
-    go.querySelector("button")?.classList.add("go");
-    return [why, go];
+    return [why, buttons([t("keys.twoFactorSetup"), () => void deps.setupTwoFactor().then(() => render())])];
   }
   const out: HTMLElement[] = [];
   if (until !== undefined) {
@@ -624,27 +833,28 @@ function keyForm(deps: SettingsDeps): HTMLElement {
   const head = document.createElement("p");
   head.className = "setNote";
   head.textContent = t("keys.addHead");
-  let platform: LlmKey["platform"] = "openrouter";
+  let platform: LlmKey["platform"] = keyFormPlatform ?? "openrouter";
+  keyFormPlatform = undefined;
   const chips = document.createElement("div");
   chips.className = "setChips";
-  const choices = [...Object.keys(LLM_PLATFORMS), "server", "other"] as Array<LlmKey["platform"]>;
+  const choices = ["claude", "cursor", ...Object.keys(LLM_PLATFORMS), "server", "other"] as Array<LlmKey["platform"]>;
   const link = document.createElement("button");
   link.type = "button";
   link.className = "setLink";
   link.textContent = t("llm.keyLink");
   link.addEventListener("click", () => {
-    if (platform !== "server" && platform !== "other") void cockpit.openLink("", LLM_PLATFORMS[platform].keys);
+    if (isLlmPlatform(platform)) void cockpit.openLink("", LLM_PLATFORMS[platform].keys);
   });
   const sync = () => {
     for (const chip of chips.querySelectorAll("button")) chip.setAttribute("aria-pressed", String(chip.value === platform));
-    link.hidden = platform === "server" || platform === "other";
+    link.hidden = !isLlmPlatform(platform);
   };
   chips.append(...choices.map((id) => {
     const chip = document.createElement("button");
     chip.type = "button";
     chip.value = id;
     chip.innerHTML = platformLogos[id];
-    chip.append(id === "server" ? t("llm.server") : id === "other" ? t("keys.other") : LLM_PLATFORMS[id].label);
+    chip.append(keyKindLabel(t, id));
     chip.addEventListener("click", () => {
       platform = id;
       sync();
@@ -667,12 +877,7 @@ function keyForm(deps: SettingsDeps): HTMLElement {
   const save = buttons([t("keys.save"), () => {
     said.textContent = t("llm.checking");
     void (async () => {
-      let made = await cockpit.llmKeyAdd(platform, label.value, secret.value).catch(() => "invalid" as const);
-      if (made === "nototp") {
-        said.textContent = t("keys.nototp");
-        if (!(await deps.setupTwoFactor())) return;
-        made = await cockpit.llmKeyAdd(platform, label.value, secret.value).catch(() => "invalid" as const);
-      }
+      const made = await cockpit.llmKeyAdd(platform, label.value, secret.value).catch(() => "invalid" as const);
       if (typeof made === "string") {
         said.textContent = t(`keys.${made}`);
         return;
@@ -853,7 +1058,7 @@ function loadTokens(): void {
   });
 }
 
-const panels: Record<SettingsTab, (deps: SettingsDeps, info: SettingsInfo) => HTMLElement[]> = {
+const panels: Record<SettingsSection, (deps: SettingsDeps, info: SettingsInfo) => HTMLElement[]> = {
   tokens: ({ t }) => {
     if (!tokens && !tokensLoading && !tokensFailed) loadTokens();
     const nodes: HTMLElement[] = [line(t("settings.tokens.coverage"))];
@@ -956,6 +1161,10 @@ const panels: Record<SettingsTab, (deps: SettingsDeps, info: SettingsInfo) => HT
     autoHint.textContent = t("settings.startup.autoHint");
     return [row, autoRow, waitRow, autoHint];
   },
+  claudeAccounts: (deps) => accountsPanel(deps, "claude"),
+  codexAccounts: (deps) => accountsPanel(deps, "codex"),
+  grokAccounts: (deps) => accountsPanel(deps, "grok"),
+  cursorAccounts: (deps) => accountsPanel(deps, "agent"),
   agents: (deps, info) => {
     const { t, pcs, reconnectPc } = deps;
     const all = pcs();
@@ -1169,8 +1378,8 @@ const panels: Record<SettingsTab, (deps: SettingsDeps, info: SettingsInfo) => HT
       item.textContent = text;
       keys.append(item);
     }
+    // The version is said once, by 업데이트 just above in the same tab.
     return [
-      line(t("settings.update.version", { version: info.version })),
       line(t("settings.about.os", { os: OS_NAMES[info.platform] ?? info.platform })),
       buttons([t("settings.about.openLogs"), act("openLogs")]),
       keys,

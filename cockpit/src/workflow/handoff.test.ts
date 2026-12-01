@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 
-import { handoffPrompt } from "./handoff.ts";
+import { handoffFile, handoffPrompt } from "./handoff.ts";
 import { dictionaries, inEnglish, t } from "../i18n/i18n.ts";
 
 test("a handoff is one short line: the last three asks, the last word and the files by their names", () => {
@@ -76,4 +76,27 @@ test("handing back hands over only what was done since the switch", () => {
   assert.ok(!text.includes("old"), text);
   assert.ok(text.startsWith(t("handoff.back", { agent: "Codex" })), "said as what happened meanwhile");
   assert.equal(handoffPrompt(workflow, "Codex", t, 300), undefined, "nothing since: nothing to say");
+});
+
+test("the file carries every ask whole, the last answers, the steps and whole paths; the line only points to it", () => {
+  const workflow = {
+    title: "Login fix",
+    events: [
+      { kind: "prompt" as const, at: 1, text: dictionaries.ko["handoff.intro"]!.replace("{agent}", "Codex") },
+      ...Array.from({ length: 6 }, (_, i) => ({ kind: "prompt" as const, at: 10 + i, text: `ask ${i}\nsecond line ${"a".repeat(300)}` })),
+      { kind: "action" as const, at: 20, text: "npm test", paths: ["C:/work/app/src/login.ts"] },
+      { kind: "note" as const, at: 21, text: "Fixed the redirect." },
+    ],
+  };
+  const file = handoffFile(workflow, "Claude", t)!;
+  assert.ok(file.startsWith("# ") && file.includes("Login fix"));
+  assert.ok(file.includes("ask 0") && file.includes("ask 5") && file.includes("a".repeat(300)), "every ask, unclipped");
+  assert.ok(file.includes("\n   second line"), "an ask's own lines stay under it");
+  assert.ok(file.includes("1. ask 0"), "the earlier handoff is no ask");
+  assert.ok(file.includes("Fixed the redirect.") && file.includes("- npm test") && file.includes("- C:/work/app/src/login.ts"));
+  const line = handoffPrompt(workflow, "Claude", t, undefined, ".lepons/handoff.md")!;
+  assert.ok(!line.includes("\n") && line.includes(".lepons/handoff.md") && !line.includes("ask 5"));
+  // The file itself, pasted back as an ask by a later move, is no ask either.
+  const again = handoffFile({ events: [{ kind: "prompt", at: 1, text: file }, { kind: "prompt", at: 2, text: "next" }] }, "Codex", t)!;
+  assert.ok(!again.includes("1. # ") && again.includes("1. next"));
 });

@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { DatabaseSync } from "node:sqlite";
 import { join } from "node:path";
 
-import { claudeSessionHead, codexSessionHead, cursorFolders, destinationOf, remoteFoldersFromStorage, scanImports } from "./import-scan.ts";
+import { claudeSessionHead, codexSessionHead, cursorFolders, destinationOf, remoteFoldersFromSshHistory, remoteFoldersFromStorage, scanImports } from "./import-scan.ts";
 import type { NodeConfig } from "../shared/ipc.ts";
 
 const hexAuthority = (value: object): string => Buffer.from(JSON.stringify(value)).toString("hex");
@@ -32,6 +32,25 @@ test("VS Code's remote folders are read in every authority form it writes", () =
     { authority: "192.0.2.18", path: "/home/dev/workspace/web" },
     { authority: "ops@10.0.0.5:2222", path: "/srv/my app" },
   ]);
+});
+
+// The Remote-SSH extension's per-host history, keyed by the same authority forms.
+const sshHistory = JSON.stringify({
+  "remote.ssh.hints": [],
+  "folder.history.v1": {
+    [hexAuthority({ hostName: "192.0.2.40", user: "dev" })]: ["/data/project/box", "/home/dev/x.code-workspace"],
+    "192.0.2.18": ["/home/dev/workspace/web", "/home/dev/other"],
+  },
+});
+
+test("the Remote-SSH history adds hosts and folders no window has open", () => {
+  assert.deepEqual(remoteFoldersFromSshHistory(sshHistory), [
+    { authority: "dev@192.0.2.40", path: "/data/project/box" },
+    { authority: "192.0.2.18", path: "/home/dev/workspace/web" },
+    { authority: "192.0.2.18", path: "/home/dev/other" },
+  ]);
+  assert.deepEqual(remoteFoldersFromSshHistory("not json"), []);
+  assert.deepEqual(remoteFoldersFromSshHistory("{}"), []);
 });
 
 test("an authority without a user takes the one ssh config names, if any", () => {
@@ -80,6 +99,16 @@ test("a scan merges sources, skips what is gone or automated, and marks what Lep
     mkdirSync(projectB, { recursive: true });
     mkdirSync(`${appData}/Code/User/globalStorage`, { recursive: true });
     writeFileSync(`${appData}/Code/User/globalStorage/storage.json`, storage);
+    const code = new DatabaseSync(`${appData}/Code/User/globalStorage/state.vscdb`);
+    code.exec("CREATE TABLE ItemTable (key TEXT UNIQUE ON CONFLICT REPLACE, value BLOB)");
+    code.prepare("INSERT INTO ItemTable VALUES (?, ?)").run("ms-vscode-remote.remote-ssh", sshHistory);
+    code.close();
+    // Another of the family, its Remote-SSH extension under its own key.
+    mkdirSync(`${appData}/Windsurf/User/globalStorage`, { recursive: true });
+    const surf = new DatabaseSync(`${appData}/Windsurf/User/globalStorage/state.vscdb`);
+    surf.exec("CREATE TABLE ItemTable (key TEXT UNIQUE ON CONFLICT REPLACE, value BLOB)");
+    surf.prepare("INSERT INTO ItemTable VALUES (?, ?)").run("codeium.windsurf-remote-openssh", JSON.stringify({ "folder.history.v1": { "dev@192.0.2.77": ["/srv/surf"] } }));
+    surf.close();
     const session = (cwd: string, entrypoint: string) => JSON.stringify({ type: "user", cwd, sessionId: "s", entrypoint }) + "\n";
     mkdirSync(`${home}/.claude/projects/p1`, { recursive: true });
     writeFileSync(`${home}/.claude/projects/p1/s1.jsonl`, session(projectA.replace(/\//g, "\\"), "cli"));
@@ -105,7 +134,8 @@ test("a scan merges sources, skips what is gone or automated, and marks what Lep
     db.close();
     utimesSync(`${appData}/Cursor/User/globalStorage/state.vscdb`, 4_000, 4_000);
     mkdirSync(`${home}/.ssh`, { recursive: true });
-    writeFileSync(`${home}/.ssh/config`, "Host 192.0.2.18\n  User dev\n");
+    writeFileSync(`${home}/.ssh/config`, "Host 192.0.2.18\n  User dev\nHost spare\n  HostName 192.0.2.50\n  User ops\n" +
+      "Host 192.0.2.6\n  User dev\nHost github.com gh-work\n  HostName github.com\n  User git\nHost *\n  ServerAliveInterval 30\n");
 
     const nodes: NodeConfig[] = [
       { kind: "ssh", id: "dev@192.0.2.6", label: "6", agent: "claude", home: "/home/dev", destination: "dev@192.0.2.6", useTmux: true,
@@ -115,7 +145,13 @@ test("a scan merges sources, skips what is gone or automated, and marks what Lep
     const scan = await scanImports({ home, appData, nodes });
 
     const byDest = Object.fromEntries(scan.remote.map((found) => [found.destination, found]));
-    assert.deepEqual(Object.keys(byDest).sort(), ["dev@192.0.2.18", "dev@192.0.2.34", "dev@192.0.2.6", "ops@10.0.0.5:2222"]);
+    assert.deepEqual(Object.keys(byDest).sort(), ["dev@192.0.2.18", "dev@192.0.2.34", "dev@192.0.2.40", "dev@192.0.2.6", "dev@192.0.2.77", "ops@10.0.0.5:2222", "ops@spare"]);
+    assert.deepEqual(byDest["dev@192.0.2.77"], { destination: "dev@192.0.2.77", folders: [{ path: "/srv/surf", known: false }], sources: ["Windsurf"] });
+    assert.deepEqual(byDest["ops@spare"], { destination: "ops@spare", folders: [], sources: ["SSH config"] },
+      "a PC only ssh config names comes alone; a git host, a pattern and a PC Lepons has do not");
+    assert.deepEqual(byDest["dev@192.0.2.18"]!.folders.map((folder) => folder.path), ["/home/dev/workspace/web", "/home/dev/other"],
+      "a folder both records name is listed once");
+    assert.deepEqual(byDest["dev@192.0.2.40"]!.folders, [{ path: "/data/project/box", known: false }]);
     assert.equal(byDest["dev@192.0.2.6"]!.nodeId, "dev@192.0.2.6", "an existing machine is recognised");
     assert.deepEqual(byDest["dev@192.0.2.6"]!.folders, [{ path: "/home/dev/api", known: true }]);
     assert.equal(byDest["dev@192.0.2.34"]!.nodeId, undefined);

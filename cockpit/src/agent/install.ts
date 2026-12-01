@@ -135,6 +135,18 @@ export function sudoAsks(output: string): boolean {
   return /(\[sudo\][^\n]*|password[^\n]*):\s*$/i.test(output.replace(ansi, ""));
 }
 
+/**
+ * Why an agent's installer, run with no terminal (installAgent), stopped where the operator has to step in: sudo
+ * wanting a password (its prompt, or its refusal for want of a terminal), or a command it needs that the PC lacks --
+ * bash's "curl: command not found", dash's "sh: 1: curl: not found", zsh's "command not found: curl". Undefined: neither.
+ */
+export function installBlock(output: string): { sudo: true } | { missing: string } | undefined {
+  const text = output.replace(ansi, "");
+  if (sudoAsks(text) || /^sudo: .*(password|terminal)/im.test(text)) return { sudo: true };
+  const missing = /command not found: ([\w.+-]+)/.exec(text)?.[1] ?? /([\w.+-]+): (?:command )?not found\s*$/m.exec(text)?.[1];
+  return missing === undefined ? undefined : { missing };
+}
+
 /** The last lines a failed hidden install printed, without colours or control characters. */
 export function outputTail(output: string, count = 3): string[] {
   return output
@@ -168,18 +180,21 @@ export interface MissingAgent {
 export function installQuestion(
   missing: MissingAgent[],
   t: (key: string, vars?: Record<string, string>) => string,
+  /** Every one is run by Lepons itself over SSH (installAgent), none typed into a terminal. */
+  itself = false,
 ): { message: string; detail: string } {
   const unique = [...new Map(missing.map((entry) => [`${entry.machine}\0${entry.agent}`, entry])).values()];
   const first = unique[0]!;
+  const how = t(itself ? "install.askDetailSsh" : "install.askDetail");
   if (unique.length === 1) {
     return {
       message: t("install.ask", { machine: first.machine, agent: agents[first.agent].label }),
-      detail: t("install.askDetail"),
+      detail: how,
     };
   }
   return {
     message: t("install.askMany"),
-    detail: [...unique.map((entry) => `· ${entry.machine} — ${agents[entry.agent].label}`), "", t("install.askDetail")].join("\n"),
+    detail: [...unique.map((entry) => `· ${entry.machine} — ${agents[entry.agent].label}`), "", how].join("\n"),
   };
 }
 

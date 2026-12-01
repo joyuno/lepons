@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 
-import { parseDestination, resolveHost } from "./ssh-config.ts";
+import { configHosts, parseDestination, resolveHost } from "./ssh-config.ts";
 
 const sample = `
 # 기본 GitHub
@@ -96,4 +96,9 @@ test("nonsense destinations are refused rather than half-parsed", () => {
   for (const input of ["", "   ", "user@", "@host", "a b", "user@host:port"]) {
     assert.equal(parseDestination(input), undefined, `accepted ${JSON.stringify(input)}`);
   }
+});
+
+test("configHosts lists the hosts named outright, once each, in file order", () => {
+  const text = "Host box1 box2\n  User dev\nHost *.lan !bad\n  User x\nHost box1\n  Port 22\nHost git?b\n";
+  assert.deepEqual(configHosts(text), ["box1", "box2"]);
 });

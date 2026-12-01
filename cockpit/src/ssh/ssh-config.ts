@@ -65,6 +65,12 @@ function blockApplies(block: ConfigBlock, host: string): boolean {
   return block.patterns.some((pattern) => !pattern.startsWith("!") && matches(pattern, host));
 }
 
+/** The hosts a config names outright, in file order: wildcard and negated patterns name none. Include is not followed. */
+export function configHosts(configText: string): string[] {
+  const hosts = parseBlocks(configText).flatMap((block) => block.patterns).filter((pattern) => !/[*?!]/.test(pattern));
+  return [...new Set(hosts)];
+}
+
 /**
  * Resolves one host the way OpenSSH would: first value wins, later blocks only
  * fill in what earlier ones left unset.

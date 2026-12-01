@@ -71,12 +71,12 @@ test("Antigravity's quota gives its 5-hour and 7-day use, the most used bucket o
 });
 
 test("another PC's Antigravity reading comes back with the file's time", () => {
-  const usage = splitRemoteUsage(`1793250000\n@@claude\n${claudeInput}\n@@agy\n1793250100\n${agyInput}\n@@codex\n${codexEvent}\n`);
+  const usage = splitRemoteUsage(`@@claude .lepons-claude-usage.json 1793250000\n${claudeInput}\n@@agy\n1793250100\n${agyInput}\n@@codex\n${codexEvent}\n`);
   assert.equal(usage.claude?.fiveHour?.usedPercent, 47);
   assert.equal(usage.agy?.week?.usedPercent, 50);
   assert.equal(usage.agy?.at, 1793250100);
   assert.equal(usage.codex?.week?.usedPercent, 14);
-  assert.deepEqual(splitRemoteUsage("\n@@claude\n\n@@agy\n\n@@codex\n"), {});
+  assert.deepEqual(splitRemoteUsage("@@agy\n\n@@codex\n"), {});
 });
 
 test("Claude's status line input gives its 5-hour and 7-day use", () => {
@@ -126,11 +126,23 @@ test("Codex's last rate_limits wins, past a line cut by tail", () => {
 });
 
 test("another PC's readings come back from one command", () => {
-  const usage = splitRemoteUsage(`1793250000\n@@claude\n${claudeInput}\n@@codex\n${codexEvent}\n`);
+  const usage = splitRemoteUsage(`@@claude .lepons-claude-usage.json 1793250000\n${claudeInput}\n@@codex\n${codexEvent}\n`);
   assert.equal(usage.claude?.fiveHour?.usedPercent, 47);
   assert.equal(usage.claude?.at, 1793250000, "when the file was saved");
   assert.equal(usage.codex?.week?.usedPercent, 14);
-  assert.deepEqual(splitRemoteUsage("\n@@claude\n\n@@codex\n"), {}, "nothing saved yet reads as nothing");
+  assert.deepEqual(splitRemoteUsage("@@codex\n"), {}, "nothing saved yet reads as nothing");
+});
+
+test("each Claude account's reading is kept apart; claude is the newest account's", () => {
+  const other = JSON.stringify({ rate_limits: { five_hour: { used_percentage: 99, resets_at: 1 } } });
+  const usage = splitRemoteUsage(`@@claude .lepons-claude-usage.json 100\n${claudeInput}\n@@claude .lepons-claude-usage-login-1.json 200\n${other}\n@@codex\n`);
+  assert.deepEqual(Object.keys(usage.claudeByAccount ?? {}).sort(), ["", "login-1"]);
+  assert.equal(usage.claudeByAccount?.[""]?.fiveHour?.usedPercent, 47);
+  assert.equal(usage.claudeByAccount?.["login-1"]?.fiveHour?.usedPercent, 99);
+  assert.equal(usage.claude?.at, 200, "the account that replied last");
+  const merged = newestUsage([{ claudeByAccount: { a: { at: 5, week: { usedPercent: 1 } } } }, { claudeByAccount: { a: { at: 9, week: { usedPercent: 2 } }, b: { at: 1 } } }]);
+  assert.equal(merged.claudeByAccount?.a?.week?.usedPercent, 2, "the same account read on two PCs: the newer");
+  assert.ok(merged.claudeByAccount?.b);
 });
 
 test("Codex readings carry the time of their line", () => {

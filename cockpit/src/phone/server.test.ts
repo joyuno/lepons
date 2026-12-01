@@ -44,6 +44,8 @@ const deps: PhoneDeps = {
   ],
   write: (key, pieces) => {
     writes.push([key, pieces]);
+    // The person at the PC typing in that pane: the window keeps it (renderer onPhoneInputWait).
+    if (pieces[0] === "kept for later") return Promise.resolve("queued" as const);
     return key !== "local::C:/work/api";
   },
   answer: async (key, form, answers) => {
@@ -293,6 +295,8 @@ test("input reaches agent sessions and plain terminals, length-capped", async ()
 
   assert.equal((await post("/api/input", { s: sessionId("local::C:/work/api"), key: "1" }, token)).status, 409, "closed on the PC");
   assert.equal((await post("/api/input", { s: web, key: "1" })).status, 401, "no sign-in");
+  const kept = await post("/api/input", { s: web, text: "kept for later" }, token);
+  assert.deepEqual([kept.status, kept.body], [200, { ok: true, queued: true }], "kept on the PC while someone types there: the phone is told");
 });
 
 test("a whole question set's answers: to an agent only, strictly shaped, and refused once that set has gone", async () => {

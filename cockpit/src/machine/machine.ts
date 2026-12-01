@@ -6,7 +6,7 @@ import { dirname, join, normalize } from "node:path";
 
 import { listLocalDirectory } from "../browse/local.ts";
 import { checkExecutor, localLaunch, localProbe, runDelegatedTask } from "../agent/delegate.ts";
-import type { AgentKind } from "../agent/agents.ts";
+import { programOf, type AgentKind } from "../agent/agents.ts";
 import { askHookDir } from "../agent/usage.ts";
 import { removeScript, transferScript } from "../browse/entry-ops.ts";
 import type { BrowseResult } from "../browse/types.ts";
@@ -548,7 +548,7 @@ export function sshMachine(node: SshNode, reach: MachineReach): Machine {
     agentAccounts: async () =>
       remoteAgentAccounts((await run(`${probeScript}; ${remoteLoginScript}`, { login: true, timeoutMs: probeTimeoutMs }))?.output),
     agentFile: async (kind, file) => {
-      const made = await run(`command -v ${kind} >/dev/null 2>&1 && mkdir -p "$HOME"/${posixQuote(file.slice(0, file.lastIndexOf("/")))}`, { login: true });
+      const made = await run(`command -v ${programOf(kind)} >/dev/null 2>&1 && mkdir -p "$HOME"/${posixQuote(file.slice(0, file.lastIndexOf("/")))}`, { login: true });
       return made?.code === 0 ? file : undefined;
     },
     delegate: async (kind, folder, instructions, env) => runDelegatedTask(kind, folder, instructions, options(), env),

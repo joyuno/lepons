@@ -48,3 +48,9 @@ test("afterImport marks done rows known and keeps failures", () => {
   const b = out.rows.find((r) => r.path === "/b")!;
   assert.ok(b.checked && b.reason === "연결 안 됨");
 });
+
+test("a PC only ssh config names is one row of its own, left unticked", () => {
+  const rows = importRows({ home: "/h", local: [], remote: [{ destination: "dev@box", sources: ["SSH config"], folders: [] }] });
+  assert.deepEqual(rows.map((row) => [row.id, row.path, row.checked, row.known]), [["remote\0dev@box\0", "", false, false]]);
+  assert.deepEqual(importChips(rows), [{ source: "SSH config", count: 1 }]);
+});

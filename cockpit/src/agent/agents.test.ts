@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
 import { EventEmitter } from "node:events";
 
-import { agentKinds, agents, agentSpec, codexTokenVariable, delegateAgents, envPrefix, isAgentKind, isConversationId, botDenyFlag, launchFlags, launchResume, mcpCommandAgents, mcpFileAgents, mcpFileWith, mcpRegisterScript, mcpUnregisterScript, resumeLine, signedInFrom, startQuestion, toolsBridgeAgents, typeWhenSettled, usageLimitAgents, withUpdate, type AgentCapabilities, type AgentKind } from "./agents.ts";
+import { agentKinds, agents, agentSpec, codexTokenVariable, programOf, delegateAgents, envPrefix, isAgentKind, isConversationId, botDenyFlag, launchFlags, launchResume, mcpCommandAgents, mcpFileAgents, mcpFileWith, mcpRegisterScript, mcpUnregisterScript, resumeLine, signedInFrom, startQuestion, toolsBridgeAgents, typeWhenSettled, usageLimitAgents, withUpdate, type AgentCapabilities, type AgentKind } from "./agents.ts";
 import { startupLine, type Session } from "../session/state.ts";
 
 /** The command that registers the endpoint with an agent that has one. */
@@ -115,8 +115,8 @@ test("Antigravity's lines are the ones its docs name", () => {
 test("Cursor's lines are the ones its docs name", () => {
   assert.equal(agents.agent.label, "Cursor");
   assert.equal(agents.agent.short, "Cursor");
-  assert.equal(agents.agent.versionCommand, "agent --version");
-  assert.equal(agents.agent.sessionCommand, "agent");
+  assert.equal(agents.agent.versionCommand, "cursor-agent --version", "never the bare agent Grok also installs");
+  assert.equal(agents.agent.sessionCommand, "cursor-agent");
   assert.equal(agents.agent.resumeCommand, undefined);
   assert.equal(agents.agent.forkCommand, undefined);
   assert.equal(agents.agent.bypassFlag, "--force");
@@ -125,8 +125,8 @@ test("Cursor's lines are the ones its docs name", () => {
     posix: "curl https://cursor.com/install -fsS | bash",
     win32: "irm 'https://cursor.com/install?win32=true' | iex",
   });
-  assert.equal(agents.agent.loginCommand, "agent login");
-  assert.equal(agents.agent.loginStatusCommand, "agent status");
+  assert.equal(agents.agent.loginCommand, "cursor-agent login");
+  assert.equal(agents.agent.loginStatusCommand, "cursor-agent status");
   assert.deepEqual(agents.agent.mcpServeCommand, []);
   assert.deepEqual(agents.agent.sessionEnv("tok"), {});
   assert.deepEqual(agents.agent.can.mcp, { file: ".cursor/mcp.json", urlKey: "url" });
@@ -135,8 +135,8 @@ test("Cursor's lines are the ones its docs name", () => {
 });
 
 test("an agent without a resume starts a new session instead", () => {
-  assert.equal(resumeLine(agents.agent, (command) => command, "posix", " --force"), "agent --force");
-  assert.equal(resumeLine(agents.agent, (command) => `T=1 ${command}`, "cmd"), "T=1 agent");
+  assert.equal(resumeLine(agents.agent, (command) => command, "posix", " --force"), "cursor-agent --force");
+  assert.equal(resumeLine(agents.agent, (command) => `T=1 ${command}`, "cmd"), "T=1 cursor-agent");
 });
 
 test("Grok reads the token from the environment, which the shell leaves for Grok to expand", () => {
@@ -235,7 +235,9 @@ test("the environment prefix quotes its values", () => {
 test("every agent is reachable by kind", () => {
   for (const kind of Object.keys(agents) as AgentKind[]) {
     assert.equal(agentSpec(kind).kind, kind);
-    assert.ok(agentSpec(kind).versionCommand.startsWith(kind));
+    // Cursor is the one whose program is not its kind: cursor-agent, so Grok's own `agent` is never taken for it.
+    assert.ok(agentSpec(kind).versionCommand.startsWith(kind === "agent" ? "cursor-agent " : `${kind} `));
+    assert.equal(programOf(kind), kind === "agent" ? "cursor-agent" : kind);
     assert.ok(agentSpec(kind).install.posix.length > 0);
     assert.ok(agentSpec(kind).install.win32.length > 0);
   }
@@ -371,7 +373,7 @@ test("the first launch updates the CLI, then starts it either way", () => {
   assert.equal(withUpdate("claude", "claude -x", "cmd"), "claude update & claude -x", "cmd.exe chains with &");
   assert.equal(withUpdate("agy", "agy --effort high", "posix"), "agy --effort high", "Antigravity updates itself");
   assert.equal(withUpdate("agy", "agy --effort high", "cmd"), "agy --effort high", "Antigravity updates itself");
-  assert.equal(withUpdate("agent", "agent", "posix"), "{ agent update; agent; }", "Cursor has agent update");
+  assert.equal(withUpdate("agent", "cursor-agent", "posix"), "{ cursor-agent update; cursor-agent; }", "Cursor updates by its own program, not Grok's agent");
 
   // Run for real, with a shell function standing in for the CLI so nothing
   // is actually updated: a failing updater still starts the agent, and a
@@ -537,6 +539,25 @@ test("a handoff held by a question with no prompt mark after it is handed back a
     mock.timers.tick(30_000);
     assert.deepEqual(marked.written, ["hand over", "\r"]);
     assert.equal(back, 0);
+
+    // Someone typed into the new session before its quiet: handed back at that quiet, never typed over their words.
+    const typedIn = fake();
+    let given = 0;
+    typeWhenSettled(typedIn as unknown as Session, "hand over", 3000, startQuestion, () => false, agents.claude.readyMark, { ms: 20_000, gaveUp: () => void given++ });
+    typedIn.emit("data", Buffer.from("❯ \r\n  ? for shortcuts"));
+    mock.timers.tick(400);
+    assert.deepEqual(typedIn.written, []);
+    assert.equal(given, 1, "at once, not after a 20 s wait");
+    assert.equal(typedIn.listenerCount("data"), 0);
+
+    // Antigravity's /fork into a person's session (index.ts typeFork): no question to hold for, the same hand-back.
+    const forkedIn = fake();
+    let forks = 0;
+    typeWhenSettled(forkedIn as unknown as Session, "/fork", 1500, undefined, () => false, undefined, { ms: 20_000, gaveUp: () => void forks++ });
+    forkedIn.emit("data", Buffer.from("> "));
+    mock.timers.tick(1500);
+    assert.deepEqual(forkedIn.written, []);
+    assert.equal(forks, 1);
   } finally {
     mock.timers.reset();
   }

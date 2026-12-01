@@ -56,6 +56,13 @@ test("a printed path resolves from the session's folder", () => {
   assert.equal(resolvePath("/srv", "/root", "/etc/hosts.conf"), "/etc/hosts.conf");
 });
 
+test("a slash-prefixed Windows drive is found and resolves on the session's Windows PC", () => {
+  assert.deepEqual(paths("see /C:/Users/admin/lepons/docs/design.md:12"), ["/C:/Users/admin/lepons/docs/design.md"]);
+  assert.deepEqual(paths("in /C:/Users/admin/lepons"), ["/C:/Users/admin/lepons"]);
+  assert.equal(resolvePath("C:/work", "C:/Users/admin", "/C:/Users/admin/lepons/docs/design.md"), "C:/Users/admin/lepons/docs/design.md");
+  assert.equal(resolvePath("/srv/work", "/home/u", "/C:/data/notes.md"), "/C:/data/notes.md", "a POSIX PC keeps its absolute path");
+});
+
 test("dropped paths are typed quoted where the shell needs it", () => {
   assert.equal(typedPaths(["C:/Users/me/a.txt"], true), String.raw`C:\Users\me\a.txt `);
   assert.equal(typedPaths(["C:/My Files/a b.txt", "C:/x/y"], true), String.raw`"C:\My Files\a b.txt" C:\x\y `);

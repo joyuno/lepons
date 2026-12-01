@@ -6,10 +6,26 @@
  * through Expo's, Google's or Apple's servers.
  */
 
-/** Sessions that turned to waiting between two snapshots: the push's one trigger. */
-export function newlyWaiting<T extends { key: string; mood: string }>(before: readonly T[], now: readonly T[]): T[] {
-  const was = new Map(before.map((session) => [session.key, session.mood]));
-  return now.filter((session) => session.mood === "waiting" && was.get(session.key) !== "waiting");
+import type { PhoneSession } from "../shared/ipc.ts";
+
+type Question = Partial<Pick<PhoneSession, "ask" | "asks" | "preview">>;
+const words = (text?: string): string | undefined => text?.replace(/\s+/g, " ").trim();
+
+/** The question itself, without focus, cursor movement, or a redrawn auto-answer clock. Kept on the PC only. */
+export function waitingState({ ask, asks, preview }: Question): string {
+  return JSON.stringify([asks ?? "choose", ask ? [
+    words(ask.question), ask.options.map((option) => [words(option.label), words(option.detail), option.checked ?? false, option.freeText ?? false]),
+  ] : words(preview)]);
+}
+
+/** Sessions that began waiting or are asking something different. */
+export function newlyWaiting<T extends { key: string; mood: string } & Question>(before: readonly T[], now: readonly T[]): T[] {
+  const was = new Map(before.filter((session) => session.mood === "waiting").map((session) => [session.key, session]));
+  return now.filter((session) => {
+    if (session.mood !== "waiting") return false;
+    const previous = was.get(session.key);
+    return previous === undefined || waitingState(previous) !== waitingState(session);
+  });
 }
 
 export const EXPO_PUSH_URL = "https://exp.host/--/api/v2/push/send";
@@ -72,7 +88,7 @@ export function allDone(before: readonly Pushed[], now: readonly Pushed[]): bool
  * done": its waiting push says more, and the two would race for the one
  * lock-screen slot.
  */
-export function snapshotPushes(before: readonly Pushed[], now: readonly Pushed[]): { done: boolean; waiting: boolean } {
+export function snapshotPushes(before: readonly (Pushed & Question)[], now: readonly (Pushed & Question)[]): { done: boolean; waiting: boolean } {
   return {
     done: allDone(before, now) && !now.some((session) => session.mood === "waiting"),
     waiting: newlyWaiting(before, now).length > 0,
@@ -116,6 +132,7 @@ export function schedulePush(to: string, id: string, title: string, body: string
 }
 
 export const COALESCE_MS = 60_000;
+export const DUPLICATE_PUSH_MS = 20 * 60_000;
 /** While someone is looking, how often to see whether they left with a question unanswered. */
 export const LOOK_AGAIN_MS = 15_000;
 export interface Waiting { session: string; title: string; asks: "approve" | "choose"; /** 자리 비움 기본 답's time, epoch ms. */ autoAt?: number }
@@ -128,13 +145,13 @@ export interface Waiting { session: string; title: string; asks: "approve" | "ch
  * and an app closed a moment after the question must not lose it.
  * Returns what main calls on each turn to waiting.
  */
-export function pushGate(deps: {
+export function pushGate<T extends Waiting>(deps: {
   now(): number;
   later(run: () => void, ms: number): void;
   looking(): boolean;
   /** Every session waiting right now. */
-  waiting(): Waiting[];
-  send(waiting: Waiting[]): void;
+  waiting(): T[];
+  send(waiting: T[]): void;
 }): () => void {
   let sentAt = -Infinity;
   let held = false;

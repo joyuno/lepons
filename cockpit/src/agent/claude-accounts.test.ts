@@ -1,0 +1,77 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+
+import { accountTrouble, claudeOrder, DEFAULT_LOGIN, firstReady, isLoginAccount, limitUntil, loginDir, loginDirScript, moveAccount, nextAccount, spentNow, tokenDaysLeft } from "./claude-accounts.ts";
+
+test("the order keeps what was set, drops removed tokens and adds new ones last, the PC's login always in it", () => {
+  assert.deepEqual(claudeOrder(undefined, []), [DEFAULT_LOGIN]);
+  assert.deepEqual(claudeOrder(["b", DEFAULT_LOGIN, "gone", "b"], ["a", "b"]), ["b", DEFAULT_LOGIN, "a"]);
+});
+
+test("the next account is the first after this one, wrapping, that has not hit its limit", () => {
+  const order = [DEFAULT_LOGIN, "a", "b"];
+  assert.equal(nextAccount(order, DEFAULT_LOGIN, new Set([DEFAULT_LOGIN])), "a");
+  assert.equal(nextAccount(order, "a", new Set([DEFAULT_LOGIN, "a"])), "b");
+  assert.equal(nextAccount(order, "b", new Set(["b"])), DEFAULT_LOGIN, "from the top again");
+  assert.equal(nextAccount(order, "b", new Set(order)), undefined, "all spent");
+  assert.equal(nextAccount([DEFAULT_LOGIN], DEFAULT_LOGIN, new Set([DEFAULT_LOGIN])), undefined, "only one account");
+  assert.equal(nextAccount(order, "removed", new Set()), DEFAULT_LOGIN, "an account no longer in the order starts from the top");
+});
+
+test("an account moves one up or down, not past either end", () => {
+  assert.deepEqual(moveAccount(["x", "a", "b"], "b", -1), ["x", "b", "a"]);
+  assert.deepEqual(moveAccount(["x", "a"], "x", -1), ["x", "a"]);
+  assert.deepEqual(moveAccount(["x", "a"], "a", 1), ["x", "a"]);
+});
+
+test("a new session starts with the first account not at its limit; all spent, the first", () => {
+  const order = [DEFAULT_LOGIN, "a", "b"];
+  assert.equal(firstReady(order, spentNow({ [DEFAULT_LOGIN]: 2_000, a: 500 }, 1_000)), "a", "a's limit is over at 1000");
+  assert.equal(firstReady(order, new Set(order)), DEFAULT_LOGIN);
+});
+
+test("a limit holds until its full window resets, else five hours", () => {
+  const now = 1_000_000_000;
+  const reading = { fiveHour: { usedPercent: 100, resetsAt: now / 1000 + 600 }, week: { usedPercent: 96, resetsAt: now / 1000 + 9000 } };
+  assert.equal(limitUntil(reading, now), now + 9_000_000, "the later of two full windows");
+  assert.equal(limitUntil({ fiveHour: { usedPercent: 40, resetsAt: now / 1000 + 600 } }, now), now + 5 * 3_600_000, "no full window: five hours");
+  assert.equal(limitUntil(undefined, now), now + 5 * 3_600_000);
+});
+
+test("a token's days left count down from a year after it went in", () => {
+  const day = 86_400_000;
+  assert.equal(tokenDaysLeft(0, 335 * day), 30);
+  assert.equal(tokenDaysLeft(0, 366 * day), -1);
+});
+
+test("a gone sign-in and a barred model are read off the screen's foot, a usage readout is not", () => {
+  assert.equal(accountTrouble(["", "API Error: 401 OAuth token has expired. Please obtain a new token."]), "auth");
+  assert.equal(accountTrouble(["Invalid API key · Please run /login"]), "auth");
+  // What Claude Code 2.1.333 printed on a Mac for a bad token (2026-12-01).
+  assert.equal(accountTrouble(["⏺ Please run /login · API Error: 401 OAuth access token is invalid."]), "auth");
+  assert.equal(accountTrouble(["There's an issue with the selected model (claude-opus-x). It may not exist or you may not have access to it."]), undefined, "no wording we know: left alone");
+  assert.equal(accountTrouble(["API Error: 400 The model claude-opus-5-5 is not available on your plan"]), "model");
+  assert.equal(accountTrouble(["5-hour limit 40%", "ready"]), undefined);
+  // The AI's own prose about logins is not its CLI saying so.
+  assert.equal(accountTrouble(["⏺ If you are not logged in, please run /login first, then retry."]), undefined);
+  assert.equal(accountTrouble(["⏺ The model list shows that model is not available here."]), undefined);
+});
+
+test("a login's own folder links the PC's conversations, never making the PC's other folders", () => {
+  const script = loginDirScript("claude", "/home/u/.lepons/accounts/claude/login-1");
+  assert.match(script, /^d='\/home\/u\/\.lepons\/accounts\/claude\/login-1'; s="\$HOME"\/\.claude; mkdir -p "\$d" "\$s\/projects";/, "only the conversations are made where missing");
+  assert.match(script, /for n in projects /);
+  assert.match(script, /\[ -d "\$s\/\$n" \] && \{ \[ -e "\$d\/\$n" \] \|\| \[ -L "\$d\/\$n" \] \|\| ln -s/, "the rest linked only where the PC has them");
+  assert.equal(loginDir("codex", "C:\\Users\\me\\", "login-2"), "C:\\Users\\me/.lepons/accounts/codex/login-2");
+  assert.ok(isLoginAccount("login-2") && !isLoginAccount("4f1c"));
+});
+
+test("Grok keeps a login of its own in GROK_HOME; Cursor's other accounts are API keys; Antigravity has none", async () => {
+  const { CONFIG_ENV, isAccountAgent, LOGIN_AGENTS, TOKEN_ENV } = await import("./claude-accounts.ts");
+  const grok = loginDirScript("grok", "/home/u/.lepons/accounts/grok/login-1");
+  assert.match(grok, /s="\$HOME"\/\.grok; mkdir -p "\$d" "\$s\/sessions";/, "Grok's sessions shared, so a move resumes");
+  assert.equal(CONFIG_ENV.grok, "GROK_HOME");
+  assert.ok(!LOGIN_AGENTS.includes("agent"), "Cursor keeps its sign-in by the home folder");
+  assert.equal(TOKEN_ENV.agent, "CURSOR_API_KEY");
+  assert.ok(!isAccountAgent("agy"), "Antigravity takes one Google sign-in per PC");
+});

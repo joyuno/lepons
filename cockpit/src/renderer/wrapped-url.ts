@@ -15,7 +15,7 @@ type Part = { row: number; index: number; length: number };
 
 /** The sides a TUI draws its boxes with: a hard-wrapped line carries on past them. */
 const BORDER = "│┃║|▏▕";
-const URL = /https?:\/\/[^\s"'<>`│┃║▏▕]*/g;
+const URL = /(?<![\w.+-])(?:https?|file):\/\/[^\s"'<>`│┃║▏▕]*/gi;
 /** Any run of text without a space: the paths in it are found once it is joined. */
 const RUN = /[^\s"'<>`│┃║▏▕]+/g;
 const TAIL = /[.,;:!?)\]]+$/;
@@ -111,7 +111,7 @@ export function urlsAt(rowAt: (row: number) => UrlRow | undefined, at: number, c
     // back over a row: each part gives up what it held of it.
     const url = run.text.replace(TAIL, "");
     const parts = within(run.parts, 0, url.length);
-    return url.length > "https://".length && parts.some((part) => part.row === at) ? [{ url, parts }] : [];
+    return url.length > url.indexOf("://") + 3 && parts.some((part) => part.row === at) ? [{ url, parts }] : [];
   });
 }
 

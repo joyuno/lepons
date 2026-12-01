@@ -20,7 +20,7 @@ import { askForm, formFits, hookForm } from "../phone/ask.ts";
 import { PHONE_EVENTS } from "../phone/contract.ts";
 import { phoneMayOpen, viewable } from "../phone/docs.ts";
 import { outsidePlaces, outsideSecret, printedIn, readOutside } from "../phone/outside.ts";
-import { EXPO_PUSH_URL, newlyStopped, pushGate, pushTitle, pushTokenGone, schedulePush, snapshotPushes, stopPush, waitingPush, type Waiting } from "../phone/push.ts";
+import { DUPLICATE_PUSH_MS, EXPO_PUSH_URL, newlyStopped, newlyWaiting, pushGate, pushTitle, pushTokenGone, schedulePush, stopPush, waitingPush, waitingState, type Waiting } from "../phone/push.ts";
 import type { OutputRing } from "../phone/screen.ts";
 import { auditLine, createPhoneApi, sessionId, type PhoneApi, type PhoneDeps } from "../phone/server.ts";
 import { sessionCommands } from "../phone/suggest.ts";
@@ -218,6 +218,9 @@ export function startPhoneHost(deps: PhoneHostDeps): PhoneHost {
   /** Each question set's typing the window was asked for (POST /api/answer), by request id: told how it went. */
   const pendingAnswers = new Map<string, (result: PhoneAnswerResult) => void>();
   ipcMain.on(channels.phoneAnswerReply, (_event, requestId: string, result: PhoneAnswerResult) => pendingAnswers.get(requestId)?.(result));
+  /** Each phone input waiting on the person at the window (onPhoneInputWait), by request id. */
+  const pendingInputs = new Map<string, (step: "go" | "queued" | "gone") => void>();
+  ipcMain.on(channels.phoneInputReply, (_event, requestId: string, step: "go" | "queued" | "gone") => pendingInputs.get(requestId)?.(step));
   /** Working sessions whose main AI's turn is over (turnOver), as last read. */
   let mainFree = new Set<string>();
   /** When the phone last told each session something (MAIN_TOLD_MS). */
@@ -231,26 +234,57 @@ export function startPhoneHost(deps: PhoneHostDeps): PhoneHost {
    * folder or agent output. Failures are only logged; a token Expo calls
    * DeviceNotRegistered is dropped.
    */
-  const sendPush = (message: (to: string) => object): void => {
-    const to = phone.get().relay?.phone?.pushToken;
-    if (phone.get().allowed !== true || to === undefined) return;
-    // Which PC it is from, for a phone paired with several: its key's first bytes, public and the same across pairings.
-    // Read, never made here: making one forgets the paired phone (relayPcKey).
-    const sent = message(to) as { data?: Record<string, unknown> };
-    const sealed = relaySettings().pcKey;
-    const raw = sealed === undefined ? undefined : openSecret(sealed, safeStorage);
-    if (raw?.length === 32) sent.data = { ...sent.data, pc: Buffer.from(keyPairFromPrivate(raw).publicKey).toString("hex").slice(0, 16) };
-    void fetch(EXPO_PUSH_URL, {
-      method: "POST",
-      headers: { accept: "application/json", "content-type": "application/json" },
-      body: JSON.stringify(sent),
-      signal: AbortSignal.timeout(10_000),
-    }).then(async (response) => {
-      const reply: unknown = await response.json().catch(() => undefined);
+  const pushTo = (): string | undefined => phone.get().allowed === true ? phone.get().relay?.phone?.pushToken : undefined;
+  const sendPush = async (to: string, sent: { data: Record<string, unknown> }): Promise<boolean> => {
+    try {
+      // Which PC it is from, for a phone paired with several: its key's first bytes, public and the same across pairings.
+      // Read, never made here: making one forgets the paired phone (relayPcKey).
+      const sealed = relaySettings().pcKey;
+      const raw = sealed === undefined ? undefined : openSecret(sealed, safeStorage);
+      if (raw?.length === 32) sent.data = { ...sent.data, pc: Buffer.from(keyPairFromPrivate(raw).publicKey).toString("hex").slice(0, 16) };
+      const response = await fetch(EXPO_PUSH_URL, {
+        method: "POST",
+        headers: { accept: "application/json", "content-type": "application/json" },
+        body: JSON.stringify(sent),
+        signal: AbortSignal.timeout(10_000),
+      });
+      const reply = await response.json().catch(() => undefined) as { data?: unknown } | undefined;
       const paired = phone.get().relay?.phone;
       if (pushTokenGone(reply) && paired?.pushToken === to) phone.set({ relay: { ...phone.get().relay, phone: { ...paired, pushToken: undefined } } });
       if (!response.ok) console.log(`phone push: ${response.status}`);
-    }, (error: Error) => console.log(`phone push: ${error.name}`));
+      return response.ok && [reply?.data].flat().some((ticket) => (ticket as { status?: unknown } | null)?.status === "ok");
+    } catch (error) {
+      console.log(`phone push: ${error instanceof Error ? error.name : "failed"}`);
+      return false;
+    }
+  };
+
+  type SessionNotice = { scope: string; state: string };
+  const notified = new Map<string, { at: number; state: string; order: number }>();
+  const sending = new Set<string>();
+  let pushOrder = 0;
+  const freshNotice = (to: string, { scope, state }: SessionNotice): boolean => {
+    const recent = notified.get(JSON.stringify([to, scope]));
+    return !sending.has(JSON.stringify([to, scope, state])) &&
+      (recent?.state !== state || Date.now() - recent.at >= DUPLICATE_PUSH_MS);
+  };
+  // Count each session in a grouped push and start its clock only when Expo accepts the message.
+  const sendSessionPush = <T extends SessionNotice>(list: T[], message: (to: string, fresh: T[]) => { data: Record<string, unknown> }): void => {
+    const to = pushTo();
+    if (to === undefined) return;
+    for (const [key, notice] of notified) if (Date.now() - notice.at >= DUPLICATE_PUSH_MS) notified.delete(key);
+    const fresh = list.filter((notice) => freshNotice(to, notice));
+    if (fresh.length === 0) return;
+    const order = ++pushOrder;
+    for (const { scope, state } of fresh) sending.add(JSON.stringify([to, scope, state]));
+    void sendPush(to, message(to, fresh)).then((accepted) => {
+      const at = Date.now();
+      for (const { scope, state } of fresh) {
+        sending.delete(JSON.stringify([to, scope, state]));
+        const key = JSON.stringify([to, scope]);
+        if (accepted && (notified.get(key)?.order ?? 0) < order) notified.set(key, { at, state, order });
+      }
+    });
   };
 
   /** The phone app is open on a live link. Typing at the PC holds nothing back: the owner answers on whichever is at hand. */
@@ -264,44 +298,62 @@ export function startPhoneHost(deps: PhoneHostDeps): PhoneHost {
     return pushTitle(session.folder, isAgentKind(kind) ? agents[kind].label : undefined, node?.kind === "local" ? undefined : node?.name?.trim() || undefined);
   };
   const asksLine = { approve: "phone.pushApprove", choose: "phone.pushChoose" } as const;
+  /** A partial repaint can lose a menu while the session still waits. Only the push keeps the last readable question. */
+  let waitingSessions: PhoneSession[] = [];
   // Best effort: a phone that misses one push still has the list.
   const waitingTurned = pushGate({
     now: Date.now,
     later: (run, ms) => void setTimeout(run, ms).unref(),
     looking,
     // One whose limit is on screen has the stop push instead: one ring, not two.
-    waiting: () => phoneSessions.filter((session) => session.mood === "waiting" && !session.limited)
-      .map((session): Waiting => ({ session: sessionId(session.key), title: titleOf(session), asks: session.asks ?? "choose", ...(session.auto ? { autoAt: session.auto.at } : {}) })),
-    send: (list) => {
-      const [first] = list;
+    waiting: () => {
+      const to = pushTo();
+      if (to === undefined) return [];
+      return waitingSessions.filter((session) => !session.limited)
+        .map((session): Waiting & SessionNotice => {
+          const title = titleOf(session);
+          return {
+            scope: `wait:${session.key}`, state: JSON.stringify([title, waitingState(session)]), session: sessionId(session.key),
+            title, asks: session.asks ?? "choose", autoAt: session.auto?.at,
+          };
+        }).filter((notice) => freshNotice(to, notice));
+    },
+    send: (waiting) => sendSessionPush(waiting, (to, list) => {
       if (list.length > 1) {
         const count = (asks: Waiting["asks"]) => list.filter((one) => one.asks === asks).length;
         const kinds = [["approve", "phone.pushKindApprove"], ["choose", "phone.pushKindChoose"]] as const;
         const tally = kinds.filter(([asks]) => count(asks) > 0).map(([asks, key]) => t(key, { n: count(asks) })).join(", ");
-        sendPush((to) => waitingPush(to, `${t("phone.pushBodyMany", { n: list.length })} · ${tally}`));
-      } else if (first) {
-        // When it answers itself, if nobody does: the time only, never the option's words.
-        const auto = first.autoAt === undefined ? "" : ` · ${t("phone.pushAuto", { time: new Date(first.autoAt).toLocaleTimeString(undefined, { hour: "2-digit", minute: "2-digit" }) })}`;
-        sendPush((to) => waitingPush(to, `${t(asksLine[first.asks])}${auto}`, first.session, first.title));
+        return waitingPush(to, `${t("phone.pushBodyMany", { n: list.length })} · ${tally}`);
       }
-    },
+      const first = list[0]!;
+      // When it answers itself, if nobody does: the time only, never the option's words.
+      const auto = first.autoAt === undefined ? "" : ` · ${t("phone.pushAuto", { time: new Date(first.autoAt).toLocaleTimeString(undefined, { hour: "2-digit", minute: "2-digit" }) })}`;
+      return waitingPush(to, `${t(asksLine[first.asks])}${auto}`, first.session, first.title);
+    }),
   });
 
   ipcMain.on(channels.phoneSnapshot, (_event, list: PhoneSession[]) => {
     if (!Array.isArray(list)) return;
-    const pushes = snapshotPushes(phoneSessions, list);
+    const previous = new Map(waitingSessions.map((session) => [session.key, session]));
+    const waiting = list.filter((session) => session.mood === "waiting").map((session) => {
+      const last = previous.get(session.key);
+      return !session.ask && last?.ask ? { ...session, asks: last.asks, ask: last.ask } : session;
+    });
+    const turned = newlyWaiting(waitingSessions, waiting).length > 0;
+    waitingSessions = waiting;
     const stopped = newlyStopped(phoneSessions, list);
     phoneSessions = list;
     readAskForms(list);
     for (const { key, mood } of list) if (mood !== "working") mainFree.delete(key);
     api.changed();
-    if (pushes.waiting) waitingTurned();
+    if (turned) waitingTurned();
     // An AI that stopped on its own (the owner's choice, 11/10): at once, unless the phone is open.
-    const [one] = stopped;
-    if (one && !looking()) {
-      sendPush((to) => stopped.length > 1
-        ? stopPush(to, "Lepons", t("phone.pushStoppedMany", { n: stopped.length }))
-        : stopPush(to, titleOf(one.session), t(one.why === "failed" ? "phone.pushFailed" : "phone.pushLimit"), sessionId(one.session.key)));
+    if (stopped.length && !looking()) {
+      sendSessionPush(stopped.map((one) => ({
+        ...one, scope: `stop:${one.session.key}`, state: JSON.stringify([one.why, titleOf(one.session), one.session.preview?.replace(/\s+/g, " ").trim(), one.session.summary?.progress?.since]),
+      })), (to, fresh) => fresh.length > 1
+        ? stopPush(to, "Lepons", t("phone.pushStoppedMany", { n: fresh.length }))
+        : stopPush(to, titleOf(fresh[0]!.session), t(fresh[0]!.why === "failed" ? "phone.pushFailed" : "phone.pushLimit"), sessionId(fresh[0]!.session.key)));
     }
   });
   const phoneView = (): PhoneSettingsView => {
@@ -325,6 +377,30 @@ export function startPhoneHost(deps: PhoneHostDeps): PhoneHost {
   };
   const sendPhoneView = (): void => {
     if (!window.isDestroyed()) window.webContents.send(channels.phoneChanged, phoneView());
+  };
+
+  /**
+   * The phone's input typed, the same write the window's own keystrokes make (a bot's; a person's the window types,
+   * onPhoneInputWait). False: the session is not open to take it.
+   */
+  const typeNow = (key: string, pieces: string[]): boolean => {
+    const session = sessions.get(key);
+    if (session?.state.kind !== "ready") return false;
+    const [first, ...rest] = pieces;
+    session.write(first!);
+    lastInputAt.set(key, Date.now());
+    // After the text has landed, or the agent reads the Enter as part of it.
+    if (rest.length > 0) setTimeout(() => sessions.get(key)?.write(rest.join("")), 300);
+    told(key, pieces);
+    return true;
+  };
+  /** The phone's input once typed: told on the desktop and logged -- when, where, how many bytes, never the text. */
+  const told = (key: string, pieces: string[]): void => {
+    void appendFile(join(userData, "phone-audit.log"), auditLine(new Date(), key, pieces)).catch(() => undefined);
+    if (!window.isDestroyed()) window.webContents.send(channels.phoneInput, key);
+    // Told something, it is on it now. Typing at the desk shows at the next read.
+    mainToldAt.set(key, Date.now());
+    if (mainFree.delete(key)) api.changed();
   };
 
   const phoneDeps: PhoneDeps = {
@@ -354,22 +430,25 @@ export function startPhoneHost(deps: PhoneHostDeps): PhoneHost {
       label: machineLabel(node),
       state: pcState([...sessions].filter(([key]) => key === node.id || key.startsWith(`${node.id}::`)).map(([, s]) => s.state), shareOutages.has(node.id)),
     })),
-    // The same write the window's own keystrokes make. Each one is told on
-    // the desktop and logged -- when, where, how many bytes, never the text.
+    // Never over what the person at the PC is typing in that pane, nor onto a question come up since: the window types
+    // it beside the screen it reads (onPhoneInputWait) and says so ("go"), or, past its wait, that it is kept ("queued",
+    // typed later), or that its session closed for good ("gone"). A bot's session keeps its own rules.
     write: (key, pieces) => {
-      const session = sessions.get(key);
-      if (session?.state.kind !== "ready") return false;
-      const [first, ...rest] = pieces;
-      session.write(first!);
-      lastInputAt.set(key, Date.now());
-      // After the text has landed, or the agent reads the Enter as part of it.
-      if (rest.length > 0) setTimeout(() => sessions.get(key)?.write(rest.join("")), 300);
-      void appendFile(join(userData, "phone-audit.log"), auditLine(new Date(), key, pieces)).catch(() => undefined);
-      if (!window.isDestroyed()) window.webContents.send(channels.phoneInput, key);
-      // Told something, it is on it now. Typing at the desk shows at the next read.
-      mainToldAt.set(key, Date.now());
-      if (mainFree.delete(key)) api.changed();
-      return true;
+      if (sessions.get(key)?.state.kind !== "ready") return false;
+      if (botOfKey(key) !== undefined || window.isDestroyed()) return typeNow(key, pieces);
+      const requestId = randomUUID();
+      return new Promise((resolve) => {
+        let answered = false;
+        pendingInputs.set(requestId, (step) => {
+          if (step !== "queued") {
+            pendingInputs.delete(requestId);
+            if (step === "go") told(key, pieces);
+            if (!answered) resolve(step === "go");
+          } else if (!answered) resolve("queued");
+          answered = true;
+        });
+        window.webContents.send(channels.phoneInputWait, requestId, key, pieces);
+      });
     },
     // The window types it, beside the terminal it reads (renderer phoneAnswer): logged and told on the desktop as write is.
     answer: (key, formId, answers) => {
@@ -770,7 +849,10 @@ export function startPhoneHost(deps: PhoneHostDeps): PhoneHost {
     api,
     deps: phoneDeps,
     showHidden,
-    scheduleRan: (id, title, body) => sendPush((to) => schedulePush(to, id, title, body)),
+    scheduleRan: (id, title, body) => {
+      const to = pushTo();
+      if (to !== undefined) void sendPush(to, schedulePush(to, id, title, body));
+    },
     twoFactor: {
       ready: () => phoneView().totpReady,
       // Five wrong codes and it stops listening for five minutes: six digits are few, and the window asking may not be the owner's.

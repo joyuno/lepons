@@ -1,0 +1,83 @@
+# Windows release, built and code-signed in the open. SignPath Foundation signs free for open source
+# only binaries built from this repository's source in CI, each release approved by hand on SignPath.
+# Started by hand, on the public repository only; it ends in a draft release to check and publish.
+#
+# DRAFT, never run yet: needs the SignPath project (secret SIGNPATH_API_TOKEN, variable
+# SIGNPATH_ORGANIZATION_ID, and the slugs below as set up there).
+# Known gap: electron-builder signs the uninstaller while it builds the installer, which SignPath's
+# approve-later flow cannot do; "Uninstall Lepons.exe" stays unsigned until that is solved.
+name: Windows release
+
+on:
+  workflow_dispatch: {}
+
+permissions:
+  contents: write
+
+jobs:
+  windows:
+    if: github.repository == 'joyuno/lepons'
+    runs-on: windows-latest
+    timeout-minutes: 90
+    defaults:
+      run:
+        working-directory: cockpit
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: cockpit/package-lock.json
+      - run: npm ci
+      - run: npm run typecheck
+      - run: npm test
+
+      # The app unpacked; its own executables go to SignPath first (approval 1 of 2).
+      - run: node build.mjs && npx electron-builder --win --dir
+      - id: unpacked
+        uses: actions/upload-artifact@v4
+        with:
+          name: win-unpacked
+          path: cockpit/release/win-unpacked
+      - uses: signpath/github-action-submit-signing-request@v1
+        with:
+          api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
+          organization-id: ${{ vars.SIGNPATH_ORGANIZATION_ID }}
+          project-slug: lepons
+          signing-policy-slug: release-signing
+          artifact-configuration-slug: win-unpacked
+          github-artifact-id: ${{ steps.unpacked.outputs.artifact-id }}
+          wait-for-completion: true
+          output-artifact-directory: cockpit/release/win-unpacked-signed
+
+      # The installer around the signed app, and the app-only patch (make-patch.mjs reads the same app.asar).
+      - run: npx electron-builder --win nsis --prepackaged release/win-unpacked-signed
+      - run: node make-patch.mjs
+      - id: release-files
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-files
+          path: |
+            cockpit/release/Lepons-Cockpit-Setup-*.exe
+            cockpit/release/*-patch.exe
+      # Approval 2 of 2: the installer and the patch.
+      - uses: signpath/github-action-submit-signing-request@v1
+        with:
+          api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
+          organization-id: ${{ vars.SIGNPATH_ORGANIZATION_ID }}
+          project-slug: lepons
+          signing-policy-slug: release-signing
+          artifact-configuration-slug: release-files
+          github-artifact-id: ${{ steps.release-files.outputs.artifact-id }}
+          wait-for-completion: true
+          output-artifact-directory: cockpit/release/signed
+
+      # The installer goes up before the patch: Lepons 1.12 and older take the first .exe they find for the installer.
+      - shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          version=$(node -p "require('./package.json').version")
+          gh release create "v$version" --draft --title "Lepons $version" --notes "" release/signed/Lepons-Cockpit-Setup-"$version".exe
+          gh release upload "v$version" release/signed/*-patch.exe

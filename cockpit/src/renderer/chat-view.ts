@@ -11,6 +11,7 @@ import { pathsAt, urlsAt } from "./wrapped-url.ts";
 import { fileLinkPath } from "../shared/term-paths.ts";
 import { remotePath } from "../shared/image-path.ts";
 import type { SendResult } from "./tmux-bar.ts";
+import { typeWhenFree } from "./auto-type.ts";
 
 /** The tool calls between two answers, folded into one row. */
 export type WorkRow = { kind: "work"; at: number; steps: ToolStep[]; cancelled?: true };
@@ -68,11 +69,16 @@ export function outputPreview(output: string): { preview: string; more: boolean 
   return { preview: shown.join("\n"), more: lines.length > 2 || shown.some((line, i) => line !== lines[i]) };
 }
 
-/** What a click on an answer's own link opens: a web address, or a file:// one's path; nothing for one to a share or device (remotePath), or any other. */
+/** Explicit Markdown links may point at a path relative to the session, or use the same addresses as terminal links. */
 export function answerLink(href: string): { url: string } | { path: string } | undefined {
-  const path = fileLinkPath(href);
-  if (path !== undefined) return remotePath(path) ? undefined : { path };
-  return /^https?:\/\//i.test(href) ? { url: href } : undefined;
+  if (/^https?:\/\//i.test(href)) return { url: href };
+  try {
+    const target = href.split("#", 1)[0]!.replace(/(\.[A-Za-z0-9]{1,10}):\d+(?::\d+)?$/, "$1");
+    const path = fileLinkPath(target) ?? decodeURIComponent(target);
+    return path && !/[\x00-\x1f\x7f]/.test(path) && !remotePath(path) ? { path } : undefined;
+  } catch {
+    return undefined;
+  }
 }
 
 /**
@@ -309,19 +315,52 @@ export function suggestKey(event: { key: string; shiftKey: boolean; isComposing:
  * too). Codex 0.172.0's `/model` opens a picker ("choose what model and reasoning effort to use"); its binary has a
  * "Usage: /…" line for every command that takes words (/goal, /permissions, /raw, …) and none for /model: not here.
  * `alsoDefault`: the CLI saves the pick as the default for new sessions too (Claude's interactive /model does), and
- * the menu says so.
+ * the menu says so. `midTurn`: the CLI runs the line at once even while it works, not queued behind the turn (Claude
+ * Code 2.1.332 declares /model `immediate: true`).
  */
-type ModelCommand = { line(model: string): string; models: string[]; alsoDefault?: true };
+type ModelCommand = { line(model: string): string; models: string[]; alsoDefault?: true; midTurn?: true };
 export const MODEL_COMMANDS: Partial<Record<AgentKind, ModelCommand>> = {
-  claude: { line: (model) => `/model ${model}`, models: ["fable", "opus", "sonnet", "haiku"], alsoDefault: true },
+  claude: { line: (model) => `/model ${model}`, models: ["fable", "opus", "sonnet", "haiku"], alsoDefault: true, midTurn: true },
 };
 
 /**
- * A model line is typed only into a prompt waiting for words: never into an AI at work, nor over a question on
- * screen, read (its card) or not ("터미널에서 답해 주세요", mood waiting) -- its Enter would pick the menu's choice.
+ * Why a model switch cannot go now, or undefined when it can: never over a question on screen, read (its card) or not
+ * ("터미널에서 답해 주세요", mood waiting) -- its Enter would pick the menu's choice; nor into an AI at work unless its
+ * line runs mid-turn (`midTurn`; Codex's switch opens the session again, so it waits for the work to end).
  */
-export const canTypeModel = (canType: boolean, ask: ChatCard | undefined, mood: SessionStatus): boolean =>
-  canType && ask === undefined && mood !== "waiting" && mood !== "working";
+export function modelBlock(canType: boolean, ask: ChatCard | undefined, mood: SessionStatus, midTurn: boolean): "offline" | "question" | "working" | undefined {
+  if (!canType) return "offline";
+  if (ask !== undefined || mood === "waiting") return "question";
+  return mood === "working" && !midTurn ? "working" : undefined;
+}
+/** The note for each: said as a model's, not "지금은 보낼 수 없어요". */
+const MODEL_BLOCKED = { offline: "chat.modelOffline", question: "chat.modelAfterAnswer", working: "chat.modelAfterWork" } as const;
+
+/** How long the chip says "적용 중" after the first answer begun since the pick names another model (pickNow). */
+export const PICK_WAIT_MS = 30_000;
+/** A model picked from the chip and typed: shown as "Sonnet · 적용 중" until the record names it. */
+export interface Picked {
+  kind: AgentKind;
+  name: string;
+  /** When its line was typed. */
+  at: number;
+  /** When (here) the first answer begun after it was first read. */
+  answeredAt?: number;
+}
+/**
+ * A pick at a read: "on" once the record names its model; "late" PICK_WAIT_MS after the first answer of a turn begun
+ * after the pick (a prompt the person sent after it, not a "/" command such as the /model line itself) still names
+ * another; else the pick, that answer's time noted. By the record's times, never by counting rows: older talk loaded
+ * above, or the answer already on its way when it was typed, decides nothing.
+ */
+export function pickNow(pick: Picked, model: string | undefined, rows: readonly ChatRow[], now: number): Picked | "on" | "late" {
+  if (model?.toLowerCase().includes(pick.name) === true) return "on";
+  const turn = rows.find((row) => row.kind === "user" && row.at > pick.at && !row.text.trimStart().startsWith("/"));
+  const answered = turn !== undefined && rows.some((row) => row.kind === "agent" && row.at > turn.at);
+  const answeredAt = pick.answeredAt ?? (answered ? now : undefined);
+  if (answeredAt !== undefined && now - answeredAt >= PICK_WAIT_MS) return "late";
+  return answeredAt === pick.answeredAt ? pick : { ...pick, answeredAt };
+}
 
 /** Where an arrow, Home or End moves in a menu of `count` items from item `at` (-1: the menu itself); undefined: not a move. */
 export function menuMove(key: string, at: number, count: number): number | undefined {
@@ -343,6 +382,21 @@ export function modelMenu(current: AgentKind, installed: readonly AgentKind[]): 
     ...(same ? { same } : {}),
     others: installed.filter((kind) => kind !== current).map((kind) => ({ kind, terminalOnly: !chatAgent(kind) })),
   };
+}
+
+/**
+ * "Claude 대화 이어받기": its summary sent (`send`, false when a menu came up just then: `blocked`) once nobody is typing
+ * in the terminal and no menu is on its screen (`busy`), as the model line waits (typeWhenFree); past the wait a note
+ * with 다시 시도 (`held`); nothing once the session went to another AI (`gone`). The summary takes seconds to read, and
+ * sendFromChat looks at the person's typing only in a tmux pane.
+ */
+export function takeOverWhenFree(
+  io: { busy(): boolean; gone(): boolean; send(): boolean; held(): void; blocked(): void },
+  ms?: number,
+  sleep?: (ms: number) => Promise<void>,
+  now?: () => number,
+): Promise<"go" | "gone" | "late"> {
+  return typeWhenFree({ typing: io.busy, gone: io.gone, type: () => void (io.send() || io.blocked()), held: io.held }, ms, sleep, now);
 }
 
 /** Ids for the menu's note under a model list, one per menu drawn. */
@@ -460,6 +514,10 @@ export interface ChatViewDeps {
   installed(): Promise<AgentKind[]>;
   /** Opens the folder's session again with this AI, told what was said so far (the "AI 바꾸기" handoff). */
   continueWith(kind: AgentKind): void;
+  /** The folder has a conversation of Claude's (its past list) for the AI here to take up; false for a bot's session. */
+  claudeTalk(): Promise<boolean>;
+  /** That conversation summed up for the AI here (main's handoffText with `from`); undefined: nothing to hand over. */
+  claudeHandoff(): Promise<string | undefined>;
   /** Codex's own model list on the session's PC (codexModelList); undefined when it cannot be read there. */
   codexModels(): Promise<Array<{ slug: string; name: string }> | undefined>;
   /** Opens the session again with Codex on this model, going on with the same conversation. */
@@ -468,6 +526,8 @@ export interface ChatViewDeps {
   readScreen(): boolean;
   /** The terminal's screen as it is now, its rows joined. */
   screen(): string;
+  /** The person is typing in the session's terminal (auto-type.ts personTyping), its screen read now. */
+  typing(): boolean;
   /** A picture an answer names by its path on the session's PC (relative to its folder), as a data URL; undefined: none there. */
   image(path: string): Promise<string | undefined>;
   /** A prompt's picture by the name a read gave it, as a data URL, from main (chatPhoto); undefined: no longer held there. */
@@ -523,8 +583,8 @@ export interface ChatView {
   failed(id: number): void;
   /** The card for the menu on the terminal, drawn again if it changed: no read of the record. */
   showAsk(): void;
-  /** A note over the composer with 다시 시도, which clears it and runs `retry`. */
-  notice(text: string, retry: () => void): void;
+  /** A note over the composer with 다시 시도, which clears it and runs `retry`; with no `retry`, the note alone. */
+  notice(text: string, retry?: () => void): void;
   focus(): void;
   /** Lets go of what it watches: the view is not used again. */
   dispose(): void;
@@ -588,11 +648,11 @@ export function cardFocus(card: ChatCard, writing: boolean): "words" | "title" |
 /**
  * A handoff main gave back (its AI never marked its prompt up after a question) on one look at the screen (main.ts
  * typeHandoff): a menu holds it, and its wait starts again once the menu goes; a plain prompt -- no menu, no work, the
- * AI there -- takes it; past the wait, a note says so.
+ * AI there, nobody typing in it (auto-type.ts personTyping) -- takes it; past the wait, a note says so.
  */
-export function handoffStep(screen: { menu: boolean; working: boolean; up: boolean }, now: number, until: number): "hold" | "type" | "wait" | "stuck" {
+export function handoffStep(screen: { menu: boolean; working: boolean; up: boolean; typing: boolean }, now: number, until: number): "hold" | "type" | "wait" | "stuck" {
   if (screen.menu) return "hold";
-  if (screen.up && !screen.working) return "type";
+  if (screen.up && !screen.working && !screen.typing) return "type";
   return now >= until ? "stuck" : "wait";
 }
 
@@ -615,6 +675,20 @@ export function createChatView(deps: ChatViewDeps): ChatView {
   const tell = (message: string) => {
     note.textContent = message;
     note.hidden = message === "";
+  };
+  /** A note with 다시 시도, which clears it and runs `retry`; with no `retry`, the note alone. */
+  const noticeWith = (text: string, retry?: () => void) => {
+    tell(text);
+    if (!retry) return;
+    const again = document.createElement("button");
+    again.type = "button";
+    again.className = "chatNoteRetry";
+    again.textContent = t("chat.retry");
+    again.addEventListener("click", () => {
+      tell("");
+      retry();
+    });
+    note.append(" · ", again);
   };
   const box = document.createElement("div");
   box.className = "chatInput";
@@ -655,11 +729,16 @@ export function createChatView(deps: ChatViewDeps): ChatView {
   chip.append(chipButton, menu);
   /** The model the record named at the last read, and the AI it was read for; none when that read failed. */
   let modelRead: { kind: AgentKind; model?: string } | undefined;
+  /** The model picked from the chip and typed, until the record names it (pickNow). */
+  let modelPick: Picked | undefined;
+  /** Bumped by each model pick (switchModel): a wait for the person's typing that is no longer the newest gives up. */
+  let modelWait = 0;
+  const pickedName = (pick: Picked) => pick.name.charAt(0).toUpperCase() + pick.name.slice(1);
   let chipDrawn = "";
   const syncChip = () => {
     const kind = deps.agent();
     chip.hidden = kind === undefined;
-    const label = kind === undefined ? "" : chipLabel(kind, shownModel(modelRead, kind));
+    const label = kind === undefined ? "" : modelPick?.kind === kind ? t("chat.modelApplying", { model: pickedName(modelPick) }) : chipLabel(kind, shownModel(modelRead, kind));
     if (kind === undefined || label === chipDrawn) return;
     chipDrawn = label;
     chipText.textContent = label;
@@ -710,37 +789,61 @@ export function createChatView(deps: ChatViewDeps): ChatView {
     }
     return button;
   };
+  /** Why a switch for `kind` cannot go now (modelBlock), the screen read right now; a menu on it is a question. */
+  const modelBlocked = (kind: AgentKind) => {
+    const menuUp = deps.readScreen();
+    return menuUp ? "question" : modelBlock(deps.canType(), deps.ask(), deps.mood(), MODEL_COMMANDS[kind]?.midTurn === true);
+  };
   /**
-   * The model line for the menu opened on `kind`, typed only as canTypeModel allows, on the screen as read right now
+   * The model line for the menu opened on `kind`, typed only as modelBlock allows, on the screen as read right now
    * (as a card's press is): a question that came up since the last read takes no Enter. The session opened again
    * with another AI meanwhile takes nothing: the line was that AI's. send() reads the screen once more before the
-   * paste and again before its Enter.
+   * paste and again before its Enter. Never onto what the person is typing in the terminal: it waits for them
+   * (auto-type.ts), and past the wait says so with 다시 시도. Typed, the chip shows the pick at once, "적용 중" until
+   * the record names it.
    */
-  const switchModel = (kind: AgentKind, line: string) => {
-    const menuUp = deps.readScreen();
+  const switchModel = (kind: AgentKind, name: string, line: string): void => {
+    // A newer pick takes over a wait still on its way: one line typed, never two run together.
+    const run = ++modelWait;
+    const blocked = modelBlocked(kind);
     if (deps.agent() !== kind) return;
-    if (menuUp || !canTypeModel(deps.canType(), deps.ask(), deps.mood())) return tell(t("chat.cannotType"));
-    tell(deps.send(line) ? "" : t("chat.cannotType"));
+    if (blocked) return tell(t(MODEL_BLOCKED[blocked]));
+    // Looked at all over again once they stop: the screen may show a question by then.
+    if (deps.typing()) {
+      tell(t("chat.modelWaiting"));
+      return void typeWhenFree({
+        typing: deps.typing,
+        gone: () => run !== modelWait || deps.agent() !== kind,
+        type: () => switchModel(kind, name, line),
+        held: () => noticeWith(t("chat.modelTyping"), () => switchModel(kind, name, line)),
+      });
+    }
+    const at = Date.now();
+    if (!deps.send(line)) return tell(t(MODEL_BLOCKED.question));
+    tell("");
+    modelPick = { kind, name, at };
+    syncChip();
   };
   /** Codex on another model: the session opened again, so not over its work or a question, as a model line is not. */
   const useCodexModel = (slug: string) => {
-    const menuUp = deps.readScreen();
+    const blocked = modelBlocked("codex");
     if (deps.agent() !== "codex") return;
-    if (menuUp || !canTypeModel(deps.canType(), deps.ask(), deps.mood())) return tell(t("chat.cannotType"));
+    if (blocked) return tell(t(MODEL_BLOCKED[blocked]));
     deps.useCodexModel(slug);
   };
   const openMenu = (kind: AgentKind) => {
     const run = ++menuRun;
     const { same } = modelMenu(kind, []);
     const heading = t("chat.sameAi", { agent: agents[kind].short });
-    const model = shownModel(modelRead, kind);
+    // A pick on its way is the one now.
+    const model = modelPick?.kind === kind ? modelPick.name : shownModel(modelRead, kind);
     // Said under the list, and read out with each of its models.
     const noteId = `chatModelNote${++noteIds}`;
     const alsoDefault = same?.alsoDefault ? [Object.assign(words(t("chat.modelDefaultToo"), "chatMenuNote chatMenuAside"), { id: noteId })] : [];
     menu.replaceChildren(menuGroup(heading, same
       ? [...same.models.map((name) => {
         const on = model?.includes(name) === true;
-        const item = menuRow("menuitemradio", [words(name.charAt(0).toUpperCase() + name.slice(1), "chatMenuName"), ...(on ? [words(t("chat.now"), "chatMenuNow")] : [])], () => switchModel(kind, same.line(name)));
+        const item = menuRow("menuitemradio", [words(name.charAt(0).toUpperCase() + name.slice(1), "chatMenuName"), ...(on ? [words(t("chat.now"), "chatMenuNow")] : [])], () => switchModel(kind, name, same.line(name)));
         item.setAttribute("aria-checked", String(on));
         if (alsoDefault.length) item.setAttribute("aria-describedby", noteId);
         return item;
@@ -778,6 +881,31 @@ export function createChatView(deps: ChatViewDeps): ChatView {
       menu.append(line, menuGroup(t("chat.otherAi"), others.map(({ kind: other, terminalOnly }) =>
         menuRow("menuitem", [logo(other), words(agents[other].short, "chatMenuName"), ...(terminalOnly ? [words(t("chat.terminalOnly"), "chatMenuNote")] : [])], () => deps.continueWith(other)))));
     }, () => undefined);
+    // The other way round: the folder's Claude talk taken up by the AI here, its summary sent as a line.
+    if (kind !== "claude") void deps.claudeTalk().then((has) => {
+      if (run !== menuRun || !has) return;
+      const line = document.createElement("div");
+      line.className = "chatMenuLine";
+      line.setAttribute("role", "separator");
+      menu.append(line, menuGroup(t("chat.fromOtherAi"), [menuRow("menuitem", [logo("claude"), words(t("chat.takeClaude"), "chatMenuName")], () => takeClaude(kind))]));
+    }, () => undefined);
+  };
+  const takeClaude = (kind: AgentKind) => {
+    if (!deps.canType()) return tell(t("chat.cannotType"));
+    void deps.claudeHandoff().then((text) => {
+      if (deps.agent() !== kind) return;
+      if (!text) return tell(t("chat.noClaudeTalk"));
+      // The screen read now: a menu on it is a question the summary's Enter would answer.
+      const busy = () => deps.readScreen() || deps.typing();
+      if (busy()) tell(t("chat.takeWaiting"));
+      void takeOverWhenFree({
+        busy,
+        gone: () => deps.agent() !== kind,
+        send: () => (tell(""), sendLine(text)),
+        held: () => noticeWith(t("chat.takeTyping"), () => takeClaude(kind)),
+        blocked: () => tell(t("chat.answerFirst")),
+      });
+    }, () => tell(t("chat.noClaudeTalk")));
   };
   chipButton.addEventListener("click", () => {
     if (!menu.hidden) return closeMenu(true);
@@ -1202,7 +1330,7 @@ export function createChatView(deps: ChatViewDeps): ChatView {
       event.preventDefault();
       const href = link.getAttribute("href") ?? "";
       const target = answerLink(href);
-      if (target && "path" in target) deps.openPath(target.path, event);
+      if (target && "path" in target) deps.openPath(target.path, event, /[\\/]$/.test(target.path) || undefined);
       else if (target) deps.openLink(target.url, event);
       return;
     }
@@ -2045,6 +2173,11 @@ export function createChatView(deps: ChatViewDeps): ChatView {
         // Moving to another AI: "Codex · 켜는 중…" until its record is read.
         const model = result.ok ? result.workflow.model : result.why === "starting" ? t("chat.starting") : undefined;
         modelRead = kind === undefined ? undefined : { kind, ...(model === undefined ? {} : { model }) };
+        if (modelPick) {
+          const now = modelPick.kind === kind && result.ok ? pickNow(modelPick, model, chatRows(events), Date.now()) : modelPick;
+          if (now === "late") tell(t("chat.modelNotApplied", { model: pickedName(modelPick) }));
+          modelPick = now === "on" || now === "late" || modelPick.kind !== kind ? undefined : now;
+        }
         syncChip();
         syncAskCode();
         const running = runningNow();
@@ -2072,18 +2205,7 @@ export function createChatView(deps: ChatViewDeps): ChatView {
     pending: addPending,
     failed: markFailed,
     showAsk: syncAsk,
-    notice(text, retry) {
-      tell(text);
-      const again = document.createElement("button");
-      again.type = "button";
-      again.className = "chatNoteRetry";
-      again.textContent = t("chat.retry");
-      again.addEventListener("click", () => {
-        tell("");
-        retry();
-      });
-      note.append(" · ", again);
-    },
+    notice: noticeWith,
     focus: () => focusChat(element, list, document.activeElement),
     dispose() {
       resized.disconnect();

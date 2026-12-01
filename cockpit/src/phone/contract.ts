@@ -182,7 +182,8 @@ export interface PhoneRoutes {
   /** token null stops the pushes; prefs.done false stops only the all-done one. */
   "POST /api/push-token": { body: { token: string | null; prefs?: { done?: boolean } }; reply: Ok };
   /** One of key and text. */
-  "POST /api/input": { body: { s: string; key?: string; text?: string }; reply: Ok };
+  /** `queued`: the person at the PC is typing in that pane; it is kept there and typed once they stop. */
+  "POST /api/input": { body: { s: string; key?: string; text?: string }; reply: Ok & { queued?: true } };
   /**
    * Every answer to the question set `s` shows (`form`: its ask.form id), in one go: the PC types them into its
    * terminal, key by key as the screen takes each, then presses Submit, and says how that went. 409 "stale" when that

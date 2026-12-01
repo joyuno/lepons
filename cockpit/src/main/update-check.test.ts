@@ -87,9 +87,14 @@ test("an app-only patch is offered only for the runtime it was built for", async
   assert.equal(zipped.kind === "newer" && zipped.installer?.name, zip.name, "the zip for this Mac's architecture");
   const macNoDmg = await checkForUpdate("1.6.3", withAssets([patch]), "darwin", target);
   assert.ok(macNoDmg.kind === "newer" && !macNoDmg.patch && !macNoDmg.installer, "no DMG yet: the page instead");
-  const winPatch = { ...patch, name: patch.name.replace("darwin-arm64", "win32-x64"), browser_download_url: patch.browser_download_url.replace("darwin-arm64", "win32-x64") };
+  const winName = "Lepons-Cockpit-1.6.4-win32-x64-0123456789ab-patch.exe";
+  const winPatch = { ...patch, name: winName, browser_download_url: patch.browser_download_url.replace(/[^/]+$/, winName) };
   const win = await checkForUpdate("1.6.3", withAssets([winPatch, exe]), "win32", { ...target, platform: "win32", arch: "x64" });
-  assert.equal(win.kind === "newer" && win.patch?.name, winPatch.name, "Windows keeps its patch");
+  assert.equal(win.kind === "newer" && win.patch?.name, winPatch.name, "Windows keeps its patch, as a signed exe");
+  assert.equal(win.kind === "newer" && win.installer?.name, exe.name, "the patch exe is never taken for the installer");
+  const oldGz = { ...patch, name: patch.name.replace("darwin-arm64", "win32-x64"), browser_download_url: patch.browser_download_url.replace("darwin-arm64", "win32-x64") };
+  const gzOnly = await checkForUpdate("1.6.3", withAssets([oldGz, exe]), "win32", { ...target, platform: "win32", arch: "x64" });
+  assert.ok(gzOnly.kind === "newer" && !gzOnly.patch, "an unsigned .asar.gz is no longer a Windows patch");
 
   const changedRuntime = await checkForUpdate("1.6.3", withAssets([other, exe]), "win32", { ...target, platform: "win32", arch: "x64" });
   assert.ok(changedRuntime.kind === "newer" && !changedRuntime.patch && changedRuntime.installer, "another runtime: the installer instead");
