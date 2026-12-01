@@ -300,6 +300,14 @@ label.ptab:hover { color: var(--ink); }
 
 /* Rail and sign-ins */
 .rail { display: block; width: min(100%, 305px); height: auto; margin-top: 20px; border: 1px solid var(--line); border-radius: 14px; }
+/* Screenshots of the app: bots, accounts, chat */
+.shot { display: block; width: 100%; height: auto; border: 1px solid var(--line); border-radius: 14px; background: var(--sheet); }
+.leg > .shot { margin-top: clamp(24px, 3vw, 36px); }
+.shotnote { margin: 10px 0 0; font-size: .875rem; line-height: 1.5; color: var(--muted); }
+.leg > .shotnote + .twin { margin-top: clamp(48px, 6vw, 88px); }
+.leg.big { grid-template-columns: minmax(0, 3fr) minmax(0, 2fr); }
+.twin.big { grid-template-columns: minmax(0, 2fr) minmax(0, 3fr); }
+.beta { display: inline-block; vertical-align: middle; margin-left: 6px; padding: 3px 10px; border-radius: 99px; background: var(--amber); color: var(--on-amber); font-size: .875rem; font-weight: 700; letter-spacing: 0; }
 .tablewrap { margin-top: 20px; overflow-x: auto; border: 1px solid var(--line); border-radius: 14px; background: var(--sheet); }
 .logins { width: 100%; border-collapse: collapse; font-size: .875rem; line-height: 1.4; }
 .logins th, .logins td { padding: 12px; text-align: left; white-space: nowrap; }
@@ -333,7 +341,7 @@ label.ptab:hover { color: var(--ink); }
   .leg .vis { margin-top: 28px; }
   .leg.right { display: flex; flex-direction: column-reverse; }
   .cross { display: none; }
-  .twin { grid-template-columns: minmax(0, 1fr); }
+  .twin, .twin.big { grid-template-columns: minmax(0, 1fr); }
   .leg .twin > .vis { margin-top: 0; }
   .plats { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); }
   .plat { padding: 18px 16px 14px 0; }

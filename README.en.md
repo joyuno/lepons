@@ -8,7 +8,7 @@
 
 <p align="center"><b>One screen for the AI agents on all your PCs</b></p>
 
-<p align="center">Split the screen for AI sessions, terminals and files, and share code between computers. Manage remote PCs and AI sign-ins, then check and answer sessions from your phone when away.</p>
+<p align="center">Split the screen for AI sessions, terminals and files, and share code between computers. Manage remote PCs and several AI accounts in one place, hand scheduled work to bots, and check and answer sessions from your phone when away.</p>
 
 <!-- SCREENSHOT: hero
      File: added later by the screenshot job (e.g. screenshots/hero.png)
@@ -47,6 +47,7 @@ The receiving AI cannot edit those files directly, but can delegate work to an A
 - Click a folder and choose **Claude Code, Codex, Grok, Antigravity, Cursor, OpenCode** or a terminal, and it opens in that folder, whether on this PC or on a VM or server you reach over SSH.
 - **Local LLMs and API-key models**: run a model on your own server (Ollama, LM Studio, vLLM) or behind an OpenRouter, OpenAI, Anthropic, Google Gemini, DeepSeek or Groq API key in OpenCode. Pick it under **My LLM** when you open a session; API keys stay encrypted on this PC only under **⚙ Settings → My API keys**, and your authenticator code shows the originals.
 - Split right or down, up to eight panes. A pane gathers one project's (one machine and folder's) AI sessions, terminals and files as tabs; drag a tab to a pane's edge to split off a new pane.
+- **Chat view (beta)**: turn it on in **⚙ Settings → Display** and Claude Code and Codex sessions show as message bubbles instead of a terminal, with code and tables laid out to read. Attach files and switch models right there.
 - Markdown, code, images, PDF and HTML open in a pane, and files on remote machines can be edited in place and saved with **Ctrl+S** (**⌘+S** on macOS).
 - Nothing is installed on remote machines; SSH is enough. Remote sessions run inside tmux, so closing the laptop or losing the network does not stop the agent, and reopening puts you back on the same screen.
 
@@ -66,7 +67,27 @@ See what each session set out to do, how far it got, what it is doing now and wh
 - **Follow.** When on, the map moves to a session that starts working or waits for you. Touching the map pauses it for 30 seconds.
 - **Motion only where it means something.** Running handoffs between machines and shares flow as dashed lines, faint dots flow into working sessions, and waiting sessions blink their outline. Everything else stays still.
 
-### 4. Phone app
+### 4. Bots
+
+Write down what to do and when, and an AI does it on schedule: run the tests every weekday morning, say, or look over the week's changes on Friday evening. Make one from **Bots** at the bottom left; a bot can also work in a remote folder (tmux needed).
+
+- Bots run while Lepons is open. A turn missed while it was closed is offered once when you open it.
+- Your phone gets a notification when a bot is done.
+- Tell the bot "from now on, do it this way" and it remembers it for next time.
+- A bot edits files and runs commands without asking, so you confirm before it is made.
+
+### 5. Carry on with another AI or account
+
+Add several accounts for one AI and set their order. When one hits its usage limit, Lepons asks whether to carry on with the next; turn on automatic switching and it moves on by itself. Manage them in **⚙ Settings → AI accounts**.
+
+- **Adding**: Claude Code, Codex and Grok accounts by signing in as usual, Cursor ones with an API key. Claude also takes long-lived tokens (`claude setup-token`). History and settings are shared between accounts.
+- **Usage**: the 5-hour and 7-day limits show as a battery, for each Claude account and for the Codex account in use. A long-lived token warns you before it expires.
+- **Carry on with another AI**: hand work stopped at a limit to another AI. The requests so far, the progress and the files changed go into `.lepons/handoff.md` in the folder, and the new AI reads it first.
+- **Installs and sign-ins**: the same page shows each machine's AI installs and sign-ins. Install missing AIs and OpenCode here, and sign in on remote machines without a terminal.
+
+Add only your own accounts. Using someone else's account or token may break the AI company's terms.
+
+### 6. Phone app
 
 <!-- SCREENSHOT: phone
      File: added later by the screenshot job (e.g. screenshots/phone.png)
@@ -87,10 +108,8 @@ See what each session set out to do, how far it got, what it is doing now and wh
 - **Demo.** Tap **Try the demo** on the first screen to look around without a PC.
 - **Updates.** **App version** in Settings goes straight to the store's (or the APK's) update page.
 
-### 5. Also
+### 7. Also
 
-- **Live usage limits**: what is left of your Claude and Codex 5-hour and 7-day limits, as batteries. It updates as soon as Claude on this PC replies; remote sessions update when they finish a turn.
-- **AI installs and sign-ins**: **⚙ Settings → AI accounts** shows which AIs are installed and signed in on each machine. Install missing AIs and OpenCode from here, and sign in on remote machines without a terminal.
 - **One-click tmux**: a remote machine without tmux shows **Install tmux**; click it and Lepons installs it in the background. If sudo needs a password, Lepons asks once in its own dialog and does not keep it.
 - **Setup without a terminal**: the app is built Korean-first, with English and Chinese too. Installing and signing in to the AIs, connecting remote PCs and pairing your phone all go through buttons and guides, so even non-developers finish the basic setup with hardly a terminal window.
 - **Usage**: **⚙ Settings → Usage** shows the last 7 days recorded on this PC and on remote PCs connected over SSH, by project and model. A remote PC's projects carry its name; only the numbers are read, never the conversations.
@@ -101,7 +120,7 @@ See what each session set out to do, how far it got, what it is doing now and wh
 
 On the first launch a short guide walks through the main buttons. To see it again, use **⚙ Settings → Tutorial** (Settings is Ctrl+, / ⌘+,).
 
-1. **Add a machine**: at the bottom left, **＋ Add machine** offers **＋ Folder on this computer** and **＋ Remote machine** (`<user>@<IP or host name>`, e.g. `ubuntu@10.0.0.5`). The first time, **Import** is handy: it brings in the places VS Code, Cursor, Claude Code and Codex remember.
+1. **Add a machine**: at the bottom left, **＋ Add machine** offers **＋ Folder on this computer** and **＋ Remote machine** (`<user>@<IP or host name>`, e.g. `ubuntu@10.0.0.5`). The first time, **Import** is handy: it brings in remote SSH folders from editors such as VS Code, Cursor and Windsurf, Cursor's recent folders, the servers in `~/.ssh/config`, and the folders Claude Code and Codex have worked in.
 2. **First connection**: if the remote machine does not have Lepons's key yet, it asks for the password once and adds the key to `~/.ssh/authorized_keys` for you. The password is not saved.
 3. **Open a session**: click a folder and pick an agent. **Continue the last conversation** is on by default, and for Claude Code and Codex **Pick a past conversation…** lets you continue an older one. **Run without permission checks** is off by default; turn it on only in folders you trust.
 4. **Connect the phone**: install the Lepons app on the phone. On the PC, open the phone icon → **Phone setup guide**, set a phone sign-in password and an authenticator app (Google Authenticator or similar), and turn on **Allow phone access**. Scan the QR in **⚙ Settings → Phone app → Connect phone app** within two minutes, and if the digits match press **Yes, same** on the PC. Then sign in on the phone with the password and the authenticator code.

@@ -1412,6 +1412,8 @@
       }
       #settingsPanel .setAccount .setEye + .setEye { margin-left: 0; }
       #settingsPanel .setClaude { flex-wrap: nowrap; }
+      /* An account row holds a name, what it is, badges and four buttons: wider than the panel's 440px rows. */
+      #settingsPanel .setAccount.setClaude, #settingsPanel .setClaude ~ .setAccount, #settingsPanel .setClaude ~ .setKeyFields { max-width: 640px; }
       #settingsPanel .setClaude strong { white-space: nowrap; }
       #settingsPanel .setClaude .setMuted { flex: 1 1 0; min-width: 0; }
       #settingsPanel .setEye:disabled { opacity: .35; cursor: default; }
