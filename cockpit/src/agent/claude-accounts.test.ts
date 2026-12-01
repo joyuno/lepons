@@ -6,6 +6,9 @@ import { accountTrouble, claudeOrder, DEFAULT_LOGIN, firstReady, isLoginAccount,
 test("the order keeps what was set, drops removed tokens and adds new ones last, the PC's login always in it", () => {
   assert.deepEqual(claudeOrder(undefined, []), [DEFAULT_LOGIN]);
   assert.deepEqual(claudeOrder(["b", DEFAULT_LOGIN, "gone", "b"], ["a", "b"]), ["b", DEFAULT_LOGIN, "a"]);
+  // Left out on request, but never to an empty order.
+  assert.deepEqual(claudeOrder(["b", DEFAULT_LOGIN, "a"], ["a", "b"], true), ["b", "a"]);
+  assert.deepEqual(claudeOrder([DEFAULT_LOGIN], [], true), [DEFAULT_LOGIN], "the only account stays");
 });
 
 test("the next account is the first after this one, wrapping, that has not hit its limit", () => {
@@ -63,7 +66,10 @@ test("a login's own folder links the PC's conversations, never making the PC's o
   assert.match(script, /for n in projects /);
   assert.match(script, /\[ -d "\$s\/\$n" \] && \{ \[ -e "\$d\/\$n" \] \|\| \[ -L "\$d\/\$n" \] \|\| ln -s/, "the rest linked only where the PC has them");
   assert.equal(loginDir("codex", "C:\\Users\\me\\", "login-2"), "C:\\Users\\me/.lepons/accounts/codex/login-2");
-  assert.ok(isLoginAccount("login-2") && !isLoginAccount("4f1c"));
+  assert.ok(isLoginAccount("login-0f8c2a1e-5b3d-4c7e-9a10-2b4c6d8e0f12") && !isLoginAccount("4f1c"));
+  for (const bad of ["login-2", "login-../../x", "login-0f8c2a1e-5b3d-4c7e-9a10-2b4c6d8e0f12/..", "login-0F8C2A1E-5B3D-4C7E-9A10-2B4C6D8E0F12"]) {
+    assert.equal(isLoginAccount(bad), false, bad);
+  }
 });
 
 test("Grok keeps a login of its own in GROK_HOME; Cursor's other accounts are API keys; Antigravity has none", async () => {

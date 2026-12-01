@@ -14,7 +14,7 @@ import type { PhonePc as PcPhonePc, PhoneState as PcPhoneState, PhoneUsage, Phon
  *   MAX_INPUT, matchFiles, reflow), run against the originals.
  */
 export type { PhoneSubagent, PhoneSummary, SessionWorkflow, WorkflowItem } from "../../../cockpit/src/shared/ipc.ts";
-export type { CommandSuggestion, PcAccounts, PhoneBot, PhoneSessionView, When } from "../../../cockpit/src/phone/contract.ts";
+export type { CommandSuggestion, PcAccounts, PhoneApproval, PhoneApprovalAnswer, PhoneBot, PhoneExecutor, PhoneFolder, PhoneJob, PhoneSessionView, When } from "../../../cockpit/src/phone/contract.ts";
 
 export const moods = ["waiting", "failed", "working", "done", "idle"] as const;
 export type Mood = (typeof moods)[number];

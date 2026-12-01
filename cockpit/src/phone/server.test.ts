@@ -5,6 +5,7 @@ import { hashPassword, PhoneAuth } from "./auth.ts";
 import { auditLine, createPhoneApi, inputFor, MAX_INPUT, MAX_UPLOAD, sessionId, uploadName, usageSummary, type ApiReply, type BotSource, type PhoneApi, type PhoneDeps } from "./server.ts";
 import { base32Encode, stepOf, totpAt } from "./totp.ts";
 import type { PhoneSession } from "../shared/ipc.ts";
+import type { PhoneApproval } from "./contract.ts";
 
 const secret = base32Encode(Buffer.from("12345678901234567890"));
 const password = "subway-password";
@@ -84,7 +85,22 @@ const deps: PhoneDeps = {
   pauseBot: (id, paused) => void botCalls.push(["pause", id, paused]),
   settleMissed: async (id, run) => void botCalls.push(["missed", id, run]),
   openBot: (id) => void botCalls.push(["open", id]),
+  executors: () => [{ kind: "claude", label: "Claude Code" }],
+  newBot: async (nodeId, repoId, bot) => {
+    botCalls.push(["new", nodeId, repoId, bot.name, bot.jobs.length]);
+    return bot.name === "taken" ? { ok: false, error: "exists: a bot of that name is in this folder" } : { ok: true };
+  },
+  approval: () => waitingApproval,
+  answerApproval: (answer) => {
+    if (answer.id !== waitingApproval?.id) return false;
+    approvalAnswers.push(answer);
+    waitingApproval = undefined;
+    return true;
+  },
+  seeApproval: (id) => id === waitingApproval?.id,
 };
+let waitingApproval: PhoneApproval | undefined;
+const approvalAnswers: unknown[] = [];
 const longJob = "가".repeat(100);
 // As index.ts botRow gives them: runs newest first, the one still sent left out, answers and ends kept for the PC's own view.
 const missedRun = { jobId: "j1", startedAt: "2026-11-25T00:00:00.000Z", state: "missed" } as const;
@@ -686,4 +702,40 @@ test("the bot buttons: a known bot and job only, busy and paused told apart, the
     ["run", "b1", undefined], ["run", "b1", "j2"], ["run", "b2", undefined],
     ["pause", "b1", true], ["missed", "b1", true], ["missed", "b3", false], ["open", "b2"],
   ]);
+});
+
+test("the phone sees the request waiting on the PC in its state, and answers it once", async () => {
+  const token = await signIn();
+  const approvalOf = async () => ((await get("/api/state", token)).body as { approval?: unknown }).approval;
+  assert.equal(await approvalOf(), undefined, "none waiting: no field");
+  const asked: PhoneApproval = {
+    id: "r1", kind: "schedule", editing: false, source: "Claude Code", pc: "이 PC", folder: "web", name: "아침 테스트",
+    executor: "claude", executors: [{ kind: "claude", label: "Claude Code" }], role: "",
+    jobs: [{ when: "0 9 * * *", instructions: "npm test" }], canBot: true, canSchedule: false, notes: [], until: clock + 600_000,
+  };
+  waitingApproval = asked;
+  assert.deepEqual(await approvalOf(), asked);
+  assert.equal((await post("/api/approval/seen", { id: "r1" }, token)).status, 200);
+  assert.equal((await post("/api/approval/seen", { id: "old" }, token)).status, 409);
+  assert.equal((await post("/api/approval", { id: 5 }, token)).status, 400);
+  const answer = { id: "r1", answer: "allowed", as: "bot", name: "아침 테스트", executor: "claude", role: "테스트 담당", jobs: asked.jobs };
+  assert.deepEqual([(await post("/api/approval", answer, token)).status, approvalAnswers.at(-1)], [200, answer]);
+  assert.deepEqual((await post("/api/approval", answer, token)).body, { error: "gone" }, "answered already: the second one is told so");
+  assert.equal((await post("/api/approval", answer)).status, 401, "never without a sign-in");
+});
+
+test("a bot made on the phone goes to the folder it names, with the PC's reason when it is not made", async () => {
+  const token = await signIn();
+  const listed = (await get("/api/bots", token)).body as { places: Array<{ id: string; folder: string }>; executors: unknown[] };
+  assert.deepEqual(listed.places.map((place) => place.folder), ["web", "docs", "api"], "every folder, open or not");
+  assert.deepEqual(listed.executors, [{ kind: "claude", label: "Claude Code" }]);
+  const docs = listed.places.find((place) => place.folder === "docs")!.id;
+  const bot = { f: docs, name: "정리", role: "문서를 정리한다", executor: "claude", jobs: [{ when: "daily 09:00", instructions: "링크를 확인해 줘" }] };
+  assert.equal((await post("/api/bots/new", bot, token)).status, 200);
+  assert.deepEqual(botCalls.at(-1), ["new", "local", "C:/work/docs", "정리", 1]);
+  assert.deepEqual((await post("/api/bots/new", { ...bot, name: "taken" }, token)).body, { error: "exists: a bot of that name is in this folder" });
+  assert.equal((await post("/api/bots/new", { ...bot, f: "nope" }, token)).status, 404);
+  assert.equal((await post("/api/bots/new", { ...bot, jobs: [{ when: 9 }] }, token)).status, 400);
+  assert.equal((await post("/api/bots/new", { ...bot, name: "x".repeat(101) }, token)).status, 400);
+  assert.equal((await post("/api/bots/new", bot)).status, 401);
 });

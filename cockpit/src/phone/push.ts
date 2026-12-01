@@ -121,6 +121,11 @@ export function stopPush(to: string, title: string, body: string, session?: stri
   return { ...waitingPush(to, body, session, title), collapseId: "lepons-stop", tag: "lepons-stop" };
 }
 
+/** An AI asking for a yes on a bot or schedule (main/approval.ts): heard, its own slot, and a tap opens the phone's 봇 tab. */
+export function approvalPush(to: string, title: string, body: string) {
+  return { ...waitingPush(to, body, undefined, title), data: { open: "bots" }, collapseId: "lepons-approval", tag: "lepons-approval" };
+}
+
 /** "All done": quiet -- passive on iOS, the silent "done" channel on Android. */
 export function donePush(to: string, body: string) {
   return { to, title: "Lepons", body, data: { open: "sessions" }, channelId: "done", interruptionLevel: "passive", ttl: TTL_S, ...one };

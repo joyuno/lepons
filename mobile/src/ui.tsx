@@ -113,7 +113,8 @@ export function Screen({ children, refresh }: { children: ReactNode; refresh?: R
   const { s } = useTheme();
   return (
     <SafeAreaView style={s.safe} edges={["bottom", "left", "right"]}>
-      <ScrollView contentContainerStyle={s.body} keyboardShouldPersistTaps="handled" refreshControl={refresh}>
+      {/* iOS: a field low on the page (the 봇 tab's request card) scrolls up over the keyboard. */}
+      <ScrollView contentContainerStyle={s.body} keyboardShouldPersistTaps="handled" automaticallyAdjustKeyboardInsets refreshControl={refresh}>
         {children}
       </ScrollView>
     </SafeAreaView>

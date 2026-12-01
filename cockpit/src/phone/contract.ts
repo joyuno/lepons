@@ -80,7 +80,54 @@ export interface PhoneState {
   folders?: PhoneFolder[];
   /** Absent when the PC has no usage reading. */
   usage?: PhoneUsage;
+  /** The AI request waiting for a yes on the PC right now, which the phone may answer too. Absent: none, or a PC older than this. */
+  approval?: PhoneApproval;
 }
+
+/** A job as a request or a new bot carries it: `when` as the PC keeps it (a cron) or as typed; `at` that time read, when the PC reads it. */
+export interface PhoneJob { id?: string; when: string; at?: When; instructions: string }
+
+/**
+ * An AI's request waiting for a yes on the PC (main/approval.ts), one at a time: a schedule (schedule_task), or a
+ * new bot or a change to one (create_bot / update_bot). The PC's dialog shows it too; the first answer counts.
+ */
+export interface PhoneApproval {
+  id: string;
+  kind: "schedule" | "bot";
+  /** A change to a bot that exists: its name stays. */
+  editing: boolean;
+  /** Who asked, as the PC's dialog says it. */
+  source: string;
+  pc: string;
+  /** The folder's name, not its path. */
+  folder: string;
+  name: string;
+  /** The AI that is to run it (an AgentKind), and the ones it may be changed to. */
+  executor: string;
+  executors: PhoneExecutor[];
+  /** A bot's role; "" for a schedule. */
+  role: string;
+  jobs: PhoneJob[];
+  /** A schedule that may be made a bot instead; a new bot whose jobs may be made schedules instead. */
+  canBot: boolean;
+  canSchedule: boolean;
+  /** The PC's own extra lines for it, in its language. */
+  notes: string[];
+  /** When the PC stops waiting for any answer, epoch ms. */
+  until: number;
+}
+export interface PhoneExecutor { kind: string; label: string }
+
+/**
+ * The phone's answer to a PhoneApproval. "allowed" names what to make: a bot, the schedule as asked (`jobs[0]`),
+ * or each job as a schedule. Every value is checked again on the PC, as the dialog's are.
+ */
+export type PhoneApprovalAnswer =
+  | { id: string; answer: "refused" }
+  | { id: string; answer: "allowed"; as: "bot" | "schedule" | "schedules"; name: string; executor: string; role: string; jobs: PhoneJob[] };
+
+/** A bot made on the phone: `f` a folder's id from GET /api/bots `places`; each job's `when` as parseWhen takes it ("daily 09:00", "weekdays 09:00", "weekly mon 09:00", "hourly"). */
+export interface PhoneNewBot { f: string; name: string; role: string; executor: string; jobs: Array<{ when: string; instructions: string }> }
 
 /** When a bot's job comes due, as the PC keeps it (agent/schedule.ts): the phone words it in its own language. */
 export type { When };
@@ -204,7 +251,14 @@ export interface PhoneRoutes {
   /** A photo or file for `s`'s AI: the bytes in the message's `bin`, `n` its name on the phone; where the PC saved it. */
   "POST /api/upload": { query: "s&n"; reply: { path: string } };
   /** The PC's bots, as its 자동화 view lists them. A PC older than this answers 404 "not found". */
-  "GET /api/bots": { reply: { bots: PhoneBot[] } };
+  /** `places`: the folders a bot may be made in; `executors`: the AIs it may run. Both absent from a PC older than the phone's 봇 만들기. */
+  "GET /api/bots": { reply: { bots: PhoneBot[]; places?: PhoneFolder[]; executors?: PhoneExecutor[] } };
+  /** A bot made from the phone; the phone asked its own question. 400 with the PC's reason (a name taken, a time it does not read, ...). A PC older than this answers 404. */
+  "POST /api/bots/new": { body: PhoneNewBot; reply: Ok };
+  /** The answer to the request GET /api/state's `approval` shows. 409 "gone" when that one is no longer waiting. A PC older than this answers 404. */
+  "POST /api/approval": { body: PhoneApprovalAnswer; reply: Ok };
+  /** The phone is looking at the request: the PC waits for it as it does while its own dialog is being edited. */
+  "POST /api/approval/seen": { body: { id: string }; reply: Ok };
   /** 지금 실행: `jobId`, else its first job; it still waits for a quiet session. 409 "busy" while a run is under way, "paused" while paused. */
   "POST /api/bots/run": { body: { id: string; jobId?: string }; reply: Ok };
   "POST /api/bots/pause": { body: { id: string; paused: boolean }; reply: Ok };

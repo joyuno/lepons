@@ -6,7 +6,14 @@
     <atom:link href="https://lepons.app/rss.xml" rel="self" type="application/rss+xml"/>
     <description>여러 PC의 AI 코딩 세션(Claude Code, Codex 등)을 한 화면에서 보고 폰으로 이어서 답하는 무료 앱 Lepons의 소식이에요.</description>
     <language>ko</language>
-    <lastBuildDate>Tue, 01 Dec 2026 23:00:00 +0900</lastBuildDate>
+    <lastBuildDate>Wed, 02 Dec 2026 12:00:00 +0900</lastBuildDate>
+    <item>
+      <title>Lepons 1.13.3: AI 계정 순서는 적용을 눌러야, 보안 보강</title>
+      <link>https://lepons.app/#download</link>
+      <guid isPermaLink="false">lepons-1.13.3</guid>
+      <pubDate>Wed, 02 Dec 2026 12:00:00 +0900</pubDate>
+      <description>설정의 AI 계정 화면이 덜 버벅여요. 계정 순서는 끌어서 바꾸고 적용을 눌러야 저장되며, 그때 열린 세션도 1순위 계정으로 옮겨가요. 각 PC의 기본 로그인도 목록에서 뺄 수 있고, 이 PC에서 로그인한 계정이 표시돼요. 원격 PC 실행 명령에 공유 토큰이 보이던 문제와 인증 앱 숫자 확인의 시도 횟수 제한 등 보안도 보강했어요.</description>
+    </item>
     <item>
       <title>Lepons 1.13.2: Claude 설치 감지, VS Code 원격 프로젝트 불러오기</title>
       <link>https://lepons.app/#download</link>

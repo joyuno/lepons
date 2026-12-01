@@ -25,6 +25,7 @@ function setup(t: TestContext, over: Partial<PhoneDeps> = {}, mood: () => PhoneS
     folders: () => [],
     signedIn: () => {},
     write: () => true,
+    approval: () => undefined,
     ...over,
   } as PhoneDeps, auth, () => clock);
   t.after(() => api.close());

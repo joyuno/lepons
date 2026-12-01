@@ -100,6 +100,11 @@ test("makes the session when it is not there, then attaches", () => {
   );
 });
 
+test("a reattach runs what it is given instead of the command, which then never reads its key file", () => {
+  const whole = tmuxCommand("s", undefined, "claude", { reattached: "rm -f '/h/.lepons/llm/k.key'" });
+  assert.match(whole, /if tmux has-session -t '=s' 2>\/dev\/null; then rm -f '\/h\/\.lepons\/llm\/k\.key'; else COLORTERM=truecolor tmux -u start-server .* 'claude'; fi; /);
+});
+
 test("omits the directory and command when they are not set", () => {
   for (const version of VERSIONS) {
     const whole = build("s", undefined, undefined, version);

@@ -21,8 +21,11 @@ export type ApprovalRequest = {
   kind: "bot"; source: string; machine: string; folder: string; editing: boolean; name: string; executor: AgentKind;
   role: string; jobs: Job[]; notes: string[]; canSchedule: boolean;
 };
-/** `until`: when main stops waiting for it whatever happens (epoch ms), so the dialog can close then too. */
-export type ApprovalAsk = ApprovalRequest & { requestId: string; until: number };
+/**
+ * `until`: when main stops waiting for it whatever happens (epoch ms), so the dialog can close then too. `waitMs`: how
+ * long main waits with no answer and no edit (longer when a paired phone may answer it too).
+ */
+export type ApprovalAsk = ApprovalRequest & { requestId: string; until: number; waitMs: number };
 export type ApprovalReply =
   | { answer: "refused" | "unanswered" }
   | { answer: "allowed"; as: "schedule"; name: string; when: string; instructions: string }

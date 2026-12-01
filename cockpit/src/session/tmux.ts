@@ -88,7 +88,7 @@ export function tmuxCommand(
   sessionName: string,
   cwd: string | undefined,
   command: string | undefined,
-  { selection = "#264f78", version, nested = "Lepons: this shell is inside another tmux; its own tmux session was not opened." }: { selection?: string; version?: string | undefined; nested?: string } = {},
+  { selection = "#264f78", version, nested = "Lepons: this shell is inside another tmux; its own tmux session was not opened.", reattached }: { selection?: string; version?: string | undefined; nested?: string; reattached?: string } = {},
 ): string {
   // Everything set here is Lepons' alone where tmux lets it be: a shared
   // server's other sessions keep their own mouse, prefix and status line.
@@ -199,7 +199,8 @@ export function tmuxCommand(
     ...(cwd && !modern ? [`cd ${posixQuote(cwd)} 2>/dev/null`] : []),
     's=$(stty size 2>/dev/null)',
     's=${s:-24 80}',
-    `tmux has-session -t ${session} 2>/dev/null || ${create}`,
+    // `reattached`: what runs instead of `command` when the session is already there (its key file removed, unread).
+    reattached ? `if tmux has-session -t ${session} 2>/dev/null; then ${reattached}; else ${create}; fi` : `tmux has-session -t ${session} 2>/dev/null || ${create}`,
     ...options.map((option) => `tmux ${option} 2>/dev/null`),
     `COLORTERM=truecolor tmux -u attach -t ${session} )`,
   ].join("; ");

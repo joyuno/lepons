@@ -135,6 +135,7 @@ const api: CockpitApi = {
   accountRename: (agent: string, id: string, label: string) => ipcRenderer.invoke(channels.accountRename, agent, id, label),
   accountRemove: (agent: string, id: string) => ipcRenderer.invoke(channels.accountRemove, agent, id),
   claudeSwitch: (nodeId: string, repoId: string, why?: string) => ipcRenderer.invoke(channels.claudeSwitch, nodeId, repoId, why),
+  accountTop: (nodeId: string, repoId: string) => ipcRenderer.invoke(channels.accountTop, nodeId, repoId),
   onSessionAccount: (handler: (key: string, agent: "claude" | "codex", account: string) => void) => {
     ipcRenderer.on(channels.sessionAccount, (_event, key: string, agent: "claude" | "codex", account: string) => handler(key, agent, account));
   },
@@ -277,6 +278,9 @@ const api: CockpitApi = {
   replyDialog: (requestId: string, response: number) => ipcRenderer.send(channels.dialogReply, requestId, response),
   onApprovalRequest: (handler) => {
     ipcRenderer.on(channels.approvalRequest, (_event, ask) => handler(ask));
+  },
+  onApprovalClosed: (handler) => {
+    ipcRenderer.on(channels.approvalClosed, (_event, requestId: string) => handler(requestId));
   },
   replyApproval: (requestId, reply) => ipcRenderer.send(channels.approvalReply, requestId, reply),
   approvalEditing: (requestId) => ipcRenderer.send(channels.approvalEditing, requestId),

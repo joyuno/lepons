@@ -1,5 +1,6 @@
+import { wordsWhen } from "./phone/bots.ts";
 import { inputFor } from "./phone/copied.ts";
-import type { CommandSuggestion, Mood, PcAccounts, PcState, PhoneSubagent, PhoneSummary, StepKind, WorkflowItem } from "./phone/types.ts";
+import type { CommandSuggestion, Mood, PcAccounts, PcState, PhoneSubagent, PhoneSummary, StepKind, When, WorkflowItem } from "./phone/types.ts";
 import type { PhoneEvents, PhoneFailure, PhoneRoute, ReplyOf, Unproven } from "../../cockpit/src/phone/contract.ts";
 import { fmt, locale } from "./i18n.ts";
 
@@ -63,6 +64,8 @@ const words = {
     tidyList: "오늘 바뀐 문서 목록 정리하기", tidyWeek: "지난주 바뀐 내용 요약 쓰기",
     reportLogs: "어제 오류 로그 모으기", reportWrite: "모은 오류로 요약 쓰기", testsRun: "테스트 돌리고 실패한 것 정리하기",
     echo: "데모라서 실제로 바뀐 건 없어요. 받은 말: \"{text}\"",
+    askName: "아침 점검봇", askRole: "출근 전에 밤사이 바뀐 것을 살펴보고 짧게 알려 줘요.", askJob: "밤사이 실패한 테스트와 새 이슈를 모아 정리하기",
+    askNote: "데모라서 허락해도 실제로 실행되는 건 없어요.",
   },
   en: {
     pc: "Demo PC", laptop: "Demo laptop",
@@ -101,6 +104,8 @@ const words = {
     tidyList: "List the docs changed today", tidyWeek: "Sum up last week's changes",
     reportLogs: "Collect yesterday's error logs", reportWrite: "Write a summary of the errors", testsRun: "Run the tests and list what fails",
     echo: "This is a demo, so nothing actually changed. You said: \"{text}\"",
+    askName: "Morning check", askRole: "Before work, look over what changed overnight and give a short report.", askJob: "Collect last night's failed tests and new issues",
+    askNote: "This is a demo, so nothing runs even if you allow it.",
   },
   zh: {
     pc: "演示电脑", laptop: "演示笔记本",
@@ -139,6 +144,8 @@ const words = {
     tidyList: "整理今天改动的文档清单", tidyWeek: "总结上周的改动",
     reportLogs: "收集昨天的错误日志", reportWrite: "根据错误写一份总结", testsRun: "运行测试并整理失败项",
     echo: "这是演示，实际上什么都没改。收到的话：\"{text}\"",
+    askName: "早间检查", askRole: "上班前查看夜间的改动，并简短汇报。", askJob: "整理昨晚失败的测试和新问题",
+    askNote: "这是演示，即使允许也不会真的运行。",
   },
 }[locale];
 
@@ -405,7 +412,19 @@ export function createDemo(emit: <E extends keyof PhoneEvents>(name: E, data: Ph
       { name: "Claude Code", fiveHour: { percent: 38, resetsAt: hours(2.5) }, week: { percent: 72, resetsAt: hours(80) } },
       { name: "Codex", fiveHour: { percent: 12, resetsAt: hours(4) }, week: { percent: 91, resetsAt: hours(30) } },
     ],
+    ...(approval && approval.until > Date.now() ? { approval } : {}),
   });
+  const executors = [{ kind: "claude", label: "Claude Code" }, { kind: "codex", label: "Codex" }];
+  /**
+   * One AI request waiting from the start, as the PC's would after shop-web's AI asked for a bot: the 봇 tab shows it
+   * and a session's chat points there. Answered once, it is gone; looked at, it waits on, as the PC does.
+   */
+  let approval: ReplyOf<"GET /api/state">["approval"] = {
+    id: "demo-ask-1", kind: "bot", editing: false, source: "Claude Code · shop-web", pc: words.pc, folder: "shop-web", name: words.askName,
+    executor: "claude", executors, role: words.askRole,
+    jobs: [{ when: "0 9 * * 1-5", at: { minute: 0, hour: 9, days: [1, 2, 3, 4, 5] }, instructions: words.askJob }],
+    canBot: false, canSchedule: true, notes: [words.askNote], until: Date.now() + 30 * 60_000,
+  };
   /**
    * Three made-up bots: one that ran yesterday, one whose morning run was missed, one paused on the laptop. A run
    * goes on for a few seconds, then ends done; nothing runs.
@@ -460,6 +479,33 @@ export function createDemo(emit: <E extends keyof PhoneEvents>(name: E, data: Ph
     ...bot, pc: onLaptop ? words.laptop : words.pc, pcId: pcs[onLaptop ? 1 : 0]!.id, next: nextOf(bot),
     sessionId: sessions.some((one) => one.id === session) ? session : null,
   });
+  /** The pretend PC's folders a bot may be made in: its open ones and its closed one. */
+  const places = () => [
+    ...sessions.filter((one) => one.agent && !one.pc && !one.worktreeOf && !one.bot).map(({ id, folder }) => ({ id, pc: words.pc, folder })),
+    ...closed.filter((one) => !one.worktreeOf).map(({ id, folder }) => ({ id, pc: words.pc, folder })),
+  ];
+  /** A new bot, checked as the PC checks one (the reasons are its codes); its jobs' times are the phone's words, or a request's own as it came. */
+  const addBot = (folder: string, fields: { name?: unknown; role?: unknown; executor?: unknown; jobs?: unknown }, asked?: Array<{ when: string; at?: When }>): string | undefined => {
+    const name = typeof fields.name === "string" ? fields.name.trim() : "";
+    if (!name) return "no_name: a bot needs a name";
+    if (typeof fields.role !== "string" || !fields.role.trim()) return "no_role: a bot needs a role";
+    if (bots.some((one) => !one.onLaptop && one.folder === folder && one.name === name)) return "same_name: another bot in this folder has this name";
+    const label = executors.find((one) => one.kind === fields.executor)?.label;
+    if (!label) return "unknown_executor";
+    const given = Array.isArray(fields.jobs) ? (fields.jobs as Array<{ when?: unknown; instructions?: unknown }>) : [];
+    if (given.length === 0) return "no_jobs: there is no job";
+    const jobs = given.map((job, i) => {
+      const when = typeof job.when === "string" ? wordsWhen(job.when) ?? asked?.find((one) => one.when === job.when)?.at : undefined;
+      return when && typeof job.instructions === "string" && job.instructions.trim() ? { id: `n${i + 1}`, when, text: job.instructions } : undefined;
+    });
+    if (jobs.some((job) => !job)) return "unsupported_schedule: use hourly, daily HH:MM, weekdays HH:MM or weekly DAY HH:MM";
+    const n = bots.length + 1;
+    bots.push({
+      id: `demo-new-${n}`, name, folder, executor: label, fresh: true, paused: false, state: "idle", session: `de0000000000${(0x100 + n).toString(16).padStart(4, "0")}`,
+      jobs: jobs as DemoBot["jobs"], runs: [], last: null, missed: null,
+    });
+    return undefined;
+  };
   /** A run: a few seconds of work, then done; the bot's session, if open, shows it working meanwhile. */
   const runBot = (bot: DemoBot, jobId: string | undefined) => {
     const job = bot.jobs.find((one) => one.id === jobId) ?? bot.jobs[0]!;
@@ -634,7 +680,34 @@ export function createDemo(emit: <E extends keyof PhoneEvents>(name: E, data: Ph
     if (at === "POST /api/answer") return fail(409, "stale");
     // The pretend PC keeps nothing outside its folders.
     if (at === "GET /api/outside") return fail(404, "file");
-    if (at === "GET /api/bots") return ok(at, { bots: bots.map(botView) });
+    if (at === "GET /api/bots") return ok(at, { bots: bots.map(botView), places: places(), executors });
+    if (at === "POST /api/bots/new") {
+      const fields = typeof body === "object" && body !== null ? (body as Unproven<typeof at>) : {};
+      const place = places().find((one) => one.id === fields.f);
+      if (!place) return fail(404, "folder");
+      const problem = addBot(place.folder, fields);
+      return problem ? fail(400, problem) : ok(at, { ok: true });
+    }
+    // The request waiting: answered once (the first answer counts), and waited on while the phone looks at it.
+    if (at === "POST /api/approval" || at === "POST /api/approval/seen") {
+      const fields = typeof body === "object" && body !== null ? (body as { id?: unknown; answer?: unknown; as?: unknown; name?: unknown; role?: unknown; executor?: unknown; jobs?: unknown }) : {};
+      const asked = approval && approval.until > Date.now() && fields.id === approval.id ? approval : undefined;
+      if (!asked) return fail(409, "gone");
+      if (at === "POST /api/approval/seen") {
+        asked.until = Math.max(asked.until, Date.now() + 10 * 60_000);
+        return ok(at, { ok: true });
+      }
+      if (fields.answer === "allowed" && fields.as === "bot") {
+        const problem = addBot(asked.folder, fields, asked.jobs);
+        if (problem) return fail(400, problem);
+      } else if (fields.answer !== "refused" && !(fields.answer === "allowed" && (fields.as === "schedule" || fields.as === "schedules"))) {
+        return fail(400, "answer");
+      }
+      // A schedule is kept nowhere the phone shows: the demo only lets the request go.
+      approval = undefined;
+      emit("state", state());
+      return ok(at, { ok: true });
+    }
     if (at === "POST /api/bots/run" || at === "POST /api/bots/pause" || at === "POST /api/bots/missed" || at === "POST /api/bots/open") {
       const fields = typeof body === "object" && body !== null ? (body as Unproven<"POST /api/bots/run"> & Unproven<"POST /api/bots/pause"> & Unproven<"POST /api/bots/missed">) : {};
       const bot = bots.find((one) => one.id === fields.id);

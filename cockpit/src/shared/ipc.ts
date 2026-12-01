@@ -964,6 +964,8 @@ export interface CockpitApi {
   onSessionAccount(handler: (key: string, agent: import("../agent/claude-accounts.ts").AccountAgent, account: string) => void): void;
   /** A folder's AI moves to its next account; `why` "auth" when its sign-in failed rather than its limit. */
   claudeSwitch(nodeId: string, repoId: string, why?: "limit" | "auth"): Promise<{ resume?: string; account: string } | { none: true }>;
+  /** The folder's AI onto the first account in its order not at its limit, the same conversation going on; none when already there. */
+  accountTop(nodeId: string, repoId: string): Promise<{ resume?: string; account: string } | { none: true }>;
   /** A picture saved as a file in that PC's temp: the clipboard's (another PC's terminal), or `bytes` of `type` (the chat's composer, this PC too). */
   pasteImage(nodeId: string, bytes?: Uint8Array, type?: string): Promise<{ ok: true; path: string } | { ok: false; error: string }>;
   /** Files dropped onto a session on another PC, copied into a new folder in its temp: their paths there. */
@@ -1012,6 +1014,8 @@ export interface CockpitApi {
   replyDialog(requestId: string, response: number): void;
   /** Main asks about an AI's schedule request in the app's own dialog, one at a time; main checks the reply again. */
   onApprovalRequest(handler: (ask: ApprovalAsk) => void): void;
+  /** That request was settled without this window (answered on the phone, or timed out): its dialog closes. */
+  onApprovalClosed(handler: (requestId: string) => void): void;
   replyApproval(requestId: string, reply: ApprovalReply): void;
   /** The person is editing that request: its wait starts again. */
   approvalEditing(requestId: string): void;
@@ -1209,6 +1213,7 @@ export const channels = {
   dialogReply: "dialog:reply",
   approvalRequest: "approval:request",
   approvalReply: "approval:reply",
+  approvalClosed: "approval:closed",
   approvalEditing: "approval:editing",
   sessionWorkflow: "workflow:session",
   handoffText: "workflow:handoff",
@@ -1242,6 +1247,7 @@ export const channels = {
   accountRename: "accounts:rename",
   accountRemove: "accounts:remove",
   claudeSwitch: "claude:switch",
+  accountTop: "account:top",
   llmKeyRemove: "llm:key-remove",
   llmKeyUnlock: "llm:key-unlock",
   llmKeyLock: "llm:key-lock",

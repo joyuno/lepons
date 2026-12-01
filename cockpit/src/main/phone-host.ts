@@ -9,7 +9,8 @@ import { toDataURL } from "qrcode";
 /** H, so the Lepons icon laid over the middle of a QR still leaves it readable. */
 export const QR_OPTIONS = { errorCorrectionLevel: "H", margin: 2 } as const;
 
-import { agents, isAgentKind, type Executor } from "../agent/agents.ts";
+import { agents, delegateAgents, isAgentKind, type Executor } from "../agent/agents.ts";
+import { parseWhen } from "../agent/schedule.ts";
 import { botProfilePath, type Bot } from "../agent/bots.ts";
 import { t } from "../i18n/i18n.ts";
 import { hashPassword, PhoneAuth } from "../phone/auth.ts";
@@ -20,7 +21,7 @@ import { askForm, formFits, hookForm } from "../phone/ask.ts";
 import { PHONE_EVENTS } from "../phone/contract.ts";
 import { phoneMayOpen, viewable } from "../phone/docs.ts";
 import { outsidePlaces, outsideSecret, printedIn, readOutside } from "../phone/outside.ts";
-import { DUPLICATE_PUSH_MS, EXPO_PUSH_URL, newlyStopped, newlyWaiting, pushGate, pushTitle, pushTokenGone, schedulePush, stopPush, waitingPush, waitingState, type Waiting } from "../phone/push.ts";
+import { approvalPush, DUPLICATE_PUSH_MS, EXPO_PUSH_URL, newlyStopped, newlyWaiting, pushGate, pushTitle, pushTokenGone, schedulePush, stopPush, waitingPush, waitingState, type Waiting } from "../phone/push.ts";
 import type { OutputRing } from "../phone/screen.ts";
 import { auditLine, createPhoneApi, sessionId, type PhoneApi, type PhoneDeps } from "../phone/server.ts";
 import { sessionCommands } from "../phone/suggest.ts";
@@ -30,7 +31,9 @@ import { relayBridge } from "../relay/bridge.ts";
 import { RelayClient, type RelaySocket, type RelayStatus } from "../relay/client.ts";
 import { DEFAULT_SERVER, encodeQr, generateKeyPair, keyPairFromPrivate, newPairingSecret, newRoomId, validServer, type KeyPair } from "../relay/protocol.ts";
 import type { Session } from "../session/state.ts";
-import { botOfKey, channels, machineLabel, sessionKey, type BotRow, type NodeConfig, type PhoneAnswerResult, type PhoneAskForm, type PhoneSession, type PhoneSettingsView, type SessionWorkflowResult } from "../shared/ipc.ts";
+import type { ApprovalAsk } from "../shared/approval.ts";
+import type { PhoneApproval, PhoneApprovalAnswer } from "../phone/contract.ts";
+import { botOfKey, channels, machineLabel, sessionKey, type BotRow, type ScheduleDone, type NodeConfig, type PhoneAnswerResult, type PhoneAskForm, type PhoneSession, type PhoneSettingsView, type SessionWorkflowResult } from "../shared/ipc.ts";
 import { pcState } from "../shared/status.ts";
 import type { agentAccounts } from "./setup-info.ts";
 import { openSecret, PhoneStore, sealSecret, type NodeStore, type SecretBox } from "./stores.ts";
@@ -66,6 +69,14 @@ export interface PhoneHostDeps {
     settleMissed(id: string, run: boolean): Promise<void>;
     /** Opens the bot's session (one open per session at a time: index.ts openOrRestart). */
     open(bot: Bot): Promise<unknown>;
+    /** A bot made on the phone, the phone having asked: as the 자동화 form saves one, with no question on this PC. */
+    create(form: { nodeId: string; repoId: string; name: string; role: string; executor: string; jobs: Array<{ when: string; instructions: string }> }): Promise<ScheduleDone>;
+  };
+  /** The AI requests waiting for a yes (main/approval.ts's line): the one on screen, and the phone's answer or look at it. */
+  approvals: {
+    current(): ApprovalAsk | undefined;
+    reply(requestId: string, raw: unknown): boolean;
+    seen(requestId: string): boolean;
   };
   /** Takes folders off the list, unasked: the asking was done where this was called from. */
 }
@@ -86,6 +97,10 @@ export interface PhoneHost {
   stop(): void;
   /** A scheduled run's result to the paired phone (schedulePush). */
   scheduleRan(id: string, title: string, body: string): void;
+  /** The request on screen came or went: the phone's state again, and a push for a new one. */
+  approvalChanged(): void;
+  /** A phone is paired and let in, so it may answer a request too (from its 봇 tab, pushed or not). */
+  phonePaired(): boolean;
   /** 숨김 폴더 보기: dot-named files and folders listed too, all but the secret ones (docs.ts hiddenAllowed). */
   showHidden(): boolean;
   /**
@@ -102,6 +117,35 @@ export interface TwoFactor {
   check(code: string): boolean;
   /** A confirmed key was replaced: what it guarded was opened under a key that may not be the owner's. */
   onRenew(listener: () => void): void;
+}
+
+/** An AI's request as the phone shows it: the folder's name, not its path; each job's time read where the PC reads it. */
+export function phoneApproval(ask: ApprovalAsk): PhoneApproval {
+  const jobs = ask.kind === "bot" ? ask.jobs : [{ when: ask.when, instructions: ask.instructions }];
+  return {
+    id: ask.requestId, kind: ask.kind, editing: ask.kind === "bot" && ask.editing, source: ask.source, pc: ask.machine,
+    folder: ask.folder.split(/[\\/]/).filter(Boolean).pop() ?? ask.folder,
+    name: ask.name, executor: ask.executor, executors: delegateAgents.map((kind) => ({ kind, label: agents[kind].label })),
+    role: ask.kind === "bot" ? ask.role : "",
+    jobs: jobs.map((job) => {
+      const read = parseWhen(job.when);
+      return { ...("id" in job && job.id ? { id: job.id } : {}), when: job.when, ...(read.ok ? { at: read.when } : {}), instructions: job.instructions };
+    }),
+    canBot: ask.kind === "schedule" && ask.canBot, canSchedule: ask.kind === "bot" && ask.canSchedule,
+    notes: ask.kind === "bot" ? ask.notes : ask.precheck ? [t("schedule.askPrecheck", { command: ask.precheck }).trim()] : [],
+    until: ask.until,
+  };
+}
+
+/** The phone's answer in the shape the PC's dialog sends (approval.ts replyOf shapes and checks it, as it does the dialog's). */
+export function approvalRaw(answer: PhoneApprovalAnswer): unknown {
+  if (answer?.answer !== "allowed") return { answer: "refused" };
+  const jobs: unknown[] = Array.isArray(answer.jobs) ? answer.jobs : [];
+  if (answer.as === "schedule") {
+    const job = (typeof jobs[0] === "object" && jobs[0] !== null ? jobs[0] : {}) as Record<string, unknown>;
+    return { answer: "allowed", as: "schedule", name: answer.name, when: job.when, instructions: job.instructions };
+  }
+  return { answer: "allowed", as: answer.as, name: answer.name, executor: answer.executor, role: answer.role, jobs };
 }
 
 /** The phone side of the app: pushes, what a phone may read, pairing and the relay link, and their IPC handlers. */
@@ -127,6 +171,11 @@ export function startPhoneHost(deps: PhoneHostDeps): PhoneHost {
   let usedStep = -1;
   let twoFactorMisses = 0;
   let twoFactorLockedUntil = 0;
+  const twoFactorMiss = () => {
+    if (++twoFactorMisses < TWO_FACTOR_TRIES) return;
+    twoFactorMisses = 0;
+    twoFactorLockedUntil = Date.now() + TWO_FACTOR_LOCK_MS;
+  };
   /** Told when a key whose code was typed back is replaced. */
   const renewed = new Set<() => void>();
   const phoneAuth = new PhoneAuth(phone.get().sessions, (sessions) => phone.set({ sessions }));
@@ -234,6 +283,8 @@ export function startPhoneHost(deps: PhoneHostDeps): PhoneHost {
    * folder or agent output. Failures are only logged; a token Expo calls
    * DeviceNotRegistered is dropped.
    */
+  /** The request a push last went out for: one push a request, however often the state changes. */
+  let pushedApproval: string | undefined;
   const pushTo = (): string | undefined => phone.get().allowed === true ? phone.get().relay?.phone?.pushToken : undefined;
   const sendPush = async (to: string, sent: { data: Record<string, unknown> }): Promise<boolean> => {
     try {
@@ -617,6 +668,17 @@ export function startPhoneHost(deps: PhoneHostDeps): PhoneHost {
         ...(showHidden() ? { profile: botProfilePath(bot.folder, bot.name).slice(bot.folder.length + 1) } : {}),
       };
     }),
+    executors: () => delegateAgents.map((kind) => ({ kind, label: agents[kind].label })),
+    newBot: async (nodeId, repoId, bot) => {
+      const saved = await deps.bots.create({ nodeId, repoId, ...bot });
+      return saved.ok ? { ok: true } : { ok: false, error: saved.error };
+    },
+    approval: () => {
+      const ask = deps.approvals.current();
+      return ask ? phoneApproval(ask) : undefined;
+    },
+    answerApproval: (answer) => deps.approvals.reply(answer.id, approvalRaw(answer)),
+    seeApproval: (id) => deps.approvals.seen(id),
     runBot: (id, jobId) => deps.bots.run(id, jobId),
     pauseBot: (id, paused) => deps.bots.pause(id, paused),
     settleMissed: (id, run) => deps.bots.settleMissed(id, run),
@@ -795,9 +857,15 @@ export function startPhoneHost(deps: PhoneHostDeps): PhoneHost {
   });
   // A bad scan is caught here, not at the phone's login. No last-step note: the
   // same code still opens the phone a moment later, its replay check being the login's.
+  // Its misses count with twoFactor.check's: five and both stop listening for five minutes.
   ipcMain.handle(channels.phoneTotpCheck, (_event, code: unknown) => {
+    if (Date.now() < twoFactorLockedUntil) return false;
     const secret = totpSecret();
-    if (secret === undefined || typeof code !== "string" || matchTotp(secret, code, Date.now()) === undefined) return false;
+    if (secret === undefined || typeof code !== "string" || matchTotp(secret, code, Date.now()) === undefined) {
+      twoFactorMiss();
+      return false;
+    }
+    twoFactorMisses = 0;
     phone.set({ totpUnconfirmed: undefined });
     void syncPhone();
     return true;
@@ -853,6 +921,20 @@ export function startPhoneHost(deps: PhoneHostDeps): PhoneHost {
       const to = pushTo();
       if (to !== undefined) void sendPush(to, schedulePush(to, id, title, body));
     },
+    approvalChanged: () => {
+      api.changed();
+      const ask = deps.approvals.current();
+      if (!ask || ask.requestId === pushedApproval) return;
+      const to = pushTo();
+      if (to === undefined) return;
+      // Marked once it goes: a phone that gets its push token a moment later still hears of this one.
+      pushedApproval = ask.requestId;
+      // Names only, as every push: the folder and the PC, and a fixed line; what the AI asked stays on the screens.
+      const folder = ask.folder.split(/[\\/]/).filter(Boolean).pop() ?? ask.folder;
+      void sendPush(to, approvalPush(to, pushTitle(folder, undefined, ask.machine), t(ask.kind === "bot" ? "approval.pushBot" : "approval.pushSchedule")));
+    },
+    // Paired and let in: it sees the request on its 봇 tab whether or not it takes pushes.
+    phonePaired: () => phone.get().allowed === true && phone.get().relay?.phone !== undefined,
     twoFactor: {
       ready: () => phoneView().totpReady,
       // Five wrong codes and it stops listening for five minutes: six digits are few, and the window asking may not be the owner's.
@@ -861,10 +943,7 @@ export function startPhoneHost(deps: PhoneHostDeps): PhoneHost {
         const secret = totpSecret();
         const step = secret === undefined || !phoneView().totpReady ? undefined : matchTotp(secret, code.replace(/\s/g, ""), Date.now());
         if (step === undefined || step <= usedStep) {
-          if (++twoFactorMisses >= TWO_FACTOR_TRIES) {
-            twoFactorMisses = 0;
-            twoFactorLockedUntil = Date.now() + TWO_FACTOR_LOCK_MS;
-          }
+          twoFactorMiss();
           return false;
         }
         twoFactorMisses = 0;

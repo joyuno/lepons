@@ -10,7 +10,7 @@ import { t } from "@/i18n";
 import { ms, useLive } from "@/motion";
 import { linkWord } from "@/phone/link";
 import { badgePops, POP_PEAK, thereAndBack } from "@/phone/motion";
-import { tappedList, tappedPc, tappedSession } from "@/push";
+import { tappedBots, tappedList, tappedPc, tappedSession } from "@/push";
 import { saveScheme } from "@/store";
 import { DemoBadge, font, Lamp, size, space, useTheme } from "@/ui";
 
@@ -48,13 +48,14 @@ export default function TabsLayout() {
       router.push({ pathname: "/session/[id]", params: { id: pending } });
     }
   }, [pending, c.phone]);
-  // A tapped push opens its session, or the sessions tab when it names none; once signed in (here, under the tabs).
+  // A tapped push opens its session, or the sessions tab when it names none (the 봇 tab for an AI's request); once signed in (here, under the tabs).
   // One from another paired PC moves there first (an older PC names none: this one is meant).
   useEffect(() => {
     if (!ready) return;
     const open = (response: Notifications.NotificationResponse | null) => {
       const id = tappedSession(response);
       const list = tappedList(response);
+      const bots = tappedBots(response);
       const pc = tappedPc(response);
       Notifications.clearLastNotificationResponse();
       const c = now.current;
@@ -62,10 +63,12 @@ export default function TabsLayout() {
         void c.switchPc(pc);
         if (id !== undefined) setPending(id);
         else if (list) router.navigate("/sessions");
+        else if (bots) router.navigate("/bots");
         return;
       }
       if (id !== undefined) router.push({ pathname: "/session/[id]", params: { id } });
       else if (list) router.navigate("/sessions");
+      else if (bots) router.navigate("/bots");
     };
     open(Notifications.getLastNotificationResponse());
     const sub = Notifications.addNotificationResponseReceivedListener(open);

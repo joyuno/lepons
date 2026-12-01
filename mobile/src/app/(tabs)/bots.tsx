@@ -2,7 +2,7 @@ import { router } from "expo-router";
 import { SymbolView } from "expo-symbols";
 import { Pressable, RefreshControl, Text, View } from "react-native";
 
-import { BotNote, Chip, MissedBox, useBotActions, useBots, when } from "@/bots-ui";
+import { Approval, BotNote, Chip, MissedBox, useBotActions, useBots, when } from "@/bots-ui";
 import { useConnection } from "@/connection";
 import { fmt, t } from "@/i18n";
 import { LinkNotice, useStillLoading } from "@/link-notice";
@@ -14,12 +14,13 @@ const open = (bot: PhoneBot) => router.push({ pathname: "/bot/[id]", params: { i
 
 /**
  * 봇: the bots made in the PC's 자동화 view, what today holds for them, and each one's next run and last result.
- * A missed run is settled here; the rest is on a bot's own page.
+ * A missed run is settled here; the rest is on a bot's own page. An AI's request to make a bot or a schedule is answered
+ * at the top, and a bot can be made here too (a PC new enough sends where it may go).
  */
 export default function Bots() {
   const c = useConnection();
   const { c: p, s } = useTheme();
-  const { bots, status, savedAt, reading, refresh } = useBots();
+  const { bots, status, savedAt, reading, refresh, places } = useBots();
   const act = useBotActions(refresh);
   const loading = useStillLoading() || reading;
   const refreshing = <RefreshControl refreshing={false} onRefresh={() => { c.refresh(); void refresh(); }} tintColor={p.muted} />;
@@ -30,7 +31,14 @@ export default function Bots() {
       <View style={{ flexDirection: "row", alignItems: "center", gap: space.sm }}>
         {c.demo ? <Text style={[s.dim, { flex: 1, color: p.live }]}>{t.demoBanner}</Text> : <View style={{ flex: 1 }} />}
         {bots?.length ? <Text style={[s.dim, { fontSize: size.footnote }]}>{fmt(t.botsCount, { n: bots.length })}</Text> : null}
+        {places?.length && c.canAsk ? (
+          <Pressable accessibilityRole="button" accessibilityLabel={t.botNewTitle} hitSlop={4} onPress={() => router.push("/bot/new")}
+            style={({ pressed }) => ({ minHeight: 44, justifyContent: "center", opacity: pressed ? 0.5 : 1 })}>
+            <Text style={{ ...font.semibold, fontSize: size.sub, color: p.link }}>{t.botNew}</Text>
+          </Pressable>
+        ) : null}
       </View>
+      <Approval approval={c.phone?.approval} refresh={refresh} />
       {status === "old" ? <Text style={s.empty}>{t.botsOld}</Text>
         : !bots ? status === "failed" && c.canAsk ? <Text style={s.empty}>{t.botsFailed}</Text> : !loading ? <Text style={s.empty}>{t.noSavedYet}</Text> : (
           <View accessible accessibilityLabel={t.loadingList} style={{ gap: space.lg }}>

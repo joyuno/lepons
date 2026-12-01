@@ -5,7 +5,7 @@ import type { PcState } from "../shared/status.ts";
 import { answersOf } from "./answer.ts";
 import { passwordMatches, type PhoneAuth } from "./auth.ts";
 import type { CommandSuggestion } from "./suggest.ts";
-import type { AccountState, PhoneBot, PhoneEvent, PhoneEvents, PhoneFailure, PhoneRoute, PhoneScreen, PhoneSessionView, PhonePc, PhoneState, PhoneUsage, PhoneUsageWindow, QueryName, ReplyOf, Unproven } from "./contract.ts";
+import type { AccountState, PhoneApproval, PhoneApprovalAnswer, PhoneBot, PhoneEvent, PhoneExecutor, PhoneNewBot, PhoneEvents, PhoneFailure, PhoneRoute, PhoneScreen, PhoneSessionView, PhonePc, PhoneState, PhoneUsage, PhoneUsageWindow, QueryName, ReplyOf, Unproven } from "./contract.ts";
 import { extensionOf, safePath, viewTypes, type PhoneFileEntry } from "./docs.ts";
 import { validPushToken } from "./push.ts";
 import { inputFor } from "./input.ts";
@@ -132,6 +132,16 @@ export interface PhoneDeps {
   settleMissed(id: string, run: boolean): Promise<void>;
   /** Opens the bot's session on its PC unless it is running, as 세션으로 가기 does. */
   openBot(id: string): void;
+  /** The AIs a bot may run, for the phone's 봇 만들기. */
+  executors(): PhoneExecutor[];
+  /** A bot made on the phone, which asked its own question: saved as the PC's form saves one. The PC's reason when it is not. */
+  newBot(nodeId: string, repoId: string, bot: Omit<PhoneNewBot, "f">): Promise<{ ok: true } | { ok: false; error: string }>;
+  /** The AI request waiting for a yes on this PC (main/approval.ts), as the phone shows it. */
+  approval(): PhoneApproval | undefined;
+  /** The phone's answer to that request; false when it is no longer the one waiting. */
+  answerApproval(answer: PhoneApprovalAnswer): boolean;
+  /** The phone is looking at it: the PC waits on, as while its own dialog is edited. False when it is no longer waiting. */
+  seeApproval(id: string): boolean;
 }
 
 /** One bot as main hands it over: the 자동화 view's row of it (index.ts botRow), and where it is. botView makes the phone's PhoneBot of it. */
@@ -313,7 +323,12 @@ export function createPhoneApi(deps: PhoneDeps, auth: PhoneAuth, now: () => numb
     pcs: pcList().map(({ id, label, state }): PhonePc => ({ id, label, state })),
     folders: closedFolders().map(({ id, pc, folder, worktreeOf }) => ({ id, pc, folder, ...(worktreeOf === undefined ? {} : { worktreeOf }) })),
     ...(usage.length > 0 ? { usage } : {}),
+    ...withApproval(),
   });
+  const withApproval = (): { approval?: PhoneApproval } => {
+    const approval = deps.approval();
+    return approval ? { approval } : {};
+  };
   /** Registered folders whose AI session (sessionKey's "<node>::<repo>") is not in the list. */
   const closedFolders = () => {
     const open = new Set(deps.sessions().map((session) => session.key));
@@ -658,7 +673,34 @@ export function createPhoneApi(deps: PhoneDeps, auth: PhoneAuth, now: () => numb
     // The 봇 tab: the 자동화 view's list and its buttons, by the bot's id.
     if (at === "GET /api/bots") {
       const open = new Set(deps.sessions().map((session) => session.key));
-      return ok(at, { bots: deps.bots().map((source) => botView(source, open.has(source.key))) });
+      const places = deps.folders().map(({ nodeId, repoId, pc, folder, worktreeOf }) => ({ id: sessionId(`${nodeId}::${repoId}`), pc, folder, ...(worktreeOf === undefined ? {} : { worktreeOf }) }));
+      return ok(at, { bots: deps.bots().map((source) => botView(source, open.has(source.key))), places, executors: deps.executors() });
+    }
+    if (at === "POST /api/bots/new") {
+      const fields = (body ?? {}) as Unproven<"POST /api/bots/new">;
+      const folder = typeof fields.f === "string" ? deps.folders().find((one) => sessionId(`${one.nodeId}::${one.repoId}`) === fields.f) : undefined;
+      if (!folder) return fail(404, "folder");
+      const text = (value: unknown, max: number) => (typeof value === "string" && value.length <= max ? value : undefined);
+      const jobs = Array.isArray(fields.jobs) && fields.jobs.length <= 20
+        ? fields.jobs.map((job: unknown) => {
+          const { when, instructions } = (typeof job === "object" && job !== null ? job : {}) as Record<string, unknown>;
+          const w = text(when, 100);
+          const i = text(instructions, 4000);
+          return w === undefined || i === undefined ? undefined : { when: w, instructions: i };
+        })
+        : undefined;
+      const name = text(fields.name, 100);
+      const role = text(fields.role, 4000);
+      const executor = text(fields.executor, 40);
+      if (name === undefined || role === undefined || executor === undefined || !jobs || jobs.some((job) => job === undefined)) return fail(400, "bad bot");
+      const saved = await deps.newBot(folder.nodeId, folder.repoId, { name, role, executor, jobs: jobs as Array<{ when: string; instructions: string }> });
+      return saved.ok ? ok(at, { ok: true }) : fail(400, saved.error);
+    }
+    if (at === "POST /api/approval" || at === "POST /api/approval/seen") {
+      const id = (body as { id?: unknown } | undefined)?.id;
+      if (typeof id !== "string") return fail(400, "bad id");
+      if (at === "POST /api/approval/seen") return deps.seeApproval(id) ? ok(at, { ok: true }) : fail(409, "gone");
+      return deps.answerApproval(body as PhoneApprovalAnswer) ? ok(at, { ok: true }) : fail(409, "gone");
     }
     if (at === "POST /api/bots/run" || at === "POST /api/bots/pause" || at === "POST /api/bots/missed" || at === "POST /api/bots/open") {
       if (body === "bad") return fail(400, "body");

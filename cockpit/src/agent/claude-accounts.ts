@@ -37,16 +37,33 @@ export interface ClaudeAccounts {
   logins?: string[];
   /** Until when (epoch ms) an account is at its limit, or its sign-in failed: skipped until then. */
   spent?: Record<string, number>;
+  /** Each PC's own login is left out of the order -- only while another account is there to use. */
+  noDefault?: boolean;
+  /** Logins of their own signed in on this PC, as read now (never kept): their sign-in file is in their folder. */
+  signedIn?: string[];
 }
 
-/** Whether an id is a login of its own, not a token or the PC's login. */
-export const isLoginAccount = (id: string): boolean => id.startsWith("login-");
+/**
+ * The file an AI keeps its sign-in in, inside its config folder: there once someone has signed in. Claude on a Mac
+ * keeps it in the Keychain instead, and Grok's is not known, so for those no login reads as signed in.
+ */
+export const SIGN_IN_FILE: Partial<Record<AccountAgent, string>> = { claude: ".credentials.json", codex: "auth.json" };
 
-/** The order as kept, less accounts since removed, with ones added since at the end; the PC's own login always in it. */
-export function claudeOrder(kept: readonly string[] | undefined, others: readonly string[]): string[] {
-  const known = new Set([DEFAULT_LOGIN, ...others]);
+/**
+ * Whether an id is a login of its own, not a token or the PC's login: only as Lepons makes them (llm-host), so one
+ * written into the settings by hand never names a folder to make, sign in to, or remove elsewhere.
+ */
+export const isLoginAccount = (id: string): boolean => /^login-[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(id);
+
+/**
+ * The order as kept, less accounts since removed, with ones added since at the end. The PC's own login is in it
+ * unless `noDefault`, and always when there is no other: an order is never empty.
+ */
+export function claudeOrder(kept: readonly string[] | undefined, others: readonly string[], noDefault = false): string[] {
+  const all = noDefault && others.length > 0 ? [...others] : [DEFAULT_LOGIN, ...others];
+  const known = new Set(all);
   const order = [...new Set((kept ?? []).filter((id) => known.has(id)))];
-  return [...order, ...[DEFAULT_LOGIN, ...others].filter((id) => !order.includes(id))];
+  return [...order, ...all.filter((id) => !order.includes(id))];
 }
 
 /** Accounts still at their limit at `now`. */

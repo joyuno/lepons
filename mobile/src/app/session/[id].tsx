@@ -8,6 +8,7 @@ import { ActivityIndicator, Alert, AppState, FlatList, Image, Keyboard, Keyboard
 import { SafeAreaView, useSafeAreaInsets } from "react-native-safe-area-context";
 
 import { pick, previewPicked, upload, type Picked } from "@/attach";
+import { ApprovalBanner } from "@/bots-ui";
 import { shownUploads, splitUploads, uploadedName, withUploads } from "@/phone/attachments";
 import type { Connection } from "@/connection";
 import { useConnection, useTermSize } from "@/connection";
@@ -352,6 +353,8 @@ export default function SessionScreen() {
         </View>
       </View>
       <View style={{ paddingHorizontal: space.lg }}><LinkNotice savedAt={sub === "chat" ? chatSavedAt : undefined} /></View>
+      {/* An AI asks to make a bot or a schedule: answered on the 봇 tab. */}
+      {c.phone?.approval ? <View style={{ paddingHorizontal: space.lg, paddingTop: space.sm }}><ApprovalBanner approval={c.phone.approval} /></View> : null}
       <KeyboardAvoidingView style={{ flex: 1 }} behavior="padding">
         {c.phone && !session ? <Text style={s.empty}>{params.opening && !openGaveUp ? t.sessionOpening : params.opening ? t.openFolderFailed : t.sessionGone}</Text> : null}
         {sub === "chat" ? <PathOpen.Provider value={openPath}><ChatView key={id} id={id} flow={flow} loading={loading} working={session?.mood === "working"} statusLine={statusLine} limit={limit} refresh={refreshControl} loadOlder={loadOlder} /></PathOpen.Provider> : null}

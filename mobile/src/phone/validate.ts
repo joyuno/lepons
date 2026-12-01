@@ -1,7 +1,7 @@
 import { modeLine, ruleLine } from "./status.ts";
 import {
   accountStates, moods, pcStates, stepKinds,
-  type AccountState, type AgentUsage, type CommandSuggestion, type PcAccounts, type PhoneBot, type PhoneState, type PhoneSubagent, type PhoneSummary, type UsageWindow, type When, type WorkflowItem,
+  type AccountState, type AgentUsage, type CommandSuggestion, type PcAccounts, type PhoneApproval, type PhoneBot, type PhoneExecutor, type PhoneFolder, type PhoneJob, type PhoneState, type PhoneSubagent, type PhoneSummary, type UsageWindow, type When, type WorkflowItem,
 } from "./types.ts";
 
 /**
@@ -145,12 +145,44 @@ export function stateOf(data: unknown): PhoneState | undefined {
       : undefined);
   const usage = list(data.usage, 10, usageOf);
   // A bad folder is dropped; a PC older than the route sends none.
-  const folders = list(data.folders, 1000, (f) =>
-    isObj(f) && hexId(f.id) && str(f.pc, 200) && str(f.folder, 500) ? { id: f.id, pc: f.pc, folder: f.folder, ...(str(f.worktreeOf, 500) ? { worktreeOf: f.worktreeOf } : {}) } : undefined);
-  return sessions && pcs ? { sessions, pcs, ...(folders?.length ? { folders } : {}), ...(usage?.length ? { usage } : {}) } : undefined;
+  const folders = list(data.folders, 1000, folderOf);
+  return sessions && pcs ? { sessions, pcs, ...(folders?.length ? { folders } : {}), ...(usage?.length ? { usage } : {}), ...approvalOf(data.approval) } : undefined;
 }
 
 const hexId = (id: unknown): id is string => str(id, 64) && /^[0-9a-f]{16}$/.test(id);
+const folderOf = (f: unknown): PhoneFolder | undefined =>
+  isObj(f) && hexId(f.id) && str(f.pc, 200) && str(f.folder, 500) ? { id: f.id, pc: f.pc, folder: f.folder, ...(str(f.worktreeOf, 500) ? { worktreeOf: f.worktreeOf } : {}) } : undefined;
+const executorOf = (e: unknown): PhoneExecutor | undefined => (isObj(e) && named(e.kind) && str(e.kind, 100) && str(e.label, 100) ? { kind: e.kind, label: e.label } : undefined);
+
+/** A role or a job's instructions: the PC takes 4000 characters (MAX_SCHEDULE_TEXT), here in UTF-16 units with room. */
+const LONG = 16_000;
+/** A job as a request carries it; a time the phone cannot read loses only its reading (the phone shows `when` as sent). */
+const jobOf = (j: unknown): PhoneJob | undefined => {
+  if (!isObj(j) || !str(j.when, 200) || !str(j.instructions, LONG) || !optStr(j.id, 64)) return undefined;
+  const at = j.at === undefined ? undefined : whenOf(j.at);
+  return { ...(j.id === undefined ? {} : { id: j.id as string }), when: j.when, ...(at ? { at } : {}), instructions: j.instructions };
+};
+/**
+ * The AI's request waiting on the PC, all or nothing: one bad part drops it (the PC's own dialog still answers it),
+ * so the phone never answers with a job left out.
+ */
+function approvalOf(a: unknown): { approval?: PhoneApproval } {
+  if (!isObj(a) || !str(a.id, 100) || !/^[\w-]+$/.test(a.id) || (a.kind !== "bot" && a.kind !== "schedule") || typeof a.editing !== "boolean") return {};
+  if (!str(a.source, 500) || !str(a.pc, 200) || !str(a.folder, 500) || !str(a.name, 500) || !str(a.executor, 100) || !str(a.role, LONG)) return {};
+  if (typeof a.canBot !== "boolean" || typeof a.canSchedule !== "boolean" || !time(a.until)) return {};
+  if (!Array.isArray(a.executors) || a.executors.length > 20 || !Array.isArray(a.jobs) || a.jobs.length === 0 || a.jobs.length > 50) return {};
+  if (!Array.isArray(a.notes) || a.notes.length > 20 || !a.notes.every((note) => str(note, 2000))) return {};
+  const executors = (a.executors as unknown[]).map(executorOf);
+  const jobs = (a.jobs as unknown[]).map(jobOf);
+  if (executors.includes(undefined) || jobs.includes(undefined)) return {};
+  return {
+    approval: {
+      id: a.id, kind: a.kind, editing: a.editing, source: a.source, pc: a.pc, folder: a.folder, name: a.name, executor: a.executor,
+      executors: executors as PhoneExecutor[], role: a.role, jobs: jobs as PhoneJob[], canBot: a.canBot, canSchedule: a.canSchedule,
+      notes: [...(a.notes as string[])], until: a.until,
+    },
+  };
+}
 
 /** A bad window is dropped, and an agent left with none. */
 const windowOf = (w: unknown): UsageWindow | undefined =>
@@ -316,4 +348,12 @@ export function botsOf(body: unknown): PhoneBot[] | undefined {
       state: b.state as PhoneBot["state"], next, last, missed, jobs, runs, ...profile, sessionId,
     };
   });
+}
+
+/** /api/bots' other parts: the folders a bot may be made in and the AIs it may run; each absent from an older PC, a bad one dropped. */
+export function botPlacesOf(body: unknown): { places?: PhoneFolder[]; executors?: PhoneExecutor[] } {
+  if (!isObj(body)) return {};
+  const places = list(body.places, 1000, folderOf);
+  const executors = list(body.executors, 20, executorOf);
+  return { ...(places ? { places } : {}), ...(executors ? { executors } : {}) };
 }

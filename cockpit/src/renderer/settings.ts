@@ -1,7 +1,7 @@
 import type { t as translate } from "../i18n/i18n.ts";
 import { formatDate } from "../i18n/i18n.ts";
 import type { PcState } from "../shared/status.ts";
-import type { AgentAccount, PhoneSettingsView, SettingsAction, SettingsInfo } from "../shared/ipc.ts";
+import type { AgentAccount, LlmSaved, PhoneSettingsView, SettingsAction, SettingsInfo } from "../shared/ipc.ts";
 import type { TokenStats } from "../agent/token-stats.ts";
 import { compactTokens, modelLabel, modelStacks, modelTotals, NAMED_MODELS, tokenDates, tokenTotals, usdCeiling, usdDays, usdText, usdTick } from "./token-totals.ts";
 import { agentKinds, agents, type AgentKind } from "../agent/agents.ts";
@@ -13,7 +13,7 @@ import { FONT_FAMILIES, FONT_SIZE, SETTINGS_GROUPS, settingsTabs, tabSections, t
 import { isLlmPlatform, LLM_PLATFORMS, type LlmPlatform } from "../agent/local-llm.ts";
 import type { LlmKey } from "../main/llm-keys.ts";
 import { agentLogos, platformLogos } from "./agent-logos.ts";
-import { DEFAULT_LOGIN, isLoginAccount, LOGIN_AGENTS, moveAccount, TOKEN_KIND, tokenDaysLeft, type AccountAgent, type ClaudeAccounts } from "../agent/claude-accounts.ts";
+import { DEFAULT_LOGIN, firstReady, isLoginAccount, LOGIN_AGENTS, moveAccount, spentNow, TOKEN_KIND, tokenDaysLeft, type AccountAgent, type ClaudeAccounts } from "../agent/claude-accounts.ts";
 import { buttons, line } from "./automation.ts";
 
 /**
@@ -28,6 +28,10 @@ interface SettingsDeps {
   currentLocale(): string;
   themeChoice(): ThemeChoice;
   setThemeChoice(choice: ThemeChoice): void;
+  /** How many open sessions of that AI run on another account than `top`. */
+  offTop(agent: AccountAgent, top: string): number;
+  /** Moves them onto `top`, the same conversation going on: now, or once a working one's turn is over. */
+  moveAllToTop(agent: AccountAgent, top: string): { now: number; later: number };
   /** Claude, Codex and OpenCode sessions open as a chat over their terminal, unless switched by hand in the pane. */
   chatView(): boolean;
   setChatView(on: boolean): void;
@@ -81,6 +85,19 @@ let current: SettingsTab | undefined;
 let accountsPc: string | undefined;
 /** What the AI accounts tab found per PC, kept until 다시 확인 or the window closes: lamps redraw it often. */
 const checked = new Map<string, Promise<AgentAccount[]>>();
+/** Each PC's last answer to that check: drawn at once while the next is asked, so the panel keeps its height. */
+const checkedSeen = new Map<string, AgentAccount[]>();
+/** Each AI's accounts and the keys as last read (accountsPanel): drawn at once on the next draw. */
+const accountsSeen = new Map<AccountAgent, [ClaudeAccounts, LlmSaved]>();
+/**
+ * Per AI, an order dragged or arrowed into place and not yet applied: shown, but nothing uses it -- new sessions,
+ * a limit's next account, open sessions -- until 적용. Closing the window lets it go.
+ */
+const drafts = new Map<AccountAgent, string[]>();
+/** Per AI, the line saying working sessions move once their turn is over (accountsPanel's button). */
+const movingLater = new Map<AccountAgent, string>();
+/** 내 API 키 as last read, for the same reason. */
+let keysSeen: [LlmSaved, PhoneSettingsView] | undefined;
 /** The remote PC rows opened to show their details; kept across redraws. */
 const openRemotes = new Set<string>();
 let tokens: TokenStats | undefined;
@@ -103,6 +120,8 @@ dialog.addEventListener("click", (event) => {
 dialog.addEventListener("close", () => {
   current = undefined;
   checked.clear();
+  // An order moved but not applied is let go with the window.
+  drafts.clear();
   tokens = undefined;
   tokensLoading = false;
   tokensFailed = false;
@@ -126,11 +145,31 @@ export function openSettings(tab?: SettingsTab): void {
 /** Redraws the tabs that show remote PCs' lamps, if one is shown, as they change -- not under an open menu. */
 export function remotesChanged(): void {
   if (!dialog.open || (current !== "remotes" && current !== "agents")) return;
-  if (closeMenu) heldRedraw = true;
+  if (closeMenu || typing()) heldRedraw = true;
   else render();
 }
-/** A lamp changed under an open menu; drawn when the menu closes. */
+/** A session's account changed: the AI 계정 tab's "열린 세션 N개" button and note follow, if it is the one shown. */
+export function accountsChanged(): void {
+  if (!dialog.open || current !== "agents") return;
+  if (closeMenu || typing()) heldRedraw = true;
+  else render();
+}
+/** A lamp changed under an open menu, or while a field was typed in; drawn when the menu closes or the field is left. */
 let heldRedraw = false;
+/** A text field in the panel has the focus: drawing the panel again would take what is typed there. */
+const typing = (): boolean => {
+  const active = document.activeElement;
+  return active instanceof HTMLInputElement && active.type !== "checkbox" && active.type !== "radio" && panel.contains(active);
+};
+panel.addEventListener("focusout", () => {
+  // After the focus has moved: to another field, it waits on.
+  setTimeout(() => {
+    if (heldRedraw && !closeMenu && !typing()) {
+      heldRedraw = false;
+      render();
+    }
+  });
+});
 
 /** The phone tab follows the relay link -- not while its server field is being typed in. */
 export function phoneChanged(): void {
@@ -143,6 +182,9 @@ export function phoneChanged(): void {
 export function refreshSettings(): void {
   if (dialog.open) openSettings();
 }
+
+/** The tab render() last drew. */
+let lastShown: SettingsTab | undefined;
 
 function render(): void {
   if (!deps || !info) return;
@@ -188,7 +230,11 @@ function render(): void {
       box.append(subLine(t(`settings.${section}.sub`)), ...panels[section](deps!, info!));
       return box;
     });
+  // Drawn again in place (a click's change), it stays scrolled where it was; another tab starts at the top.
+  const top = shown === lastShown ? panel.scrollTop : 0;
+  lastShown = shown;
   panel.replaceChildren(title, ...body);
+  panel.scrollTop = top;
   if (focused) panel.querySelector<HTMLElement>(`[data-focus="${CSS.escape(focused)}"]`)?.focus();
 }
 
@@ -576,11 +622,38 @@ let keyFormPlatform: LlmKey["platform"] | undefined;
 function accountsPanel(deps: SettingsDeps, agent: AccountAgent): HTMLElement[] {
   const { t, pcs, runInTerminal } = deps;
   const list = document.createElement("div");
-  list.append(line(t("settings.agents.checking")));
-  const save = (change: Partial<ClaudeAccounts>) => void cockpit.claudeAccountsSet(change, agent).then(() => render());
   const short = agents[agent].short;
-  void Promise.all([cockpit.claudeAccounts(agent), cockpit.llmList()]).then(([accounts, saved]) => {
-    const { order } = accounts;
+  let guide: HTMLDetailsElement | undefined;
+  let drawn = false;
+  // This list only, from what main says now: the rest of the window stays where it is.
+  const redraw = () => void Promise.all([cockpit.claudeAccounts(agent), cockpit.llmList()]).then((read) => {
+    accountsSeen.set(agent, read);
+    fill(...read, true);
+  });
+  // Seen on the click, saved after: the list moves at once, and is read again once main has it.
+  const save = (change: Partial<ClaudeAccounts>) => {
+    const seen = accountsSeen.get(agent);
+    if (seen) {
+      const shown: [ClaudeAccounts, LlmSaved] = [{ ...seen[0], ...change }, seen[1]];
+      accountsSeen.set(agent, shown);
+      fill(...shown);
+    }
+    void cockpit.claudeAccountsSet(change, agent).then(redraw);
+  };
+  // Moved on screen only: kept as a draft, unless it is back to the saved order.
+  const setDraft = (next: string[]) => {
+    const seen = accountsSeen.get(agent);
+    if (!seen) return;
+    if (next.join(" ") === seen[0].order.join(" ")) drafts.delete(agent);
+    else drafts.set(agent, next);
+    fill(...seen);
+  };
+  const fill = (accounts: ClaudeAccounts, saved: LlmSaved, fresh = false): void => {
+    // A draft still naming what there is (an account removed since is dropped, one added since goes last).
+    const kept = drafts.get(agent)?.filter((id) => accounts.order.includes(id));
+    const draft = kept ? [...kept, ...accounts.order.filter((id) => !kept.includes(id))] : undefined;
+    const drafted = draft && draft.join(" ") !== accounts.order.join(" ") ? draft : undefined;
+    const order = drafted ?? accounts.order;
     const now = Date.now();
     const nameOf = (id: string) => accounts.names?.[id] ?? saved.keys.find((one) => one.id === id)?.label
       ?? (id === DEFAULT_LOGIN ? t("accounts.default") : isLoginAccount(id) ? t("accounts.login") : short);
@@ -588,6 +661,7 @@ function accountsPanel(deps: SettingsDeps, agent: AccountAgent): HTMLElement[] {
       const key = saved.keys.find((one) => one.id === id);
       const row = document.createElement("div");
       row.className = "setAccount setClaude";
+      row.dataset.id = id;
       const place = document.createElement("span");
       place.className = "setOrder";
       place.textContent = String(at + 1);
@@ -604,6 +678,7 @@ function accountsPanel(deps: SettingsDeps, agent: AccountAgent): HTMLElement[] {
       // Claude's setup-token lasts a year; a Cursor API key until revoked.
       const days = key?.platform === "claude" ? tokenDaysLeft(key.added, now) : Infinity;
       if (days <= 30) badges.push(badge(t(days <= 0 ? "accounts.expired" : "accounts.expiresIn", { days: String(days) }), "bad"));
+      if (accounts.signedIn?.includes(id)) badges.push(badge(t("accounts.signedInHere"), "good"));
       const until = accounts.spent?.[id];
       if (until && until > now) badges.push(badge(t("accounts.spentUntil", { time: formatDate(until, { weekday: "short", hour: "numeric", minute: "2-digit" }) }), "warn"));
       const button = (glyph: string, label: string, focus: string, act: () => void, off = false) => {
@@ -627,9 +702,12 @@ function accountsPanel(deps: SettingsDeps, agent: AccountAgent): HTMLElement[] {
         field.placeholder = nameOf(id);
         field.setAttribute("aria-label", t("accounts.rename"));
         field.className = "setRename";
+        let finished = false;
         const done = (keep: boolean) => {
-          if (keep) void cockpit.accountRename(agent, id, field.value).then(() => render());
-          else render();
+          if (finished) return;
+          finished = true;
+          if (keep) void cockpit.accountRename(agent, id, field.value).then(redraw);
+          else redraw();
         };
         field.addEventListener("keydown", (event) => {
           if (event.key === "Enter") done(true);
@@ -643,12 +721,15 @@ function accountsPanel(deps: SettingsDeps, agent: AccountAgent): HTMLElement[] {
         field.focus();
         field.select();
       });
+      // Each PC's own login is taken out of the order, not removed: it stays signed in on its PC, and comes back below.
       const remove = isLoginAccount(id)
-        ? [button("×", t("accounts.remove"), "remove", () => void cockpit.accountRemove(agent, id).then(() => render()))]
-        : [];
+        ? [button("×", t("accounts.remove"), "remove", () => void cockpit.accountRemove(agent, id).then(redraw))]
+        : id === DEFAULT_LOGIN && order.length > 1
+          ? [button("×", t("accounts.dropDefault"), "dropDefault", () => save({ noDefault: true, order: order.filter((one) => one !== DEFAULT_LOGIN) }))]
+          : [];
       row.append(place, logo, name, hint, ...badges, rename,
-        button("↑", t("claude.up"), "move:-1", () => save({ order: moveAccount(order, id, -1) }), at === 0),
-        button("↓", t("claude.down"), "move:1", () => save({ order: moveAccount(order, id, 1) }), at === order.length - 1),
+        button("↑", t("claude.up"), "move:-1", () => setDraft(moveAccount(order, id, -1)), at === 0),
+        button("↓", t("claude.down"), "move:1", () => setDraft(moveAccount(order, id, 1)), at === order.length - 1),
         ...remove);
       return row;
     });
@@ -660,9 +741,9 @@ function accountsPanel(deps: SettingsDeps, agent: AccountAgent): HTMLElement[] {
     label.maxLength = 40;
     label.placeholder = t("accounts.newName");
     label.setAttribute("aria-label", t("accounts.newName"));
-    const adding = buttons([t("accounts.addLogin"), () => void cockpit.accountAdd(agent, label.value).then(() => render())]);
+    const adding = buttons([t("accounts.addLogin"), () => void cockpit.accountAdd(agent, label.value).then(redraw)]);
     label.addEventListener("keydown", (event) => {
-      if (event.key === "Enter") void cockpit.accountAdd(agent, label.value).then(() => render());
+      if (event.key === "Enter") void cockpit.accountAdd(agent, label.value).then(redraw);
     });
     add.append(label, adding);
     const how = document.createElement("p");
@@ -698,12 +779,64 @@ function accountsPanel(deps: SettingsDeps, agent: AccountAgent): HTMLElement[] {
       current = "llmKeys";
       render();
     }])];
-    list.replaceChildren(...rows, auto, ...ways, own);
-    if (guide) guide.open = order.length < 2;
-  });
-  if (agent !== "claude") return [list];
+    // The button pressed is drawn again: the focus goes with it (↑ follows its account up), not to the window.
+    const active = document.activeElement as HTMLElement | null;
+    const focus = active && list.contains(active) ? active.dataset.focus : undefined;
+    // Open sessions go on with the account they started on: moved to the new top only when asked, here.
+    const top = firstReady(order, spentNow(accounts.spent, Date.now()));
+    const off = drafted ? 0 : deps.offTop(agent, top);
+    const moveAll = (agentTop: string) => {
+      const moved = deps.moveAllToTop(agent, agentTop);
+      if (moved.later > 0) movingLater.set(agent, t("accounts.moveLater", { n: String(moved.later) }));
+    };
+    // A draft: 적용 saves it, then moves the open sessions onto its top (main reads the saved order); 취소 lets it go.
+    const pending = drafted ? [line(t("accounts.draftNote")), buttons(
+      [t("accounts.apply"), () => {
+        drafts.delete(agent);
+        void cockpit.claudeAccountsSet({ order: drafted }, agent).then(() => {
+          moveAll(top);
+          redraw();
+        });
+      }],
+      [t("accounts.cancelDraft"), () => {
+        drafts.delete(agent);
+        fill(accounts, saved);
+      }],
+    )] : [];
+    pending.at(-1)?.querySelector("button")?.classList.add("go");
+    const moveOpen = off > 0 ? [buttons([t("accounts.moveOpen", { n: String(off), account: nameOf(top) }), () => {
+      moveAll(top);
+      redraw();
+    }])] : [];
+    // Said until the window is drawn with none left to move.
+    if (off === 0) movingLater.delete(agent);
+    const note = document.createElement("p");
+    note.className = "setNote";
+    note.textContent = movingLater.get(agent) ?? "";
+    const back = accounts.noDefault
+      ? [buttons([t("accounts.useDefault", { agent: short }), () => save({ noDefault: false })])]
+      : [];
+    list.replaceChildren(...rows, ...pending, ...moveOpen, note, ...back, auto, ...ways, own);
+    if (focus) list.querySelector<HTMLElement>(`[data-focus="${CSS.escape(focus)}"]`)?.focus();
+    dragToOrder(list, order, setDraft, () => fill(accounts, saved));
+    // Open until there is a second account; after the first draw, left as the person left it.
+    if (guide && fresh && !drawn) {
+      guide.open = order.length < 2;
+      drawn = true;
+    }
+  };
+  const start = () => {
+    const seen = accountsSeen.get(agent);
+    if (seen) fill(...seen);
+    else list.append(line(t("settings.agents.checking")));
+    redraw();
+  };
+  if (agent !== "claude") {
+    start();
+    return [list];
+  }
   // How to make a token: open until there is a second account, a click away after.
-  const guide = document.createElement("details");
+  guide = document.createElement("details");
   guide.className = "setAdvanced setGuide";
   const summary = document.createElement("summary");
   summary.textContent = t("claude.guide");
@@ -730,11 +863,69 @@ function accountsPanel(deps: SettingsDeps, agent: AccountAgent): HTMLElement[] {
   safe.className = "setNote";
   safe.textContent = t("claude.safe");
   guide.append(summary, steps, go, safe);
+  start();
   return [list, guide];
 }
 
+/**
+ * An order's rows (.setClaude, each with data-id) dragged into place: the others slide aside as it passes, and the
+ * new order is saved once, on letting go. The list's own handlers are set, not added: it is filled again often.
+ */
+function dragToOrder(list: HTMLElement, order: string[], saveOrder: (next: string[]) => void, putBack: () => void): void {
+  let dragging: HTMLElement | undefined;
+  let dropped = false;
+  const rows = () => [...list.querySelectorAll<HTMLElement>(":scope > .setClaude")];
+  const still = matchMedia("(prefers-reduced-motion: reduce)").matches;
+  for (const row of rows()) {
+    row.draggable = true;
+    row.addEventListener("dragstart", (event) => {
+      dragging = row;
+      dropped = false;
+      row.classList.add("dragging");
+      event.dataTransfer?.setData("text/plain", row.dataset.id ?? "");
+      if (event.dataTransfer) event.dataTransfer.effectAllowed = "move";
+    });
+    row.addEventListener("dragend", () => {
+      row.classList.remove("dragging");
+      dragging = undefined;
+      // Esc, or let go outside the list: nothing saved, the rows as they were.
+      if (!dropped) return putBack();
+      const next = rows().map((one) => one.dataset.id ?? "");
+      if (next.join(" ") !== order.join(" ")) saveOrder(next);
+    });
+  }
+  list.ondragover = (event) => {
+    if (!dragging) return;
+    event.preventDefault();
+    const others = rows().filter((one) => one !== dragging);
+    const before = others.find((one) => {
+      const box = one.getBoundingClientRect();
+      return event.clientY < box.top + box.height / 2;
+    });
+    const last = others.at(-1);
+    // Already there: nothing moves, so nothing jitters.
+    if (before ? dragging.nextElementSibling === before : last?.nextElementSibling === dragging) return;
+    const from = new Map(rows().map((one) => [one, one.getBoundingClientRect().top]));
+    if (before) list.insertBefore(dragging, before);
+    else last?.after(dragging);
+    rows().forEach((one, at) => {
+      const place = one.querySelector(".setOrder");
+      if (place) place.textContent = String(at + 1);
+      const moved = (from.get(one) ?? 0) - one.getBoundingClientRect().top;
+      if (one !== dragging && moved !== 0 && !still) {
+        one.animate([{ transform: `translateY(${moved}px)` }, { transform: "none" }], { duration: 160, easing: "ease-out" });
+      }
+    });
+  };
+  list.ondrop = (event) => {
+    if (!dragging) return;
+    event.preventDefault();
+    dropped = true;
+  };
+}
+
 /** A small label beside an account: a token's days left, a limit until when. */
-function badge(text: string, tone: "bad" | "warn"): HTMLElement {
+function badge(text: string, tone: "bad" | "warn" | "good"): HTMLElement {
   const span = document.createElement("span");
   span.className = `setBadge ${tone}`;
   span.textContent = text;
@@ -1195,13 +1386,12 @@ const panels: Record<SettingsSection, (deps: SettingsDeps, info: SettingsInfo) =
       list.append(line(t("settings.agents.connecting")));
       return [chips, list];
     }
-    list.append(line(t("settings.agents.checking")));
     let asked = checked.get(pc.id);
     if (!asked) {
       asked = cockpit.agentAccounts(pc.id).catch(() => (Object.keys(agents) as AgentKind[]).map((kind) => ({ kind, unknown: true as const })));
       checked.set(pc.id, asked);
     }
-    void asked.then((accounts) => list.replaceChildren(
+    const draw = (accounts: AgentAccount[]) => list.replaceChildren(
       ...accounts.map((account) => accountRow(deps, info, pc, account)),
       buttons([t("settings.agents.recheck"), () => {
         checked.delete(pc.id);
@@ -1209,20 +1399,32 @@ const panels: Record<SettingsSection, (deps: SettingsDeps, info: SettingsInfo) =
       }], ...(pc.kind === "ssh" && accounts.every((account) => "unknown" in account && account.unknown)
         ? [[t("settings.agents.connect"), () => reconnectPc(pc.id)] as [string, () => void]]
         : [])),
-    ));
+    );
+    const seen = checkedSeen.get(pc.id);
+    if (seen) draw(seen);
+    else list.append(line(t("settings.agents.checking")));
+    void asked.then((accounts) => {
+      checkedSeen.set(pc.id, accounts);
+      draw(accounts);
+    });
     return [chips, list];
   },
   llmKeys: (deps) => {
     const { t } = deps;
     const guard = document.createElement("div");
     const list = document.createElement("div");
-    list.append(line(t("settings.agents.checking")));
-    void Promise.all([cockpit.llmList(), cockpit.phoneSettings()]).then(([saved, phone]) => {
+    const draw = ([saved, phone]: [LlmSaved, PhoneSettingsView]) => {
       const open = saved.unlockedUntil !== undefined;
       guard.replaceChildren(...keyGuard(deps, phone.totpReady, phone.relay.paired, saved.unlockedUntil));
       list.replaceChildren(...(saved.keys.length
         ? saved.keys.map((key) => keyRow(t, key, saved.llms.filter((llm) => llm.keyId === key.id).length, open))
         : [line(t("keys.empty"))]));
+    };
+    if (keysSeen) draw(keysSeen);
+    else list.append(line(t("settings.agents.checking")));
+    void Promise.all([cockpit.llmList(), cockpit.phoneSettings()]).then((read) => {
+      keysSeen = read;
+      draw(read);
     });
     return [guard, list, keyForm(deps)];
   },

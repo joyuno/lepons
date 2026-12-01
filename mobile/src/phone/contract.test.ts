@@ -7,7 +7,7 @@ import { PhoneAuth } from "../../../cockpit/src/phone/auth.ts";
 import { createPhoneApi, usageSummary, type PhoneDeps } from "../../../cockpit/src/phone/server.ts";
 import { folderLister } from "./folder-list.ts";
 import { tokenStatsOf } from "./token-stats.ts";
-import { accountsOf, botsOf, commandsOf, filesOf, screenOf, stateOf, workflowOf } from "./validate.ts";
+import { accountsOf, botPlacesOf, botsOf, commandsOf, filesOf, screenOf, stateOf, workflowOf } from "./validate.ts";
 
 const path =(relative: string) => fileURLToPath(new URL(relative, import.meta.url)).replaceAll("\\", "/");
 const contract = path("../../../cockpit/src/phone/contract.ts");
@@ -95,6 +95,13 @@ test("what the real server sends, every optional field filled, the phone's reade
   const stats = { today: "2026-11-03", projects: [{ id: "p", label: "P" }], days: [{ date: "2026-11-03", project: "p", agent: "codex", model: "m", input: 1, output: 2, usd: 0.5 }], incomplete: false };
   const usage = [{ name: "Claude", fiveHour: { percent: 10, resetsAt: 100 }, week: { percent: 20, resetsAt: 200 } }];
   const entries = [{ name: "src", directory: true }, { name: "a.ts", directory: false }];
+  // An AI's request waiting, a job with its id and its time read.
+  const approval = {
+    id: "0b7e2c1a-5f2d-4c1e-9a3b-1d2e3f4a5b6c", kind: "bot" as const, editing: true, source: "Claude Code", pc: "이 PC", folder: "a", name: "정리봇",
+    executor: "claude", executors: [{ kind: "claude", label: "Claude Code" }], role: "r",
+    jobs: [{ id: "j-1", when: "0 9 * * 1,3", at: { minute: 0, hour: 9, days: [1, 3] }, instructions: "i" }],
+    canBot: false, canSchedule: true, notes: ["n"], until: 1_800_000_000_000,
+  };
 
   const auth = new PhoneAuth();
   const token = auth.open(Date.now(), 0);
@@ -113,6 +120,8 @@ test("what the real server sends, every optional field filled, the phone's reade
     tokenStats: async () => stats,
     directory: async () => entries,
     signedIn: () => {},
+    approval: () => approval,
+    executors: () => approval.executors,
     // Every optional field of a bot filled, its session open.
     bots: () => [{
       bot: {
@@ -133,6 +142,7 @@ test("what the real server sends, every optional field filled, the phone's reade
     const id = (state.sessions as Array<{ id: string }>)[0]!.id;
     assert.deepEqual(state.sessions, [{ id, agent: true, ...view }], "the server sends each field under its name");
     assert.deepEqual(state.usage, usage);
+    assert.deepEqual(state.approval, approval);
     assert.deepEqual(stateOf(state), state);
 
     const flow = await body(`/api/workflow?s=${id}`);
@@ -150,6 +160,8 @@ test("what the real server sends, every optional field filled, the phone's reade
     const [bot] = bots.bots as Array<{ sessionId: unknown; profilePath?: unknown; last: unknown; missed: unknown }>;
     assert.ok(bot?.sessionId === id && bot.profilePath && bot.last && bot.missed, "the bot's optional fields are all there");
     assert.deepEqual(botsOf(bots), bots.bots);
+    assert.ok(Array.isArray(bots.places) && bots.places.length > 0 && Array.isArray(bots.executors), "where a bot may go and which AIs");
+    assert.deepEqual(botPlacesOf(bots), { places: bots.places, executors: bots.executors });
 
     const first = api.watch(token, id, { send() {}, end() {} })!.first;
     assert.deepEqual(screenOf(first.find(([name]) => name === "screen")?.[1]), screen);

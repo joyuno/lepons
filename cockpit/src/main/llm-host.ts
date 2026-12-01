@@ -9,7 +9,7 @@ import type { IpcMain } from "electron";
 
 import { isLlmPlatform, LLM_KEY_ENV, LLM_PLATFORMS, LLM_PORTS, llmBaseUrl, modelsFrom, opencodeLlm, platformHeaders, platformModels, validModel, type LlmPlatform, type LocalLlm } from "../agent/local-llm.ts";
 import type { Machine } from "../machine/machine.ts";
-import { CLAUDE_TOKEN, claudeOrder, CONFIG_ENV, isAccountAgent, LOGIN_AGENTS, loginDir, TOKEN_KIND, type AccountAgent, type ClaudeAccounts } from "../agent/claude-accounts.ts";
+import { CLAUDE_TOKEN, claudeOrder, CONFIG_ENV, isAccountAgent, isLoginAccount, LOGIN_AGENTS, loginDir, SIGN_IN_FILE, TOKEN_KIND, type AccountAgent, type ClaudeAccounts } from "../agent/claude-accounts.ts";
 import { posixQuote } from "../session/state.ts";
 import { channels, sessionKey, type LlmFound, type LlmSaved, type LlmState, type NodeConfig } from "../shared/ipc.ts";
 import type { ConnectOptions } from "../ssh/connect.ts";
@@ -30,8 +30,9 @@ function accountsRead(kept: Partial<ClaudeAccounts> | undefined): ClaudeAccounts
     order: strings(kept.order),
     auto: kept.auto === true,
     names: record(kept.names, (one): one is string => typeof one === "string"),
-    logins: strings(kept.logins).filter((id) => id.startsWith("login-")),
+    logins: strings(kept.logins).filter(isLoginAccount),
     spent: record(kept.spent, (one): one is number => typeof one === "number"),
+    ...(kept.noDefault === true ? { noDefault: true } : {}),
   };
 }
 
@@ -286,18 +287,32 @@ export function startLlmHost(deps: LlmHostDeps): LlmHost {
    * their own; Codex's logins. Limits past are dropped as they are read.
    */
   const accountsOf = (agent: AccountAgent): ClaudeAccounts => {
-    const kept = saved[agent];
+    let kept = saved[agent];
     const tokens = TOKEN_KIND[agent] ? keys.list().filter((key) => key.platform === TOKEN_KIND[agent]).map((key) => key.id) : [];
     const logins = kept?.logins ?? [];
+    // Its last other account gone, the PC's own login is back for good: a token added later does not hide it again.
+    if (kept?.noDefault && tokens.length + logins.length === 0) {
+      const { noDefault: _gone, ...rest } = kept;
+      write({ ...saved, [agent]: rest });
+      kept = rest;
+    }
     const now = Date.now();
     const spent = Object.fromEntries(Object.entries(kept?.spent ?? {}).filter(([id, until]) => until > now && (id === "" || tokens.includes(id) || logins.includes(id))));
     return {
-      order: claudeOrder(kept?.order, [...tokens, ...logins]),
+      order: claudeOrder(kept?.order, [...tokens, ...logins], kept?.noDefault === true),
       auto: kept?.auto === true,
       names: kept?.names ?? {},
       logins,
       spent,
+      ...(kept?.noDefault === true ? { noDefault: true } : {}),
     };
+  };
+  /** accountsOf, with which of its logins are signed in on this PC: for the settings view, never stored. */
+  const accountsShown = (agent: AccountAgent): ClaudeAccounts => {
+    const accounts = accountsOf(agent);
+    const file = SIGN_IN_FILE[agent];
+    const signedIn = file ? (accounts.logins ?? []).filter((id) => existsSync(join(loginDir(agent, homedir(), id), file))) : [];
+    return { ...accounts, signedIn };
   };
   const agentOf = (input: unknown): AccountAgent => (isAccountAgent(input) ? input : "claude");
   const keep = (agent: AccountAgent, change: Partial<ClaudeAccounts>): ClaudeAccounts => {
@@ -306,12 +321,12 @@ export function startLlmHost(deps: LlmHostDeps): LlmHost {
   };
   const accountName = (agent: AccountAgent, id: string): string | undefined =>
     saved[agent]?.names?.[id] ?? (TOKEN_KIND[agent] ? keys.list().find((key) => key.id === id)?.label : undefined);
-  deps.ipcMain.handle(channels.claudeAccounts, (_event, agent?: unknown) => accountsOf(agentOf(agent)));
+  deps.ipcMain.handle(channels.claudeAccounts, (_event, agent?: unknown) => accountsShown(agentOf(agent)));
   deps.ipcMain.handle(channels.claudeAccountsSet, (_event, input: unknown, agent?: unknown): ClaudeAccounts => {
     const given = (input ?? {}) as Partial<ClaudeAccounts>;
     const which = agentOf(agent);
     const order = Array.isArray(given.order) ? given.order.filter((id): id is string => typeof id === "string") : accountsOf(which).order;
-    return keep(which, { order, ...(typeof given.auto === "boolean" ? { auto: given.auto } : {}) });
+    return keep(which, { order, ...(typeof given.auto === "boolean" ? { auto: given.auto } : {}), ...(typeof given.noDefault === "boolean" ? { noDefault: given.noDefault } : {}) });
   });
   // A login of its own: made here, signed in on each PC the first time a session there starts with it.
   deps.ipcMain.handle(channels.accountAdd, (_event, agent: unknown, label: unknown): ClaudeAccounts => {

@@ -10,7 +10,7 @@ import { machineFor, type MachineReach } from "../machine/machine.ts";
 import type { ConnectOptions } from "../ssh/connect.ts";
 import { channels, type NodeConfig, type PhoneSession, type PhoneSettingsView } from "../shared/ipc.ts";
 import { create } from "qrcode";
-import { QR_OPTIONS, startPhoneHost, type PhoneHostDeps } from "./phone-host.ts";
+import { approvalRaw, phoneApproval, QR_OPTIONS, startPhoneHost, type PhoneHostDeps } from "./phone-host.ts";
 import { agents } from "../agent/agents.ts";
 import type { Bot } from "../agent/bots.ts";
 import type { Session } from "../session/state.ts";
@@ -73,7 +73,8 @@ function setup(t: TestContext, options: { kind?: "local" | "ssh"; saved?: object
     accountsOf: async () => [],
     machineOf: (machine) => machineFor(machine, reach),
     stopSessionKey: async () => true,
-    bots: { list: () => [], busy: () => undefined, run: async () => {}, pause: () => {}, settleMissed: async () => {}, open: async () => undefined },
+    bots: { list: () => [], busy: () => undefined, run: async () => {}, pause: () => {}, settleMissed: async () => {}, open: async () => undefined, create: async () => ({ ok: true }) },
+    approvals: { current: () => undefined, reply: () => false, seen: () => false },
     ...options.overrides,
   });
   t.after(() => host.stop());
@@ -883,6 +884,15 @@ test("a new authenticator key counts as registered only once its code comes back
   assert.equal((await view()).totpReady, false, "a new key has to be proved again");
 });
 
+test("five wrong codes at the key's check stop it listening, the right one too", async (t) => {
+  const { handlers } = setup(t);
+  const check = (code: unknown) => handlers.get(channels.phoneTotpCheck)!({}, code);
+  const { secret } = await handlers.get(channels.phoneTotp)!({}, false) as { secret: string };
+  const right = totpAt(secret, stepOf(Date.now()));
+  for (let i = 0; i < 5; i++) assert.equal(await check(right === "000000" ? "000001" : "000000"), false);
+  assert.equal(await check(totpAt(secret, stepOf(Date.now()))), false, "locked");
+});
+
 test("a key saved before the check existed stays registered", async (t) => {
   const { handlers } = setup(t, { saved: { totpSecret: "JBSWY3DPEHPK3PXP" } });
   const view = await handlers.get(channels.phoneSettings)!({}) as PhoneSettingsView;
@@ -905,6 +915,7 @@ test("the 봇 tab's bots go by names, the profile only where the phone's viewer 
     jobs: [{ id: "j1", when: { minute: 0, hour: 9 }, cron: "0 9 * * *", instructions: "a" }] };
   const { deps, handlers } = setup(t, { overrides: { bots: {
     list: () => [bot], busy: () => "waiting", run: async () => {}, pause: () => {}, settleMissed: async () => {}, open: async () => undefined,
+    create: async () => ({ ok: true as const }),
   } } });
   const [first] = deps.bots();
   assert.equal(first!.folder, "repo");
@@ -923,7 +934,7 @@ test("대화 열기 opens a bot's session unless it is up or connecting", async 
   const sessions = new Map<string, Session>();
   const { deps } = setup(t, { overrides: { sessions, bots: {
     list: () => [bot], busy: () => undefined, run: async () => {}, pause: () => {}, settleMissed: async () => {},
-    open: async (one) => void opened.push(one.id),
+    open: async (one) => void opened.push(one.id), create: async () => ({ ok: true as const }),
   } } });
   deps.openBot("nope");
   deps.openBot("b1");
@@ -944,4 +955,31 @@ test("QR codes carry error correction H", () => {
   for (const text of ["otpauth://totp/Lepons:pc?secret=ABCDEFGHIJKLMNOP&issuer=Lepons", "x".repeat(700)]) {
     assert.equal(create(text, QR_OPTIONS).errorCorrectionLevel.bit, 2);
   }
+});
+
+test("an AI's request reaches the phone by names, its times read; the phone's answer goes back in the dialog's shape", () => {
+  const until = Date.now() + 600_000;
+  const schedule = phoneApproval({
+    kind: "schedule", source: "Claude Code", machine: "이 PC", folder: "C:\\work\\shop-web", agent: "Claude Code", executor: "claude",
+    name: "아침 테스트", when: "0 9 * * 1-5", instructions: "npm test", precheck: "test -f package.json", canBot: true,
+    requestId: "r1", until, waitMs: 600_000,
+  });
+  assert.equal(schedule.folder, "shop-web", "the folder's name, never its path");
+  assert.deepEqual(schedule.jobs, [{ when: "0 9 * * 1-5", at: { minute: 0, hour: 9, days: [1, 2, 3, 4, 5] }, instructions: "npm test" }]);
+  assert.equal(schedule.canBot, true);
+  assert.equal(schedule.canSchedule, false);
+  assert.match(schedule.notes[0]!, /test -f package\.json/);
+  const bot = phoneApproval({
+    kind: "bot", source: "Codex", machine: "mac", folder: "/home/me/app", editing: true, name: "리뷰어", executor: "codex",
+    role: "PR을 본다", jobs: [{ id: "j1", when: "hourly", instructions: "본다" }], notes: ["파일이 있어요"], canSchedule: false,
+    requestId: "r2", until, waitMs: 120_000,
+  });
+  assert.deepEqual([bot.editing, bot.role, bot.jobs[0]!.id, bot.notes], [true, "PR을 본다", "j1", ["파일이 있어요"]]);
+
+  assert.deepEqual(approvalRaw({ id: "r1", answer: "refused" }), { answer: "refused" });
+  assert.deepEqual(approvalRaw({ id: "r1", answer: "allowed", as: "schedule", name: "n", executor: "claude", role: "", jobs: [{ when: "daily 10:00", instructions: "i" }] }),
+    { answer: "allowed", as: "schedule", name: "n", when: "daily 10:00", instructions: "i" });
+  assert.deepEqual(approvalRaw({ id: "r1", answer: "allowed", as: "bot", name: "n", executor: "codex", role: "r", jobs: [] }),
+    { answer: "allowed", as: "bot", name: "n", executor: "codex", role: "r", jobs: [] });
+  assert.deepEqual(approvalRaw({ id: "r1", answer: "maybe" } as never), { answer: "refused" }, "anything else is a no");
 });

@@ -38,6 +38,10 @@ export function tappedSession(response: Notifications.NotificationResponse | nul
 export const tappedList = (response: Notifications.NotificationResponse | null | undefined): boolean =>
   response?.notification.request.content.data?.open === "sessions";
 
+/** A tapped push for an AI asking to make a bot or a schedule: the 봇 tab, where it is answered. */
+export const tappedBots = (response: Notifications.NotificationResponse | null | undefined): boolean =>
+  response?.notification.request.content.data?.open === "bots";
+
 /** The paired PC a tapped push came from (its key's first bytes, cockpit phone-host sendPush); undefined from an older PC. */
 export function tappedPc(response: Notifications.NotificationResponse | null | undefined): string | undefined {
   const pc = response?.notification.request.content.data?.pc;

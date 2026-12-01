@@ -30,6 +30,10 @@ interface Form { parts: HTMLElement[]; first: HTMLElement; reply(): Allowed; ok(
  * what it was. Esc, the backdrop and 거절 refuse; main checks whatever is
  * allowed again before saving it.
  */
+/** Closes the dialog showing that request, if one is: main has settled it without this window. */
+let closeIf: (requestId: string) => void = () => {};
+export const closeApproval = (requestId: string): void => closeIf(requestId);
+
 export function showApproval(ask: ApprovalAsk): void {
   current?.close();
   const { dialog, head, body, foot } = dialogShell();
@@ -63,7 +67,7 @@ export function showApproval(ask: ApprovalAsk): void {
     expiry = setTimeout(() => {
       answered = true;
       dialog.close();
-    }, Math.min(APPROVAL_WAIT_MS, ask.until - Date.now()));
+    }, Math.min(ask.waitMs ?? APPROVAL_WAIT_MS, ask.until - Date.now()));
   };
   const edited = () => {
     if (Date.now() - toldAt >= 10_000) {
@@ -95,7 +99,9 @@ export function showApproval(ask: ApprovalAsk): void {
 
   function update(): void {
     request.refresh();
-    warning.textContent = t(request.bot() ? "approval.warningBot" : "approval.warning");
+    const waitMs = ask.waitMs ?? APPROVAL_WAIT_MS;
+    warning.textContent = t(request.bot() ? "approval.warningBot" : "approval.warning", { minutes: Math.round(waitMs / 60_000) }) +
+      (waitMs > APPROVAL_WAIT_MS ? ` ${t("approval.phoneToo")}` : "");
     const changes = changesOf(ask, request.reply());
     for (const [key, { badge, was }] of marks) {
       const change = changes.find((each) => each.field === key);
@@ -115,6 +121,12 @@ export function showApproval(ask: ApprovalAsk): void {
     if (current === dialog) current = undefined;
     dialog.remove();
   });
+  // Answered on the phone (or timed out in main): closed here with nothing sent.
+  closeIf = (requestId) => {
+    if (requestId !== ask.requestId) return;
+    answered = true;
+    dialog.close();
+  };
 
   update();
   expire();

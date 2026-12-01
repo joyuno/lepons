@@ -101,3 +101,24 @@ test("a reply for another request changes nothing", async () => {
   await tick();
   assert.equal((answer as { answer: string } | undefined)?.answer, "allowed");
 });
+
+test("a request waits as long as asked when it is asked, says when it comes and goes, and tells a late reply it missed", async () => {
+  const shown: ApprovalAsk[] = [];
+  const told: Array<string | undefined> = [];
+  let longer = false;
+  const line = approvalLine((ask) => { shown.push(ask); return true; }, () => (longer ? 5000 : 1000), 3000, (closed) => void told.push(closed));
+  const first = line.ask(request("a"));
+  assert.equal(shown[0]!.waitMs, 1000);
+  assert.equal(line.current()?.requestId, shown[0]!.requestId);
+  assert.deepEqual(told, [undefined], "shown");
+  assert.equal(line.reply(shown[0]!.requestId, { answer: "refused" }), true);
+  assert.deepEqual(await first, { answer: "refused" });
+  assert.deepEqual(told, [undefined, shown[0]!.requestId], "gone, by its id");
+  assert.equal(line.current(), undefined);
+  assert.equal(line.reply(shown[0]!.requestId, { answer: "refused" }), false, "answered already");
+  assert.equal(line.editing(shown[0]!.requestId), false);
+  longer = true;
+  void line.ask(request("b"));
+  assert.equal(shown[1]!.waitMs, 3000, "never past the ceiling");
+  line.gone();
+});

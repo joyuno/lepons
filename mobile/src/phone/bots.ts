@@ -101,3 +101,66 @@ export function movedPc(keys: readonly string[], key: string, by: -1 | 1): strin
   [order[from], order[to]] = [order[to]!, order[from]!];
   return order;
 }
+
+/** A job's time as the phone's simple form sets it: 매일, 평일, 매주 (one day, Sunday 0), 매시간; `time` as typed. */
+export interface TimePick { every: "daily" | "weekdays" | "weekly" | "hourly"; day: number; time: string }
+const dayNames = ["sun", "mon", "tue", "wed", "thu", "fri", "sat"];
+
+/** The form's start for a time the PC read; several days read as the first; none read, 매일 09:00. */
+export function pickOf(at: When | undefined): TimePick {
+  const time = at?.hour === undefined ? "09:00" : `${two(at.hour)}:${two(at.minute)}`;
+  if (!at) return { every: "daily", day: 1, time };
+  if (at.hour === undefined) return { every: "hourly", day: 1, time };
+  if (!at.days) return { every: "daily", day: 1, time };
+  if (at.days.join(",") === "1,2,3,4,5") return { every: "weekdays", day: 1, time };
+  return { every: "weekly", day: at.days[0]!, time };
+}
+
+/** "9:05" or "0905" as "09:05"; undefined when it is no time of day. */
+export function clockOf(text: string): string | undefined {
+  const match = /^(\d{1,2}):?(\d{2})$/.exec(text.trim());
+  if (!match) return undefined;
+  const hour = Number(match[1]);
+  const minute = Number(match[2]);
+  return hour <= 23 && minute <= 59 ? `${two(hour)}:${two(minute)}` : undefined;
+}
+
+/** What the PC's parseWhen takes for it ("daily 09:00", "weekdays 09:00", "weekly mon 09:00", "hourly"); undefined for a bad time. */
+export function whenWords(pick: TimePick): string | undefined {
+  if (pick.every === "hourly") return "hourly";
+  const time = clockOf(pick.time);
+  if (!time) return undefined;
+  return pick.every === "weekly" ? `weekly ${dayNames[pick.day]} ${time}` : `${pick.every} ${time}`;
+}
+
+/** Those words read back as the PC reads them (hourly on the hour), for showing them; anything else, undefined. */
+export function wordsWhen(text: string): When | undefined {
+  const [every, a, b, ...rest] = text.trim().split(/\s+/);
+  if (rest.length) return undefined;
+  if (every === "hourly" && a === undefined) return { minute: 0 };
+  const clock = clockOf((every === "weekly" ? b : a) ?? "");
+  if (!clock || (every !== "weekly" && b !== undefined)) return undefined;
+  const time = { hour: Number(clock.slice(0, 2)), minute: Number(clock.slice(3)) };
+  if (every === "daily") return time;
+  if (every === "weekdays") return { ...time, days: [1, 2, 3, 4, 5] };
+  const day = dayNames.indexOf(a ?? "");
+  return every === "weekly" && day >= 0 ? { ...time, days: [day] } : undefined;
+}
+
+/** Why the PC said no to a bot or a request's answer (its reason's code, before the colon), where the phone has words for it. */
+export const botProblems = ["no_folder", "same_name", "no_name", "name_too_long", "no_role", "too_long", "unsupported_schedule", "too_often", "no_instructions", "no_jobs", "no_tmux"] as const;
+export type BotProblem = (typeof botProblems)[number];
+
+/**
+ * How POST /api/bots/new or /api/approval went: done; "gone", the request no longer waits; "old", a PC without the
+ * route; a reason the phone can word; else "failed" (refused for a reason it cannot, or not reached).
+ */
+export function makeReply(reply: { status: number; body?: unknown } | undefined): "ok" | "gone" | "old" | BotProblem | "failed" {
+  const error = typeof reply?.body === "object" && reply.body !== null ? (reply.body as { error?: unknown }).error : undefined;
+  if (reply?.status === 200) return "ok";
+  if (reply?.status === 409 && error === "gone") return "gone";
+  if (reply?.status === 404 && error === "not found") return "old";
+  // A folder taken off the PC's list since it was read answers 404 "folder".
+  const code = reply?.status === 400 && typeof error === "string" ? error.split(":")[0]! : reply?.status === 404 && error === "folder" ? "no_folder" : "";
+  return (botProblems as readonly string[]).includes(code) ? (code as BotProblem) : "failed";
+}

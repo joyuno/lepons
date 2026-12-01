@@ -60,13 +60,13 @@ import { editedPaths, outside, overlap } from "./worktree-files.ts";
 import { homeTerminal, leafView, projectZone, shownFile, shownKey, shownTab, Workspace, type Direction, type PaneFile, type PaneLeaf, type PaneNode, type PaneSplit, type PaneTab, type Landing, type ProjectZone } from "./workspace.ts";
 import { canTypeInto, installLine, installQuestion, terminalShell, tmuxInstallLine, type MissingAgent } from "../agent/install.ts";
 import { chatViewOn, fontFamily, fontSize, fontStack, isThemeChoice, resolveTheme, type ThemeChoice } from "./settings-tabs.ts";
-import { initSettings, openSettings, phoneChanged, refreshSettings, remotesChanged } from "./settings.ts";
+import { accountsChanged, initSettings, openSettings, phoneChanged, refreshSettings, remotesChanged } from "./settings.ts";
 import { relayLamp, relayRow } from "./relay-state.ts";
 import { cleanCode, codeShaped, firstUnfinished, keyInGroups, passwordProblem, progressShare, progressText, stepAfter, stepBefore, stepForward, STORE_LINKS, timeLeft, type SetupFacts, type SetupStep } from "./phone-setup.ts";
 import { clearsSelection, ctrlCDoes, firstDragX, handsOver, reportedY, reportsDrags } from "./term-drag.ts";
 import { createWorkflowMap } from "./workflowmap/view.ts";
 import { automationEscape, botsUpdated, initAutomation, openBotPage, showAutomation, skipText } from "./automation.ts";
-import { showApproval } from "./approval.ts";
+import { closeApproval, showApproval } from "./approval.ts";
 import type { BotRow, BotRun, Handoff } from "../shared/ipc.ts";
 import { agentLogos, platformLogos } from "./agent-logos.ts";
 import { afterImport, importChips, importRows, type ImportRow } from "./import-list.ts";
@@ -7418,6 +7418,7 @@ cockpit.onDialogRequest((request) => {
   showNextAsk();
 });
 cockpit.onApprovalRequest(showApproval);
+cockpit.onApprovalClosed(closeApproval);
 
 // --- language -----------------------------------------------------------
 
@@ -7606,6 +7607,8 @@ initSettings({
   currentLocale: () => currentLocale,
   themeChoice: () => themeChoice,
   setThemeChoice,
+  offTop: (agent, top) => offTop(agent, top).length,
+  moveAllToTop,
   chatView: () => chatViewOn(localStorage.getItem("chatView")),
   setChatView: (on) => {
     localStorage.setItem("chatView", on ? "1" : "0");
@@ -7834,6 +7837,8 @@ function accountOn(key: string): { agent: AccountAgent; id: string } | undefined
 const tokenToldOn = new Map<string, string>();
 cockpit.onSessionAccount((key, agent, id) => {
   sessionAccounts.set(key, { agent, id });
+  // Its "열린 세션 N개" button and note, if that tab is open.
+  accountsChanged();
   const token = tokenKeys.get(id);
   const days = token ? tokenDaysLeft(token.added, Date.now()) : Infinity;
   const today = new Date().toDateString();
@@ -7872,6 +7877,69 @@ async function nextClaudeAccount(nodeId: string, repoId: string, why: "limit" | 
   } finally {
     accountMoves.delete(key);
   }
+}
+
+/** Folders to move to the top account once their AI's turn is over (설정 > AI 계정): moved then, never mid-task. */
+const topMoves = new Set<string>();
+let topMoveTimer: ReturnType<typeof setInterval> | undefined;
+
+/** Open sessions of `agent` on another account than `top`. */
+function offTop(agent: AccountAgent, top: string): string[] {
+  return [...sessionAccounts].filter(([key, on]) => on.agent === agent && on.id !== top && accountOn(key) !== undefined).map(([key]) => key);
+}
+
+/** One folder's AI onto the top account, its conversation going on; nothing typed to it, as it was not working. */
+async function moveToTop(key: string): Promise<void> {
+  const found = findByKey(key);
+  const executor = sessionExecutors.get(key);
+  if (!found || !isAccountAgent(executor)) return;
+  if (accountMoves.has(key)) {
+    topMoves.add(key);
+    return watchTopMoves();
+  }
+  accountMoves.add(key);
+  try {
+    const moved = await cockpit.accountTop(found.node.id, found.repo.id).catch(() => ({ none: true as const }));
+    if ("none" in moved) return;
+    showToast(t("accounts.movedTop", { folder: found.repo.label, account: accountLabel(executor, moved.account) }), 5000);
+    const meta = sessionMeta.get(key);
+    if (meta) sessionMeta.set(key, { ...meta, limited: false, trouble: undefined });
+    await restartPaneSession(found.node.id, found.repo.id, { executor, resume: moved.resume ?? true });
+  } finally {
+    accountMoves.delete(key);
+  }
+}
+
+/** Every open session of `agent` not on `top` moved there: now if it is not working, else once its turn is over. */
+function moveAllToTop(agent: AccountAgent, top: string): { now: number; later: number } {
+  const keys = offTop(agent, top);
+  let later = 0;
+  for (const key of keys) {
+    if (sessionStatus(states.get(key), activityOf(key)) === "working") {
+      topMoves.add(key);
+      later++;
+    } else void moveToTop(key);
+  }
+  watchTopMoves();
+  return { now: keys.length - later, later };
+}
+
+/** Every 2 s while some wait: each one no longer working (nor mid-move) is moved. */
+function watchTopMoves(): void {
+  if (topMoves.size === 0 || topMoveTimer !== undefined) return;
+  topMoveTimer = setInterval(() => {
+    for (const key of topMoves) {
+      if (states.get(key)?.kind !== "ready") topMoves.delete(key);
+      else if (!accountMoves.has(key) && sessionStatus(states.get(key), activityOf(key)) !== "working") {
+        topMoves.delete(key);
+        void moveToTop(key);
+      }
+    }
+    if (topMoves.size === 0) {
+      clearInterval(topMoveTimer);
+      topMoveTimer = undefined;
+    }
+  }, 2000);
 }
 
 /** Folders told their AI's limit is nearly spent or hit: the note, and the reset it told of. */

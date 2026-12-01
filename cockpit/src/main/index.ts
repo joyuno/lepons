@@ -50,7 +50,7 @@ import { appBundleOf, macSwapArgs, stageMacApp } from "./mac-update.ts";
 import { authenticodeOf, patchTrusted, runPatchExe, swapArgs, unpackPatch } from "./app-patch.ts";
 import { failedTry, joinRunning, olderThanTunnel, type Outage } from "./share-outage.ts";
 import { dialogRequest, replyIndex } from "./app-dialog.ts";
-import { ALWAYS, ONCE, REFUSE, approveDelegation, instructionsPreview } from "./delegate-approval.ts";
+import { ALWAYS, APPROVAL_WAIT_MS, ONCE, REFUSE, approveDelegation, instructionsPreview } from "./delegate-approval.ts";
 import { containingRepo, freeCopyName, transferProblem, type EntryAction } from "../browse/entry-ops.ts";
 import { getTree, putTree } from "../ssh/tree-copy.ts";
 import { openForEdit, saveEdited, type FileStore } from "./edit-file.ts";
@@ -147,7 +147,7 @@ import { posixQuote } from "../session/state.ts";
 import type { ProbedRead } from "../workflow/probe.ts";
 import { ProbePool } from "../ssh/pool.ts";
 import type { DelegationHub } from "../mcp/server.ts";
-import { approvalLine } from "./approval.ts";
+import { APPROVAL_CEILING_MS, approvalLine } from "./approval.ts";
 import { changeNote, changesOf, scheduleFromReply, type ApprovalRequest } from "../shared/approval.ts";
 
 /** Stamped in by build.mjs: the runtime this build fits, for app-only updates (app-patch.ts). */
@@ -278,6 +278,10 @@ const approvals = approvalLine((ask) => {
   if (contents.isLoading()) contents.once("did-stop-loading", show);
   else show();
   return true;
+// A paired phone may answer too, so the request waits as long as it can: the phone has to be picked up first.
+}, () => (phoneHost?.phonePaired() ? APPROVAL_CEILING_MS : APPROVAL_WAIT_MS), APPROVAL_CEILING_MS, (closed) => {
+  if (closed !== undefined && mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send(channels.approvalClosed, closed);
+  phoneHost?.approvalChanged();
 });
 
 /**
@@ -648,8 +652,19 @@ function sessionEnvFor(node: NodeConfig): Record<string, string> {
   // operator's; remoteEnv makes the agent print the address instead.
   const remote = node.kind === "ssh" ? agentSpec(node.agent).remoteEnv ?? {} : {};
   const share = shares.get(node.id);
-  if (!share) return remote;
+  // Another PC's line shows in its process list: the token goes there by a file of this account's only (shareTokenRead).
+  if (!share || node.kind === "ssh") return remote;
   return { ...remote, ...agentSpec(node.agent).sessionEnv(share.endpoint.token) };
+}
+
+/** Where ensureRegistered leaves another PC the share's token, 0600, for an AI that reads it from a variable (Codex, Grok). */
+const SHARE_TOKEN_FILE = ".lepons/share.token";
+const needsShareToken = (node: NodeConfig): boolean => Object.keys(agentSpec(node.agent).sessionEnv("")).length > 0;
+
+/** Another PC's line: those variables read from SHARE_TOKEN_FILE as it runs, the token itself never on it. */
+function shareTokenRead(node: NodeConfig): string {
+  if (node.kind !== "ssh" || !shares.has(node.id)) return "";
+  return Object.keys(agentSpec(node.agent).sessionEnv("")).map((name) => `${name}="$(cat ~/${SHARE_TOKEN_FILE} 2>/dev/null)" `).join("");
 }
 
 /**
@@ -855,7 +870,7 @@ function launchLine(
   // Another PC's agent: an SSH login does not pass COLORTERM, so it drew in 256
   // colours though the cockpit's terminal takes 24-bit (tmux rounds them back
   // down for a client it does not know to be RGB: tmuxCommand).
-  const withEnv = (command: string): string => envPrefix({ COLORTERM: "truecolor", ...sessionEnvFor(node), ...llm?.env }) + command;
+  const withEnv = (command: string): string => envPrefix({ COLORTERM: "truecolor", ...sessionEnvFor(node), ...llm?.env }) + shareTokenRead(node) + command;
   if (node.kind === "local") {
     const shell = process.platform === "win32" ? "cmd" : "posix";
     return launch(agentLine((command) => command, shell), shell);
@@ -868,7 +883,9 @@ function launchLine(
   // command it is handed, and a run's first session is often one.
   // tmux's selection in the terminal's selection colour (renderer terminalTheme), as of this attach.
   const selection = nativeTheme.shouldUseDarkColors ? "#264f78" : "#add6ff";
-  if (node.useTmux) return launch(tmuxCommand(tmuxSessionName(tmuxScope(scope, plain ? "shell" : node.agent)), cwd, keyed(agentLine(withEnv, "posix")), { selection, version: node.tmuxVersion, nested: t("tmux.nested") }), "posix");
+  // A reattach never runs the line: its key file is removed then and there, not left for KEY_FILE_MS.
+  const reattached = keyFile === undefined ? undefined : `rm -f ${posixQuote(keyFile)}`;
+  if (node.useTmux) return launch(tmuxCommand(tmuxSessionName(tmuxScope(scope, plain ? "shell" : node.agent)), cwd, keyed(agentLine(withEnv, "posix")), { selection, version: node.tmuxVersion, nested: t("tmux.nested"), reattached }), "posix");
   return launch(keyed(agentLine(withEnv, "posix")), "posix");
 }
 
@@ -1131,8 +1148,16 @@ async function ensureRegistered(nodeId: string): Promise<void> {
       : share.tunnel
         ? await registerMcp(node, "lepons", `http://127.0.0.1:${share.tunnel.remotePort}/`, share.endpoint.token, chosen)
         : { ok: true, detail: "" };
-  if (registered.ok) registrationErrors.delete(nodeId);
-  else registrationErrors.set(nodeId, registered.detail);
+  // The token an AI on another PC reads from a variable (shareTokenRead), in a file only Lepons makes, 0600; this share's, each time.
+  let tokenFailed = false;
+  if (node.kind === "ssh" && share.tunnel && needsShareToken(node)) {
+    const dir = `${node.home.replace(/\/+$/, "")}/.lepons`;
+    await machineOf(node).makeDirs(dir).catch(() => undefined);
+    tokenFailed = !(await machineOf(node).overwrite(`${dir}/share.token`, share.endpoint.token).catch(() => ({ ok: false }))).ok;
+  }
+  if (!registered.ok) registrationErrors.set(nodeId, registered.detail);
+  else if (tokenFailed) registrationErrors.set(nodeId, t("err.registerFailed"));
+  else registrationErrors.delete(nodeId);
 }
 
 /**
@@ -4352,6 +4377,25 @@ app.whenReady().then(() => {
     return { ...(resume ? { resume } : {}), account: next };
   });
 
+  // 설정 > AI 계정's button: this folder's AI moves to the first account not at its limit -- nothing marked spent, as
+  // a limit's move would -- and goes on with the same conversation there. None when it is already on that account.
+  ipcMain.handle(channels.accountTop, async (_event, nodeId: string, repoId: string): Promise<{ resume?: string; account: string } | { none: true }> => {
+    const node = nodes.list().find((candidate) => candidate.id === nodeId);
+    const repo = node?.repos.find((candidate) => candidate.id === repoId);
+    if (!node || !repo || !llmHost) return { none: true };
+    const key = sessionKey(nodeId, repoId);
+    const executor = sessionExecutor.get(key);
+    if (!isAccountAgent(executor)) return { none: true };
+    const accounts = llmHost.accounts(executor);
+    const top = firstReady(accounts.order, spentNow(accounts.spent, Date.now()));
+    if (claudeAccountOf.get(key) === top) return { none: true };
+    claudeAccountOf.set(key, top);
+    claudeMoving.set(key, Date.now());
+    claudeSpent.delete(key);
+    const resume = await conversationOf(node, repo.path, executor).catch(() => undefined);
+    return { ...(resume ? { resume } : {}), account: top };
+  });
+
   // Shared by openSession (reattach if possible) and restartSession (drop
   // the remote tmux session first, so this always starts a fresh agent).
   const openOrRestartNow = async (
@@ -5365,6 +5409,33 @@ app.whenReady().then(() => {
       // 세션으로 가기's opening, from main as a scheduled run's is: its own AI, no resume, its profile's line first.
       // phone-host's openBot leaves one already up alone; one being opened is joined (openOrRestart).
       open: (bot) => openOrRestart(bot.nodeId, bot.repoId, 120, 40, false, bot.executor, false, true, false, firstPromptOf(bot.nodeId, bot.repoId, undefined, bot.name), bot.name),
+      // The phone asked its own question (with its warning) before sending: no second one here, as the 자동화 form's.
+      create: async (form) => {
+        const node = nodes.list().find((each) => each.id === form.nodeId);
+        const repo = node?.repos.find((each) => each.id === form.repoId);
+        if (!node || !repo) return { ok: false, error: "unknown_repo" };
+        const executor = isAgentKind(form.executor) && delegateAgents.includes(form.executor) ? form.executor : node.agent;
+        // What the 자동화 form checks before it saves: saveBot itself takes an empty role, list or job.
+        if (form.role.trim() === "") return { ok: false, error: "no_role: a bot needs a role" };
+        if (form.jobs.length === 0) return { ok: false, error: "no_jobs: a bot needs at least one job" };
+        const empty = form.jobs.map((job) => scheduleTextProblem(job.instructions)).find((problem) => problem !== undefined);
+        if (empty) return { ok: false, error: empty };
+        // A bot file of that name already in the folder holds another bot's memory: the phone never saw it, so not taken over.
+        let found = false;
+        const saved = await saveBotHere("phone", {
+          name: form.name, nodeId: node.id, repoId: repo.id, folder: repo.path, executor, role: form.role, fresh: false, jobs: form.jobs,
+        }, undefined, async (_bot, existing) => {
+          found = existing !== undefined;
+          return found ? "refused" : "allowed";
+        });
+        if (!saved.ok && found) return { ok: false, error: "same_name: a bot file of this name is already in this folder" };
+        return saved.ok ? { ok: true } : saved;
+      },
+    },
+    approvals: {
+      current: () => approvals.current(),
+      reply: (requestId, raw) => approvals.reply(requestId, raw),
+      seen: (requestId) => approvals.editing(requestId),
     },
   });
   const twoFactor = phoneHost.twoFactor;
