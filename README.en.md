@@ -47,7 +47,7 @@ The receiving AI cannot edit those files directly, but can delegate work to an A
 - Click a folder and choose **Claude Code, Codex, Grok, Antigravity, Cursor, OpenCode** or a terminal, and it opens in that folder, whether on this PC or on a VM or server you reach over SSH.
 - **Local LLMs and API-key models**: run a model on your own server (Ollama, LM Studio, vLLM) or behind an OpenRouter, OpenAI, Anthropic, Google Gemini, DeepSeek or Groq API key in OpenCode. Pick it under **My LLM** when you open a session; API keys stay encrypted on this PC only under **⚙ Settings → My API keys**, and your authenticator code shows the originals.
 - Split right or down, up to eight panes. A pane gathers one project's (one machine and folder's) AI sessions, terminals and files as tabs; drag a tab to a pane's edge to split off a new pane.
-- **Chat view (beta)**: turn it on in **⚙ Settings → Display** and Claude Code and Codex sessions show as message bubbles instead of a terminal, with code and tables laid out to read. Attach files and switch models right there.
+- **Chat UI (beta)**: turn it on in **⚙ Settings → Display** and Claude Code and Codex sessions show as message bubbles instead of a terminal, with code and tables laid out to read. Attach files and switch models right there.
 - Markdown, code, images, PDF and HTML open in a pane, and files on remote machines can be edited in place and saved with **Ctrl+S** (**⌘+S** on macOS).
 - Nothing is installed on remote machines; SSH is enough. Remote sessions run inside tmux, so closing the laptop or losing the network does not stop the agent, and reopening puts you back on the same screen.
 
@@ -69,12 +69,12 @@ See what each session set out to do, how far it got, what it is doing now and wh
 
 ### 4. Bots
 
-Write down what to do and when, and an AI does it on schedule: run the tests every weekday morning, say, or look over the week's changes on Friday evening. Make one from **Bots** at the bottom left; a bot can also work in a remote folder (tmux needed).
+An AI does the work on schedule. Say "run the tests every morning at 9" in a session and a window asks whether to make it a bot. Check the time and the job (edit them if you like) and allow it. You can also make one from **Bots** at the bottom left, and a bot can work in a remote folder (tmux needed).
 
 - Bots run while Lepons is open. A turn missed while it was closed is offered once when you open it.
 - Your phone gets a notification when a bot is done.
 - Tell the bot "from now on, do it this way" and it remembers it for next time.
-- A bot edits files and runs commands without asking, so you confirm before it is made.
+- A bot edits files and runs commands without asking, so however it is made, you confirm it first.
 
 ### 5. Carry on with another AI or account
 

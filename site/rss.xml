@@ -12,7 +12,7 @@
       <link>https://lepons.app/#download</link>
       <guid isPermaLink="false">lepons-1.13.1</guid>
       <pubDate>Tue, 01 Dec 2026 21:00:00 +0900</pubDate>
-      <description>설정의 AI 계정 화면에서 계정 줄을 넓혀 계정 이름과 설명이 잘리지 않게 했어요. 소개 페이지에는 봇, 다른 AI로 이어 하기와 다계정 연동, 대화 화면(베타)을 실제 앱 화면과 함께 소개했어요.</description>
+      <description>설정의 AI 계정 화면에서 계정 줄을 넓혀 계정 이름과 설명이 잘리지 않게 했어요. 소개 페이지에는 봇, 다른 AI로 이어 하기와 다계정 연동, Chat UI(베타)를 실제 앱 화면과 함께 소개했어요.</description>
     </item>
     <item>
       <title>Lepons 1.13.0: AI 계정 여러 개, 한도에 걸리면 다음 계정으로, 옆 칸에 열기</title>
