@@ -50,6 +50,16 @@ test("Windows PATH is re-read from the registry, expanded, without duplicates", 
     freshWindowsPath("C:\\Windows;C:\\tools", "C:\\Windows", regValue(output), { UserProfile: "C:\\Users\\me" }),
     "C:\\Windows;C:\\Users\\me\\.local\\bin;C:\\Tools",
   );
+  // Claude Code's installer puts it in .local\bin and leaves PATH alone: that folder comes last, once.
+  assert.equal(
+    freshWindowsPath("C:\\Windows", "C:\\Windows", "", {}, ["C:\\Users\\me\\.local\\bin"]),
+    "C:\\Windows;C:\\Users\\me\\.local\\bin",
+  );
+  assert.equal(
+    freshWindowsPath("C:\\Windows", "C:\\Windows", regValue(output), { UserProfile: "C:\\Users\\me" }, ["c:\\users\\me\\.local\\bin"]),
+    "C:\\Windows;C:\\Users\\me\\.local\\bin;C:\\Tools",
+    "already on PATH: not twice",
+  );
 });
 
 test("the AI accounts tab's button: install what is missing, sign in what is not, by that PC's way", () => {

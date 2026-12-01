@@ -6,7 +6,14 @@
     <atom:link href="https://lepons.app/rss.xml" rel="self" type="application/rss+xml"/>
     <description>여러 PC의 AI 코딩 세션(Claude Code, Codex 등)을 한 화면에서 보고 폰으로 이어서 답하는 무료 앱 Lepons의 소식이에요.</description>
     <language>ko</language>
-    <lastBuildDate>Tue, 01 Dec 2026 21:00:00 +0900</lastBuildDate>
+    <lastBuildDate>Tue, 01 Dec 2026 23:00:00 +0900</lastBuildDate>
+    <item>
+      <title>Lepons 1.13.2: Claude 설치 감지, VS Code 원격 프로젝트 불러오기</title>
+      <link>https://lepons.app/#download</link>
+      <guid isPermaLink="false">lepons-1.13.2</guid>
+      <pubDate>Tue, 01 Dec 2026 23:00:00 +0900</pubDate>
+      <description>Windows에서 Claude Code를 설치하자마자 '설치 안 됨'으로 남던 문제를 고쳤어요. 설치 프로그램이 PATH에 넣지 않는 폴더까지 찾아요. VS Code가 계정 없이 기억한 서버도 VS Code처럼 SSH 설정의 계정이나 이 PC의 로그인 이름으로 불러와요.</description>
+    </item>
     <item>
       <title>Lepons 1.13.1: AI 계정 화면을 넓게</title>
       <link>https://lepons.app/#download</link>

@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { DatabaseSync } from "node:sqlite";
 import { join } from "node:path";
 
-import { claudeSessionHead, codexSessionHead, cursorFolders, destinationOf, remoteFoldersFromSshHistory, remoteFoldersFromStorage, scanImports } from "./import-scan.ts";
+import { claudeSessionHead, codexSessionHead, cursorFolders, destinationOf, loginName, remoteFoldersFromSshHistory, remoteFoldersFromStorage, scanImports } from "./import-scan.ts";
 import type { NodeConfig } from "../shared/ipc.ts";
 
 const hexAuthority = (value: object): string => Buffer.from(JSON.stringify(value)).toString("hex");
@@ -107,7 +107,7 @@ test("a scan merges sources, skips what is gone or automated, and marks what Lep
     mkdirSync(`${appData}/Windsurf/User/globalStorage`, { recursive: true });
     const surf = new DatabaseSync(`${appData}/Windsurf/User/globalStorage/state.vscdb`);
     surf.exec("CREATE TABLE ItemTable (key TEXT UNIQUE ON CONFLICT REPLACE, value BLOB)");
-    surf.prepare("INSERT INTO ItemTable VALUES (?, ?)").run("codeium.windsurf-remote-openssh", JSON.stringify({ "folder.history.v1": { "dev@192.0.2.77": ["/srv/surf"] } }));
+    surf.prepare("INSERT INTO ItemTable VALUES (?, ?)").run("codeium.windsurf-remote-openssh", JSON.stringify({ "folder.history.v1": { "dev@192.0.2.77": ["/srv/surf"], "era-dev": ["/home/kmkim/app"] } }));
     surf.close();
     const session = (cwd: string, entrypoint: string) => JSON.stringify({ type: "user", cwd, sessionId: "s", entrypoint }) + "\n";
     mkdirSync(`${home}/.claude/projects/p1`, { recursive: true });
@@ -142,10 +142,12 @@ test("a scan merges sources, skips what is gone or automated, and marks what Lep
         repos: [{ id: "/home/dev/api", label: "api", path: "/home/dev/api" }] },
       { kind: "local", id: "local", label: "local", agent: "claude", home, repos: [{ id: projectB, label: "b", path: projectB }] },
     ];
-    const scan = await scanImports({ home, appData, nodes });
+    const scan = await scanImports({ home, appData, nodes, localUser: "kmkim" });
 
     const byDest = Object.fromEntries(scan.remote.map((found) => [found.destination, found]));
-    assert.deepEqual(Object.keys(byDest).sort(), ["dev@192.0.2.18", "dev@192.0.2.34", "dev@192.0.2.40", "dev@192.0.2.6", "dev@192.0.2.77", "ops@10.0.0.5:2222", "ops@spare"]);
+    assert.deepEqual(Object.keys(byDest).sort(), ["dev@192.0.2.18", "dev@192.0.2.34", "dev@192.0.2.40", "dev@192.0.2.6", "dev@192.0.2.77", "kmkim@era-dev", "ops@10.0.0.5:2222", "ops@spare"]);
+    assert.deepEqual(byDest["kmkim@era-dev"]!.folders, [{ path: "/home/kmkim/app", known: false }],
+      "a host neither VS Code nor ssh config names a user for is reached as this PC's login, as OpenSSH does");
     assert.deepEqual(byDest["dev@192.0.2.77"], { destination: "dev@192.0.2.77", folders: [{ path: "/srv/surf", known: false }], sources: ["Windsurf"] });
     assert.deepEqual(byDest["ops@spare"], { destination: "ops@spare", folders: [], sources: ["SSH config"] },
       "a PC only ssh config names comes alone; a git host, a pattern and a PC Lepons has do not");
@@ -166,4 +168,12 @@ test("a scan merges sources, skips what is gone or automated, and marks what Lep
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
+});
+
+test("this PC's login name stands in for a user only when it fits in user@host", () => {
+  assert.equal(loginName(() => "kmkim"), "kmkim");
+  assert.equal(loginName(() => "John Smith"), undefined, "a Windows name with a space: the host comes in bare");
+  assert.equal(loginName(() => "a@b"), undefined);
+  assert.equal(loginName(() => ""), undefined);
+  assert.equal(loginName(() => { throw new Error("no passwd entry"); }), undefined);
 });

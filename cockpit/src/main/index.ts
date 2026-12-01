@@ -710,7 +710,9 @@ async function refreshWindowsPath(): Promise<boolean> {
     query("HKCU\\Environment"),
   ]);
   const key = Object.keys(process.env).find((name) => name.toLowerCase() === "path") ?? "Path";
-  const next = freshWindowsPath(process.env[key] ?? "", machine, user, process.env);
+  // Where Claude Code's own installer puts it, without adding it to PATH.
+  const installed = [join(homedir(), ".local", "bin")].filter((dir) => existsSync(dir));
+  const next = freshWindowsPath(process.env[key] ?? "", machine, user, process.env, installed);
   if (next === process.env[key]) return false;
   process.env[key] = next;
   return true;

@@ -204,14 +204,17 @@ export function installQuestion(
  * folder to the registry; a running app keeps the PATH it started with, so
  * without this an agent installed a minute ago stays "not installed" until
  * Lepons restarts. %VARS% in the registry values are expanded from `env`.
+ * `installed`: folders an installer put an agent in without adding them to
+ * PATH (Claude Code's own installer leaves %USERPROFILE%\.local\bin out and
+ * only says so), last, so they never shadow what PATH already finds.
  */
-export function freshWindowsPath(current: string, machine: string, user: string, env: Record<string, string | undefined>): string {
+export function freshWindowsPath(current: string, machine: string, user: string, env: Record<string, string | undefined>, installed: string[] = []): string {
   const expand = (value: string) => value.replace(/%([^%]+)%/g, (whole, name: string) => {
     const key = Object.keys(env).find((candidate) => candidate.toLowerCase() === name.toLowerCase());
     return key === undefined ? whole : env[key] ?? whole;
   });
   const seen = new Set<string>();
-  return [machine, user, current]
+  return [machine, user, current, ...installed]
     .flatMap((value) => expand(value).split(";"))
     .map((entry) => entry.trim())
     .filter((entry) => entry !== "" && !seen.has(entry.toLowerCase()) && seen.add(entry.toLowerCase()))

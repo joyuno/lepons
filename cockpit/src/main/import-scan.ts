@@ -1,4 +1,5 @@
 import { closeSync, existsSync, openSync, readdirSync, readFileSync, readSync, statSync } from "node:fs";
+import { userInfo } from "node:os";
 import { join } from "node:path";
 
 import type { AgentKind, ImportScan, LocalFind, NodeConfig, RemoteFind } from "../shared/ipc.ts";
@@ -190,15 +191,33 @@ const isDirectory = (path: string): boolean => {
   }
 };
 
-export async function scanImports(where: { home: string; appData: string; nodes: NodeConfig[] }): Promise<ImportScan> {
+/**
+ * This PC's login name, which OpenSSH (and so VS Code) connects as when nothing names a user; undefined if it cannot
+ * be read, or would not fit in user@host (a Windows name like "John Smith"): the host then comes in bare, as before.
+ */
+export function loginName(read: () => string = () => userInfo().username): string | undefined {
+  try {
+    const name = read();
+    return name && !/[\s@]/.test(name) ? name : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * `localUser`: the user a host is reached as when neither VS Code nor ~/.ssh/config names one -- OpenSSH's own
+ * default, this PC's login name, so a folder VS Code opens over `ssh era-dev` comes in as the same connection.
+ */
+export async function scanImports(where: { home: string; appData: string; nodes: NodeConfig[]; localUser?: string }): Promise<ImportScan> {
   const { home, appData, nodes } = where;
+  const localUser = "localUser" in where ? where.localUser : loginName();
   let sshConfig = "";
   try {
     sshConfig = readFileSync(join(home, ".ssh", "config"), "utf8");
   } catch {
     // No config: every host is taken as written.
   }
-  const userFor = (host: string): string | undefined => resolveHost(sshConfig, host).user;
+  const userFor = (host: string): string | undefined => resolveHost(sshConfig, host).user ?? localUser;
 
   // Remote folders, from the VS Code family's own record of what it opened.
   const remote = new Map<string, RemoteFind>();
