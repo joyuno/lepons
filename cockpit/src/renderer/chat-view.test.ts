@@ -63,7 +63,7 @@ test("the keyboard on a card drawn again: its words, else its first row -- on th
 });
 import { pastedFiles, withAttached } from "./chat-view.ts";
 import { settlesOnSend } from "./chat-view.ts";
-import { MODEL_COMMANDS, modelBlock, PICK_WAIT_MS, pickNow, chatAgent, chatRows, chipLabel, composerKey, dropChat, durationWords, fileRows, slashRows, suggestAsk, suggestKey, leaveTerminal, linkAt, liveLine, menuMove, mergeEvents, modelMenu, olderEvents, outputPreview, askedStep, heldOnScreen, promptParts, readAfterSwitch, runningSubs, settlePending, shownModel, subState, typeLine, workSummary, type ChatRow, type ChatView, type WorkRow } from "./chat-view.ts";
+import { bottomLine, leaveTakenScreen, promptBack, takesScreen, MODEL_COMMANDS, modelBlock, PICK_WAIT_MS, pickNow, chatAgent, chatRows, chipLabel, composerKey, dropChat, durationWords, fileRows, slashRows, suggestAsk, suggestKey, leaveTerminal, linkAt, liveLine, menuMove, mergeEvents, modelMenu, olderEvents, outputPreview, askedStep, heldOnScreen, promptParts, readAfterSwitch, runningSubs, settlePending, shownModel, subState, typeLine, workSummary, type ChatRow, type ChatView, type WorkRow } from "./chat-view.ts";
 
 test("a press in the pane leaves the keyboard where the chat already has it: an open menu or list is not closed by it", () => {
   let focused = 0;
@@ -647,4 +647,50 @@ test("Claude's talk taken up goes in only once nobody types and no menu is up, e
   clock = 0;
   // A menu came up between the last look and the paste: send() says no.
   assert.deepEqual(await run(() => false, { sends: false }), ["go", "sent", "blocked"]);
+});
+
+test("a screen-taking slash command is one alone, of that AI's: with words after it, or another AI's, it is a line", () => {
+  assert.equal(takesScreen("claude", "/plugin"), true);
+  assert.equal(takesScreen("claude", "  /Resume "), true);
+  assert.equal(takesScreen("claude", "/model sonnet"), false, "a model named switches in place");
+  assert.equal(takesScreen("claude", "/compact"), false, "it only works");
+  assert.equal(takesScreen("claude", "/plugins:do-thing"), false, "a plugin's command");
+  assert.equal(takesScreen("codex", "/plugins"), true);
+  assert.equal(takesScreen("codex", "/plugin"), false, "Claude's name, not Codex's");
+  assert.equal(takesScreen(undefined, "/resume"), false);
+  assert.equal(takesScreen("grok", "/resume"), false);
+});
+
+test("the prompt is back when the screen's last line shares a part with its footer before; a dialog's hints share none", () => {
+  // Captured from Claude Code 2.1.334 and Codex 0.172.0 under a pty: the footer before, a dialog's last line, after Esc.
+  const claude = bottomLine(["────", "❯ ", "────", "  ⏵⏵ don't ask on (shift+tab to cycle) · ← 7 agents                             ◐ medium · /effort"]);
+  assert.equal(claude, "⏵⏵ don't ask on (shift+tab to cycle) · ← # agents", "the tip at the right is left out, a count is #");
+  for (const dialog of [
+    "  ↑/↓ to navigate · ←/→ to switch · Space to toggle · / to search · Enter to select · Esc to close  ",
+    "  Ctrl+A to show all projects · Ctrl+B to only show current branch · Esc to close",
+    "  ←/→ to switch · Esc to close",
+    "  s to use this session only · Enter to save · Esc to cancel",
+    "  ↓ to navigate · ↑ to switch tabs · Esc to go back",
+    "  ↓ to navigate · ←/→ to switch · / to search · Esc to close",
+  ])assert.equal(promptBack(bottomLine(["Select", dialog]), claude), false, dialog);
+  assert.equal(promptBack(bottomLine(["❯ ", "────", "  ⏵⏵ don't ask on (shift+tab to cycle) · ← 7 agents"]), claude), true);
+  assert.equal(promptBack(bottomLine(["  ⏵⏵ don't ask on (shift+tab to cycle) · esc to interrupt · ← 7 agents"]), claude), true, "working after a pick");
+  const codex = bottomLine(["› Ask Codex to do anything", "  ← for agents · ? for shortcuts                                          ⚠ 6 warnings · f2 to view"]);
+  assert.equal(codex, "← for agents · ? for shortcuts");
+  assert.equal(promptBack(bottomLine(["› 4. GPT-6.1-Sol (current)", "  enter select · esc back"]), codex), false);
+  assert.equal(promptBack(bottomLine(["› Ask Codex to do anything", "  ? for shortcuts"]), codex), true, "its footer just after it starts");
+  assert.equal(promptBack("", ""), false);
+  assert.equal(promptBack("? for shortcuts", "esc to interrupt"), true, "sent while it worked, done by the time the dialog closed");
+  assert.equal(promptBack("⏵⏵ accept edits on (shift+tab to cycle)", ""), true, "nothing read before");
+});
+
+test("leaveTakenScreen: back once the dialog closed and the prompt is there again, or at once if nothing came up", () => {
+  const closed = { menuNow: false, quietMs: 2000, changed: true, promptBack: true, sinceMs: 30_000 };
+  assert.equal(leaveTakenScreen(closed), true);
+  assert.equal(leaveTakenScreen({ ...closed, promptBack: false }), false, "still in the dialog, whatever it shows");
+  assert.equal(leaveTakenScreen({ ...closed, menuNow: true }), false);
+  assert.equal(leaveTakenScreen({ ...closed, quietMs: 800 }), false, "a key just now");
+  // Nothing came up: back after 8 s, not before (a dialog that loads first may still be on its way).
+  assert.equal(leaveTakenScreen({ ...closed, changed: false, promptBack: true, sinceMs: 5000 }), false);
+  assert.equal(leaveTakenScreen({ ...closed, changed: false, promptBack: true, sinceMs: 8500 }), true);
 });

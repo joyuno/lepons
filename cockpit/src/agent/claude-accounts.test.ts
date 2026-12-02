@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
-import { accountTrouble, claudeOrder, DEFAULT_LOGIN, firstReady, isLoginAccount, limitUntil, loginDir, loginDirScript, moveAccount, nextAccount, spentNow, tokenDaysLeft } from "./claude-accounts.ts";
+import { accountTrouble, claudeOrder, claudeReadings, usageWindows, DEFAULT_LOGIN, firstReady, isLoginAccount, limitUntil, loginDir, loginDirScript, moveAccount, nextAccount, spentNow, tokenDaysLeft } from "./claude-accounts.ts";
 
 test("the order keeps what was set, drops removed tokens and adds new ones last, the PC's login always in it", () => {
   assert.deepEqual(claudeOrder(undefined, []), [DEFAULT_LOGIN]);
@@ -80,4 +80,41 @@ test("Grok keeps a login of its own in GROK_HOME; Cursor's other accounts are AP
   assert.ok(!LOGIN_AGENTS.includes("agent"), "Cursor keeps its sign-in by the home folder");
   assert.equal(TOKEN_ENV.agent, "CURSOR_API_KEY");
   assert.ok(!isAccountAgent("agy"), "Antigravity takes one Google sign-in per PC");
+});
+
+test("the battery shows the accounts that are set, in their order: the PC's login taken out never shows from the file it left", () => {
+  const read = (used: number, resetsAt?: number) => ({ at: 1, fiveHour: { usedPercent: used, ...(resetsAt ? { resetsAt } : {}) } });
+  const usage = { claude: read(5), claudeByAccount: { [DEFAULT_LOGIN]: read(5), personal: read(25) } };
+  // Two accounts set, the PC's login not one: it is left out; the one with no reading (company) is there, unread.
+  assert.deepEqual(claudeReadings(usage, ["personal", "company"]), [{ account: "personal", reading: read(25) }, { account: "company" }]);
+  assert.deepEqual(claudeReadings({ ...usage, claudeByAccount: { ...usage.claudeByAccount, company: read(40) } }, ["company", "personal"]).map(({ account }) => account), ["company", "personal"]);
+  // One account set: its reading, unnamed -- never the newest of a file left by another.
+  assert.deepEqual(claudeReadings(usage, ["personal"]), [{ reading: read(25) }]);
+  assert.deepEqual(claudeReadings(usage, ["company"]), []);
+  // Not read yet: the newest, as before.
+  assert.deepEqual(claudeReadings(usage, []), [{ reading: read(5) }]);
+  assert.deepEqual(claudeReadings({}, ["personal", "company"]), [{ account: "personal" }, { account: "company" }]);
+});
+
+test("the PC's own login still in the list, reading the very windows of another account, is that account: shown once", () => {
+  const read = (used: number, resetsAt: number) => ({ at: 1, fiveHour: { usedPercent: used, resetsAt } });
+  const usage = { claudeByAccount: { [DEFAULT_LOGIN]: read(25, 100), personal: read(25, 100), company: read(3, 900) } };
+  assert.deepEqual(claudeReadings(usage, [DEFAULT_LOGIN, "personal", "company"]).map(({ account }) => account), ["personal", "company"]);
+  // Another account's windows: its own row.
+  const apart = { claudeByAccount: { ...usage.claudeByAccount, [DEFAULT_LOGIN]: read(60, 500) } };
+  assert.deepEqual(claudeReadings(apart, [DEFAULT_LOGIN, "personal"]).map(({ account }) => account), [DEFAULT_LOGIN, "personal"]);
+});
+
+test("a window read before and left out now stays as unused; one never read (a 7-day-only plan) gets no bar", () => {
+  const week = { usedPercent: 12, resetsAt: 900 };
+  const five = { usedPercent: 30, resetsAt: 100 };
+  // A 7-day-only plan: only 7d, read after read.
+  assert.deepEqual(usageWindows({ week }, []), { windows: [{ label: "7d", window: week }], seen: ["7d"] });
+  assert.deepEqual(usageWindows({ week }, ["7d"]).windows.map(({ label }) => label), ["7d"]);
+  // Both read once; then 5h left out after its reset: still drawn, with no reading (0%).
+  const both = usageWindows({ fiveHour: five, week }, []);
+  assert.deepEqual(both.seen, ["5h", "7d"]);
+  assert.deepEqual(usageWindows({ week }, both.seen).windows, [{ label: "5h" }, { label: "7d", window: week }]);
+  // Nothing read now at all, both seen before: two empty bars.
+  assert.deepEqual(usageWindows({}, both.seen).windows, [{ label: "5h" }, { label: "7d" }]);
 });

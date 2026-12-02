@@ -14,7 +14,7 @@ import { sessionList, type ListGroup, type ListRow } from "@/phone/session-list"
 import { folderName, lampState, type PhoneSessionView, type PhoneState } from "@/phone/types";
 import { loadPcOrder, savePcOrder } from "@/store";
 import { SwipeRow, type RowAction } from "@/swipe-row";
-import { font, groupRow, Lamp, radius, SessionRow, size, space, useTheme } from "@/ui";
+import { font, groupRow, Lamp, radius, SessionRow, size, space, useTheme, Waiting } from "@/ui";
 
 type Folder = NonNullable<PhoneState["folders"]>[number];
 type Row = ListRow<PhoneSessionView, Folder>;
@@ -246,7 +246,7 @@ export default function Sessions() {
             </View>
           </View>
         }
-        ListEmptyComponent={<Text style={s.empty}>{c.phone ? t.noSessions : loading ? t.loadingList : t.noSavedYet}</Text>}
+        ListEmptyComponent={!c.phone && loading ? <View style={{ paddingVertical: space.md }}><Waiting note={t.loadingList} rows={3} /></View> : <Text style={s.empty}>{c.phone ? t.noSessions : t.noSavedYet}</Text>}
         renderItem={({ item }) => (
           <Animated.View onLayout={(event) => measured(item.key, event.nativeEvent.layout.height)} style={{ transform: [{ translateY: shift(item.key) }] }}>
             {render(item)}

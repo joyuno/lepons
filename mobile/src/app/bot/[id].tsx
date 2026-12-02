@@ -10,7 +10,7 @@ import { fmt, t } from "@/i18n";
 import { LinkNotice, useStillLoading } from "@/link-notice";
 import { openPrinted } from "@/open-file";
 import { botLamp, whenText } from "@/phone/bots";
-import { DemoBadge, font, Group, Lamp, radius, Section, size, space, useTheme } from "@/ui";
+import { DemoBadge, font, Group, Lamp, radius, Section, size, space, useTheme, Waiting } from "@/ui";
 
 /**
  * One bot: where it works, its chat, run now and pause, a missed run to settle, its jobs in order, its recent runs
@@ -67,7 +67,8 @@ export default function BotScreen() {
         <LinkNotice after={space.md + 2} savedAt={savedAt} />
 
         {!bot ? (
-          <Text style={s.empty}>{status === "old" ? t.botsOld : status === "failed" && (bots || c.canAsk) ? t.botsFailed : bots ? t.botGone : loading ? t.loadingList : t.noSavedYet}</Text>
+          status !== "old" && !(status === "failed" && (bots || c.canAsk)) && !bots && loading ? <Waiting note={t.loadingList} rows={2} rowHeight={80} />
+          : <Text style={s.empty}>{status === "old" ? t.botsOld : status === "failed" && (bots || c.canAsk) ? t.botsFailed : bots ? t.botGone : t.noSavedYet}</Text>
         ) : (
           <>
             <View style={{ gap: space.xs }}>

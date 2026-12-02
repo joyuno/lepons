@@ -9,7 +9,7 @@ import { useConnection } from "@/connection";
 import { fmt, t } from "@/i18n";
 import { makeReply, pickOf } from "@/phone/bots";
 import { folderName } from "@/phone/types";
-import { Group, Section, space, useTheme } from "@/ui";
+import { Group, Section, space, useTheme, Waiting } from "@/ui";
 
 const newJob = (): DraftJob => ({ when: "", instructions: "", pick: pickOf(undefined) });
 
@@ -59,7 +59,7 @@ export default function NewBot() {
         {c.demo ? <Text style={[s.dim, { color: p.live }]}>{t.demoBanner}</Text> : null}
         {/* An older PC lists its bots but no places: it cannot make one from here. */}
         {status === "old" || (bots && !places) ? <Text style={s.empty}>{t.botNewOld}</Text>
-          : !places ? <Text style={s.empty}>{status === "failed" ? t.botsFailed : t.loadingList}</Text>
+          : !places ? status === "failed" ? <Text style={s.empty}>{t.botsFailed}</Text> : <Waiting note={t.loadingList} rows={3} />
           : places.length === 0 ? <Text style={s.empty}>{t.botNoPlaces}</Text>
           : (
             <>

@@ -5,7 +5,7 @@ import { Text, TextInput } from "react-native";
 import { useConnection } from "@/connection";
 import { t } from "@/i18n";
 import { useLinkWord } from "@/link-notice";
-import { Button, Screen, useTheme } from "@/ui";
+import { Button, Screen, useTheme, Waiting } from "@/ui";
 
 /** Password + 6-digit TOTP, the same /api/login the PC's phone page uses. */
 export default function Login() {
@@ -63,7 +63,8 @@ export default function Login() {
         maxLength={6}
       />
       {error ? <Text style={s.error}>{error}</Text> : null}
-      {c.status.kind !== "connected" ? <Text style={s.dim}>{word ? t[word] : t.connecting}</Text> : null}
+      {c.status.kind === "connecting" || c.status.kind === "waiting" || c.status.kind === "confirm" ? <Waiting note={word ? t[word] : t.connecting} />
+        : c.status.kind !== "connected" ? <Text style={s.dim}>{word ? t[word] : t.connecting}</Text> : null}
       <Button title={t.login} onPress={() => void submit()} disabled={!ready} />
     </Screen>
   );

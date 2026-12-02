@@ -1,7 +1,7 @@
 // The settings window's left tabs and the theme choice. Pure, so it is tested.
 
 /** A tab in the left column; under the AI, 연결 and 앱 headings, the ones used most first. */
-export type SettingsTab = "agents" | "llmKeys" | "tokens" | "remotes" | "phone" | "display" | "general";
+export type SettingsTab = "agents" | "llmKeys" | "tokens" | "remotes" | "phone" | "display" | "general" | "update";
 
 /** One setting, drawn under its own heading when a tab holds more than one. */
 export type SettingsSection =
@@ -11,7 +11,7 @@ export type SettingsSection =
 export const SETTINGS_GROUPS: Array<{ group: "ai" | "connect" | "app"; tabs: SettingsTab[] }> = [
   { group: "ai", tabs: ["agents", "llmKeys", "tokens"] },
   { group: "connect", tabs: ["remotes", "phone"] },
-  { group: "app", tabs: ["display", "general"] },
+  { group: "app", tabs: ["display", "general", "update"] },
 ];
 
 const SECTIONS: Record<SettingsTab, SettingsSection[]> = {
@@ -21,7 +21,8 @@ const SECTIONS: Record<SettingsTab, SettingsSection[]> = {
   remotes: ["remotes", "allow", "key"],
   phone: ["phone"],
   display: ["theme", "font", "pet"],
-  general: ["startup", "language", "update", "tour", "about"],
+  general: ["startup", "language", "tour", "about"],
+  update: ["update"],
 };
 
 export function settingsTabs(): SettingsTab[] {

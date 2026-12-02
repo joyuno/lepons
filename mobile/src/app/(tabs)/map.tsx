@@ -15,7 +15,7 @@ import { lampLook } from "@/phone/motion";
 import { folderName, lampState, type PhoneBot, type PhoneSessionView } from "@/phone/types";
 import { loadMapSpots, saveMapSpot } from "@/store";
 import type { MapInput } from "../../../../cockpit/src/renderer/workflowmap/model.ts";
-import { Button, font, Lamp, radius, SelectableText, size, space, useTheme } from "@/ui";
+import { Button, font, Lamp, radius, SelectableText, size, space, useTheme, Waiting } from "@/ui";
 import WorkflowMapView, { type MapPalette, type MapWords } from "@/workflowmap/map-dom";
 import { clock, phoneMap, progressLine } from "@/workflowmap/phone-graph";
 
@@ -137,7 +137,7 @@ export default function MapScreen() {
         <View style={{ flex: 1 }}>
           <View style={{ flex: 1 }}>
             {/* Behind the web view (transparent) until its first frame covers it. */}
-            {report.startsWith("drawn") ? null : <Text style={[s.empty, { position: "absolute", left: 0, right: 0 }]}>{t.loading}</Text>}
+            {report.startsWith("drawn") ? null : <View style={{ position: "absolute", left: 0, right: 0, alignItems: "center", paddingTop: space.xl }}><Waiting note={t.loading} /></View>}
             <WorkflowMapView
               input={input}
               palette={palette}
@@ -173,7 +173,7 @@ export default function MapScreen() {
           {debug || failed ? <Text style={[s.dim, { textAlign: "center", fontSize: size.footnote, color: failed ? p.stop : p.muted }]}>{report || "…"}</Text> : null}
         </View>
       ) : (
-        <Text style={s.empty}>{c.phone ? t.noPcs : loading ? t.loadingList : t.noSavedYet}</Text>
+        !c.phone && loading ? <View style={{ padding: space.lg }}><Waiting note={t.loadingList} rows={1} rowHeight={240} /></View> : <Text style={s.empty}>{c.phone ? t.noPcs : t.noSavedYet}</Text>
       )}
       <BottomSheet isPresented={shown !== undefined || shownBot !== undefined} onDismiss={() => { setOpen(undefined); setOpenBot(undefined); }} snapPoints={["half", "full"]} containerColor={p.card}>
         {/* React Native content in the native sheet: hosted, so it takes the sheet's width instead of its own. */}

@@ -1,6 +1,6 @@
 import { SymbolView } from "expo-symbols";
 import { Children, useEffect, useMemo, useRef, useState, type ReactElement, type ReactNode } from "react";
-import { Animated, Keyboard, Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, View, useColorScheme, type DimensionValue, type RefreshControlProps, type StyleProp, type TextStyle, type ViewStyle } from "react-native";
+import { ActivityIndicator, Animated, Keyboard, Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, View, useColorScheme, type DimensionValue, type RefreshControlProps, type StyleProp, type TextStyle, type ViewStyle } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
 
 import { fmt, t } from "./i18n.ts";
@@ -156,6 +156,30 @@ export function Lamp({ state, size = 10 }: { state: Mood | PcState | "off" | "sh
 export function Skeleton({ width = "100%", height = 12, style }: { width?: DimensionValue; height?: number; style?: StyleProp<ViewStyle> }) {
   const { c } = useTheme();
   return <View style={[{ width, height, borderRadius: radius.xs, borderCurve: "continuous", backgroundColor: c.raise }, style]} />;
+}
+
+/**
+ * What is on its way, said with a spinner and, past a few seconds, how long it has been -- counted, never guessed: a PC
+ * answers when it answers, so no bar pretends to know the end. `rows`: pale rows of the list's own shape below it.
+ */
+export function Waiting({ note, rows = 0, rowHeight = 56, color }: { note: string; rows?: number; rowHeight?: number; color?: string }) {
+  const { c, s } = useTheme();
+  const [since] = useState(Date.now);
+  const [now, setNow] = useState(since);
+  useEffect(() => {
+    const timer = setInterval(() => setNow(Date.now()), 1000);
+    return () => clearInterval(timer);
+  }, []);
+  const seconds = Math.floor((now - since) / 1000);
+  return (
+    <View accessible accessibilityLabel={note} accessibilityLiveRegion="polite" style={{ gap: space.md }}>
+      <View style={{ flexDirection: "row", alignItems: "center", gap: space.sm }}>
+        <ActivityIndicator size="small" color={color ?? c.muted} />
+        <Text style={[s.dim, color ? { color } : null]}>{seconds >= 3 ? `${note} ${fmt(t.elapsedSeconds, { count: seconds })}` : note}</Text>
+      </View>
+      {Array.from({ length: rows }, (_, i) => <Skeleton key={i} height={rowHeight} style={{ borderRadius: radius.lg }} />)}
+    </View>
+  );
 }
 
 /** 데모, always in sight while the pretend PC runs. */

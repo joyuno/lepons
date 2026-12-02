@@ -429,6 +429,59 @@ export const leaveTerminal = (state: { menuNow: boolean; menuSeen: boolean; work
   !state.menuNow && state.quietMs >= 1500 &&
   (state.menuSeen || (state.working && state.sentAt !== undefined && state.workSince > state.sentAt));
 
+/**
+ * The "/" commands that take the CLI's whole screen when given nothing after them -- a picker, a list, a dialog the
+ * chat cannot draw. Sent from the composer, the pane shows its terminal for them and comes back by itself (main.ts
+ * takeScreen, leaveTakenScreen). One here that only prints comes straight back: its screen never changed.
+ */
+const SCREEN_COMMANDS: Partial<Record<AgentKind, ReadonlySet<string>>> = {
+  claude: new Set(["add-dir", "agents", "bug", "config", "doctor", "effort", "export", "feedback", "help", "hooks", "mcp", "memory", "model", "output-style", "permissions", "plugin", "plugins", "privacy-settings", "resume", "rewind", "settings", "skills", "status", "tasks", "theme", "usage"]),
+  codex: new Set(["agents", "apps", "approvals", "config", "copy", "experimental", "feedback", "fork", "hooks", "memories", "mention", "model", "permissions", "plugins", "presets", "resume", "review", "skills", "subagents", "worktree"]),
+};
+
+/** Whether a composer line is one of those commands, alone: with words after it (`/model sonnet`) it takes no screen. */
+export const takesScreen = (kind: AgentKind | undefined, line: string): boolean => {
+  const name = /^\/([\w-]+)$/.exec(line.trim())?.[1]?.toLowerCase();
+  return name !== undefined && kind !== undefined && SCREEN_COMMANDS[kind]?.has(name) === true;
+};
+
+/**
+ * The screen's last line of words (no drawn rule), digits as "#", its right-hand part (after a wide gap: a tip, a
+ * warning count) left out: the CLI's prompt footer while its prompt shows, a dialog's own key hints while one is up.
+ */
+export function bottomLine(lines: readonly string[]): string {
+  for (let i = lines.length - 1; i >= 0; i--) {
+    const text = lines[i]!.trim();
+    if (text !== "" && !/^[\s─━═╌╍┄┅╭╮╰╯┌┐└┘├┤┬┴┼│┃║-]*$/.test(text)) return text.split(/\s{3,}/)[0]!.replace(/\d+/g, "#");
+  }
+  return "";
+}
+
+/**
+ * Whether the screen's last line is the prompt's footer read before the command: one of its " · " parts the same.
+ * Claude 2.1.334's reads "⏵⏵ don't ask on (shift+tab to cycle) · ← # agents" (" · esc to interrupt" while it works);
+ * Codex 0.172.0's "? for shortcuts", then "← for agents · ? for shortcuts"; their dialogs' hints share none of it
+ * ("…· Esc to close", "enter select · esc back"). Or the words only a prompt's footer has, whatever was read before
+ * (sent while it worked, its mode changed in the dialog): else the pane would wait there for good.
+ */
+export function promptBack(bottom: string, before: string): boolean {
+  if (/\? for shortcuts|shift\+tab to cycle|esc to interrupt/i.test(bottom)) return true;
+  const parts = new Set(before.split(" · ").map((part) => part.trim()).filter(Boolean));
+  return bottom.split(" · ").some((part) => parts.has(part.trim()));
+}
+
+/**
+ * Whether a pane sent to its terminal by a screen-taking command goes back to its chat: never over a menu, nor within
+ * 1.5 s of the person's last key there; then once the screen changed and its last line is the prompt's again (the
+ * dialog closed), or, never changed 8 s on, at once (the command only printed, or did nothing). A dialog that loads
+ * first (/resume's sessions, /plugin's marketplace) can take seconds to come up: 8 s, not less. `changed` counts only
+ * from 1 s on (TAKEN_SETTLE_MS): the "/" list the paste opens before its Enter is no dialog.
+ */
+export const leaveTakenScreen = (state: { menuNow: boolean; quietMs: number; changed: boolean; promptBack: boolean; sinceMs: number }): boolean =>
+  !state.menuNow && state.quietMs >= 1500 && (state.changed ? state.promptBack : state.sinceMs >= 8000);
+/** How long after a screen-taking command is sent its screen is not yet read as changed. */
+export const TAKEN_SETTLE_MS = 1000;
+
 /** A session's chat let go (opened again, or closed): the next draw makes a new one, reading its talk afresh. */
 export function dropChat(views: Map<string, ChatView>, key: string): void {
   views.get(key)?.dispose();
@@ -573,6 +626,8 @@ export interface ChatViewDeps {
   /** A path printed in the talk (relative to the session's folder), opened as the terminal's Ctrl+click opens it. */
   openPath(printed: string, event: MouseEvent, folder?: boolean): void;
   toTerminal(): void;
+  /** A "/" command that takes the CLI's screen (takesScreen): `send` types it, and the pane shows its terminal until it is done. False: nothing sent. */
+  takeScreen(send: () => boolean): boolean;
 }
 export interface ChatView {
   element: HTMLElement;
@@ -831,6 +886,15 @@ export function createChatView(deps: ChatViewDeps): ChatView {
     if (blocked) return tell(t(MODEL_BLOCKED[blocked]));
     deps.useCodexModel(slug);
   };
+  /**
+   * Rows that come after the menu is up go above the ones there. The menu opens upward from the chip, so rows added
+   * below pushed up the one the pointer was on and put a new one under it (a click meant for a model started Grok).
+   */
+  const addAbove = (...nodes: Node[]) => {
+    const atEnd = menu.scrollTop + menu.clientHeight >= menu.scrollHeight - 1;
+    menu.prepend(...nodes);
+    if (atEnd) menu.scrollTop = menu.scrollHeight;
+  };
   const openMenu = (kind: AgentKind) => {
     const run = ++menuRun;
     const { same } = modelMenu(kind, []);
@@ -849,6 +913,7 @@ export function createChatView(deps: ChatViewDeps): ChatView {
         return item;
       }), ...alsoDefault]
       : [menuRow("menuitem", [words(t("chat.modelInTerminal"), "chatMenuName")])]));
+    const sameGroup = menu.firstElementChild;
     menu.setAttribute("aria-label", chipText.textContent ?? "");
     menu.hidden = false;
     chipButton.setAttribute("aria-expanded", "true");
@@ -858,7 +923,7 @@ export function createChatView(deps: ChatViewDeps): ChatView {
     if (kind === "codex") void deps.codexModels().then((list) => {
       if (run !== menuRun || !list) return;
       const had = menu.contains(document.activeElement);
-      const old = menu.firstElementChild;
+      const old = sameGroup;
       const group = menuGroup(heading, list.map(({ slug, name }) => {
         const on = model === slug;
         const item = menuRow("menuitemradio", [words(name, "chatMenuName"), ...(on ? [words(t("chat.now"), "chatMenuNow")] : [])], on ? undefined : () => useCodexModel(slug));
@@ -867,7 +932,7 @@ export function createChatView(deps: ChatViewDeps): ChatView {
       }));
       // The keyboard onto the new rows before the old ones go: a focused row taken out of the page drops the focus
       // with nowhere inside the chip to go, and the chip's focusout closed the menu the moment the list came.
-      menu.prepend(group);
+      old?.before(group);
       const now = [...group.querySelectorAll<HTMLElement>('[role^="menuitem"]')];
       if (had) (now.find((item) => item.getAttribute("aria-checked") === "true") ?? now[0])?.focus();
       old?.remove();
@@ -878,8 +943,8 @@ export function createChatView(deps: ChatViewDeps): ChatView {
       const line = document.createElement("div");
       line.className = "chatMenuLine";
       line.setAttribute("role", "separator");
-      menu.append(line, menuGroup(t("chat.otherAi"), others.map(({ kind: other, terminalOnly }) =>
-        menuRow("menuitem", [logo(other), words(agents[other].short, "chatMenuName"), ...(terminalOnly ? [words(t("chat.terminalOnly"), "chatMenuNote")] : [])], () => deps.continueWith(other)))));
+      addAbove(menuGroup(t("chat.otherAi"), others.map(({ kind: other, terminalOnly }) =>
+        menuRow("menuitem", [logo(other), words(agents[other].short, "chatMenuName"), ...(terminalOnly ? [words(t("chat.terminalOnly"), "chatMenuNote")] : [])], () => deps.continueWith(other)))), line);
     }, () => undefined);
     // The other way round: the folder's Claude talk taken up by the AI here, its summary sent as a line.
     if (kind !== "claude") void deps.claudeTalk().then((has) => {
@@ -887,7 +952,7 @@ export function createChatView(deps: ChatViewDeps): ChatView {
       const line = document.createElement("div");
       line.className = "chatMenuLine";
       line.setAttribute("role", "separator");
-      menu.append(line, menuGroup(t("chat.fromOtherAi"), [menuRow("menuitem", [logo("claude"), words(t("chat.takeClaude"), "chatMenuName")], () => takeClaude(kind))]));
+      addAbove(menuGroup(t("chat.fromOtherAi"), [menuRow("menuitem", [logo("claude"), words(t("chat.takeClaude"), "chatMenuName")], () => takeClaude(kind))]), line);
     }, () => undefined);
   };
   const takeClaude = (kind: AgentKind) => {
@@ -1129,7 +1194,8 @@ export function createChatView(deps: ChatViewDeps): ChatView {
     if (text === "") return;
     // Kept as typed while the session cannot take it, or while a question waits on screen.
     if (!deps.canType()) return tell(t("chat.cannotType"));
-    if (!sendLine(text)) return tell(t("chat.answerFirst"));
+    const sent = takesScreen(deps.agent(), text) ? deps.takeScreen(() => sendLine(text)) : sendLine(text);
+    if (!sent) return tell(t("chat.answerFirst"));
     input.value = "";
     attached.length = 0;
     drawAttached();

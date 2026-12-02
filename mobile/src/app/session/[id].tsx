@@ -38,7 +38,7 @@ import { playSend, prepareSend } from "@/sound";
 import { chats, drafts, saved, sends } from "@/store";
 import { folderName, lampState, type CommandSuggestion, type PhoneSessionView } from "@/phone/types";
 import { commandsOf, olderOf, screenOf, withChange, withOlder, workflowChangeOf } from "@/phone/validate";
-import { DemoBadge, font, groupRow, Lamp, mono, monoSizes, radius, Segments, SelectableText, size, Skeleton, space, useTheme } from "@/ui";
+import { DemoBadge, font, groupRow, Lamp, mono, monoSizes, radius, Segments, SelectableText, size, Skeleton, space, useTheme, Waiting } from "@/ui";
 
 type Sub = "chat" | "term" | "docs";
 /** A photo or file for the next message: on its way to the PC from the moment it is picked; `path` once it is there. */
@@ -101,6 +101,7 @@ export default function SessionScreen() {
     const timer = setTimeout(() => setOpenGaveUp(true), 30_000);
     return () => clearTimeout(timer);
   }, [params.opening, !session]);
+  const openingNow = Boolean(c.phone && !session && params.opening && !openGaveUp);
   const folder = session?.folder;
   /** Where the files tab opens next: a folder tapped in the chat; the folder's top when the tab is picked. */
   const [docsAt, setDocsAt] = useState<string>();
@@ -356,8 +357,9 @@ export default function SessionScreen() {
       {/* An AI asks to make a bot or a schedule: answered on the 봇 tab. */}
       {c.phone?.approval ? <View style={{ paddingHorizontal: space.lg, paddingTop: space.sm }}><ApprovalBanner approval={c.phone.approval} /></View> : null}
       <KeyboardAvoidingView style={{ flex: 1 }} behavior="padding">
-        {c.phone && !session ? <Text style={s.empty}>{params.opening && !openGaveUp ? t.sessionOpening : params.opening ? t.openFolderFailed : t.sessionGone}</Text> : null}
-        {sub === "chat" ? <PathOpen.Provider value={openPath}><ChatView key={id} id={id} flow={flow} loading={loading} working={session?.mood === "working"} statusLine={statusLine} limit={limit} refresh={refreshControl} loadOlder={loadOlder} /></PathOpen.Provider> : null}
+        {openingNow ? <View style={{ padding: space.md }}><ChatSkeleton note={t.sessionOpening} /></View>
+          : c.phone && !session ? <Text style={s.empty}>{params.opening ? t.openFolderFailed : t.sessionGone}</Text> : null}
+        {sub === "chat" && !openingNow ? <PathOpen.Provider value={openPath}><ChatView key={id} id={id} flow={flow} loading={loading} working={session?.mood === "working"} statusLine={statusLine} limit={limit} refresh={refreshControl} loadOlder={loadOlder} /></PathOpen.Provider> : null}
         {sub === "term" ? <TerminalView key={id} id={id} /> : null}
         {sub === "docs" ? <DocsView key={id} id={id} root={session?.folder} start={docsAt} list={list} request={c.request} canAsk={c.canAsk} /> : null}
         {/* The menu as the PC read it, when it sends one (cockpit/src/phone/ask.ts); this phone's own reading of the screen otherwise. */}
@@ -467,7 +469,7 @@ function ChatView(props: { id: string; flow: Flow | undefined; loading: boolean;
         follow();
       }}
     >
-      {props.flow === undefined ? <Text style={s.empty}>{props.loading ? t.loading : t.noSavedYet}</Text> : null}
+      {props.flow === undefined ? props.loading ? <ChatSkeleton note={t.chatLoading} /> : <Text style={s.empty}>{t.noSavedYet}</Text> : null}
       {props.flow !== undefined && items.length === 0 && waiting.length === 0 ? <Text style={s.empty}>{props.flow ? t.noChat : t.noWorkflow}</Text> : null}
       {recent.hidden > 0 ? (
         <Pressable accessibilityRole="button" onPress={() => setAnchor(keys[Math.max(0, start - CHAT_PAGE)])} style={({ pressed }) => ({ minHeight: 44, alignItems: "center", justifyContent: "center", opacity: pressed ? 0.6 : 1 })}>
@@ -941,7 +943,7 @@ function TerminalView({ id }: { id: string }) {
         }}
       >
         {termId === null ? <Text style={[s.empty, { color: TERM.dim }]}>{t.terminalFailed}</Text>
-        : !ready ? <Text style={[s.empty, { color: TERM.dim }]}>{t.terminalOpening}</Text>
+        : !ready ? <View style={{ padding: space.md }}><Waiting note={t.terminalOpening} color={TERM.dim} /></View>
         : (
           // One text for every line: a few hundred rows, drawn again with each burst of output.
           // SelectableText, so part of it can be dragged over and copied (on iOS a Text copies only whole).
@@ -1065,6 +1067,22 @@ function DocsView({ id, root, start, list, request, canAsk }: { id: string; root
         </Pressable>;
       }}
     />
+  );
+}
+
+/** A chat's shape while it is on its way: the PC opening the session, or its conversation coming. */
+function ChatSkeleton({ note }: { note: string }) {
+  // Theirs on the left, a prompt on the right, as the chat draws them.
+  const bubbles = [["start", ["80%", "55%"]], ["end", ["45%"]], ["start", ["70%", "85%", "40%"]]] as const;
+  return (
+    <View style={{ gap: space.md }}>
+      <Waiting note={note} />
+      {bubbles.map(([side, lines], i) => (
+        <View key={i} style={{ alignSelf: side === "end" ? "flex-end" : "flex-start", width: side === "end" ? "60%" : "88%", gap: space.xs, alignItems: side === "end" ? "flex-end" : "flex-start" }}>
+          {lines.map((width, j) => <Skeleton key={j} width={width} height={14} />)}
+        </View>
+      ))}
+    </View>
   );
 }
 

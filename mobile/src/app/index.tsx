@@ -1,5 +1,5 @@
 import { Redirect, router } from "expo-router";
-import { Text } from "react-native";
+import { ActivityIndicator, Text } from "react-native";
 
 import { useConnection } from "@/connection";
 import { t } from "@/i18n";
@@ -32,6 +32,8 @@ export default function Home() {
   return (
     <Screen>
       <Text style={s.title}>{word ? t[word] : kind === "connected" ? t.connected : t.connecting}</Text>
+      {/* On its way to the PC: shown moving, not only said. */}
+      {kind === "connecting" || kind === "waiting" || kind === "confirm" ? <ActivityIndicator style={{ alignSelf: "flex-start" }} /> : null}
       {kind === "error" ? <Button title={t.openStore} onPress={openStore} /> : null}
       {kind === "replaced" || kind === "error" || kind === "off" ? <Button title={t.reconnect} onPress={c.reconnect} /> : null}
       {kind === "refused" || kind === "replaced" ? <Button title={t.pairStart} onPress={() => router.push("/pair")} /> : null}

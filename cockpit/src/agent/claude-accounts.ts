@@ -1,3 +1,4 @@
+import type { AgentUsage, Usage } from "./usage.ts";
 /**
  * An AI's accounts, in the order the person set in 설정 → AI 계정. Claude's: the login `claude` has on each PC ("" here),
  * the sign-in tokens kept in 내 API 키 (`claude setup-token`), each by its key's id, and logins of their own
@@ -176,4 +177,39 @@ export function loginDirScript(agent: AccountAgent, dir: string): string {
     `for f in ${SHARED_FILES[agent].join(" ")}; do [ -e "$s/$f" ] && { [ -e "$d/$f" ] || [ -L "$d/$f" ] || ln -s "$s/$f" "$d/$f"; }; done`,
     "true",
   ].join("; ");
+}
+
+/**
+ * The Claude readings to show, for the accounts set in 설정 → AI 계정 (`order`, empty until they are read): one per
+ * account in that order when there are several -- one with no reading yet too (`reading` undefined), so it is seen as
+ * waiting -- so a login taken out of the list never shows from the file it left behind, and one account's bars never
+ * stand for another's. The PC's own login that reads the very windows (same reset times) of another account is that
+ * account: shown once. A lone account's reading is shown unnamed.
+ */
+export function claudeReadings(usage: Usage, order: readonly string[]): Array<{ account?: string; reading?: AgentUsage }> {
+  const by = usage.claudeByAccount ?? {};
+  if (order.length <= 1) {
+    const one = order[0] === undefined ? usage.claude : by[order[0]];
+    return one ? [{ reading: one }] : [];
+  }
+  const same = (a: AgentUsage, b: AgentUsage) =>
+    (a.week?.resetsAt !== undefined && a.week.resetsAt === b.week?.resetsAt) || (a.fiveHour?.resetsAt !== undefined && a.fiveHour.resetsAt === b.fiveHour?.resetsAt);
+  return order
+    .filter((account) => account !== DEFAULT_LOGIN || !by[account] || !order.some((other) => other !== account && by[other] && same(by[account]!, by[other]!)))
+    .map((account) => (by[account] ? { account, reading: by[account]! } : { account }));
+}
+
+/**
+ * The windows to draw for one account's reading, and every window it has now been read with. One read before and left
+ * out now is unused (Claude leaves one out from its reset until the next reply): drawn, with no reading (0%). One never
+ * read is a plan without it -- a 7-day-only plan, Claude's or Codex's -- and gets no bar.
+ */
+export function usageWindows(reading: AgentUsage, seenBefore: readonly string[]): { windows: Array<{ label: "5h" | "7d"; window?: AgentUsage["week"] }>; seen: string[] } {
+  const seen = new Set(seenBefore);
+  const windows: Array<{ label: "5h" | "7d"; window?: AgentUsage["week"] }> = [];
+  for (const [label, window] of [["5h", reading.fiveHour], ["7d", reading.week]] as const) {
+    if (window) seen.add(label);
+    if (window || seen.has(label)) windows.push({ label, ...(window ? { window } : {}) });
+  }
+  return { windows, seen: [...seen] };
 }

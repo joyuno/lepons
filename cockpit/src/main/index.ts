@@ -2725,7 +2725,8 @@ app.whenReady().then(() => {
     child.stdin.end();
   });
   const usageTick = () => {
-    if (usageAsking || !claudeOpenHere()) return;
+    // The PC's own login taken out of the list reads nothing: its file would only bring it back into the battery.
+    if (usageAsking || !claudeOpenHere() || llmHost?.accounts("claude").noDefault) return;
     const now = Date.now();
     const local = lastUsage.get("local")?.claude;
     const resetSince = [local?.fiveHour, local?.week].some((w) => w?.resetsAt !== undefined && w.resetsAt * 1000 > usageAskedAt && w.resetsAt * 1000 <= now);

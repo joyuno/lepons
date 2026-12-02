@@ -13,7 +13,7 @@ import { canRenderMarkdown, documentKind } from "@/phone/document-kind";
 import { replyBlocks } from "@/phone/reply";
 import { fetchFile, fetchOutside, openInViewer, type FetchedFile, type OutsideRefusal } from "@/open-file";
 import { utf8 } from "@/relay/protocol";
-import { Button, font, mono, monoSizes, radius, Screen, SelectableText, size, space, useTheme } from "@/ui";
+import { Button, font, mono, monoSizes, radius, Screen, SelectableText, size, space, useTheme, Waiting } from "@/ui";
 
 type Shown =
   | { kind: "loading" }
@@ -104,7 +104,7 @@ export default function Doc() {
   return (
     <Screen>
       <Text style={s.crumbs} numberOfLines={2} ellipsizeMode="head" selectable>{crumbs(path)}{outside ? `  ·  ${t.outsideNote}` : ""}</Text>
-      {view.kind === "loading" ? <Text style={s.empty}>{t.loading}</Text> : null}
+      {view.kind === "loading" ? <Waiting note={t.loading} rows={4} rowHeight={16} /> : null}
       {view.kind === "gone" ? <Text style={s.empty}>{why(view.why) ?? t.docGone}</Text> : null}
       {view.kind === "text" ? <Markdown text={view.text} /> : null}
       {view.kind === "native" ? <>{view.largeMarkdown ? <Text style={s.dim}>{t.markdownTooLarge}</Text> : null}<Button title={t.openOtherApp} onPress={() => void openFile()} disabled={note === t.loading} /></> : null}

@@ -15,7 +15,7 @@ import { renderCode } from "./code-view.ts";
 import { createEditor } from "./editor.ts";
 import { agents, isAgentKind, usageLimitAgents } from "../agent/agents.ts";
 import type { AgentKind, Executor } from "../agent/agents.ts";
-import { ACCOUNT_AGENTS, accountTrouble, DEFAULT_LOGIN, isAccountAgent, isLoginAccount, tokenDaysLeft, type AccountAgent, type ClaudeAccounts } from "../agent/claude-accounts.ts";
+import { ACCOUNT_AGENTS, accountTrouble, claudeReadings, DEFAULT_LOGIN, usageWindows, isAccountAgent, isLoginAccount, tokenDaysLeft, type AccountAgent, type ClaudeAccounts } from "../agent/claude-accounts.ts";
 import type { BrowseResult } from "../browse/types.ts";
 import { LLM_PLATFORMS, type LlmPlatform, type LocalLlm } from "../agent/local-llm.ts";
 import type {
@@ -52,7 +52,7 @@ import { AUTO_WAIT_MS, mayType, personTyping, phoneInput, phoneStep, untilFree }
 import { cutOff, livePins, looksOffline, pinKey, savedPins } from "./pins.ts";
 import { statusFrom } from "../phone/status.ts";
 import { layoutOf, leaves, readLayout, restorable, type SavedLayout } from "./restore.ts";
-import { chatAgent, createChatView, dropChat, handoffStep, leaveTerminal, liveLine, readAfterSwitch, typeLine, type ChatView, type Switch } from "./chat-view.ts";
+import { bottomLine, chatAgent, createChatView, dropChat, handoffStep, leaveTakenScreen, leaveTerminal, liveLine, promptBack, TAKEN_SETTLE_MS, readAfterSwitch, typeLine, type ChatView, type Switch } from "./chat-view.ts";
 import { answerCard, chatCard, PC_KEYS, type ChatCard } from "./chat-ask.ts";
 import { canSplit, dragSizes, MAX_PANES, MAX_TABS, paneFits, splitOrder } from "./pane-size.ts";
 import { bandOf, botTabName, dropAllowed, dropZone, projectOf, projectOfFile, type Zone } from "./tabs.ts";
@@ -1843,7 +1843,12 @@ setInterval(() => {
  * person's last key there (not a terminal's own report), from arriving on; `sentAt`: their last Enter there. The chat comes back as leaveTerminal says (backToChat), or
  * by the bar's "대화로 돌아가기".
  */
-const answeringInTerminal = new Map<string, { menuSeen: boolean; typedAt: number; sentAt?: number }>();
+const answeringInTerminal = new Map<string, { menuSeen: boolean; typedAt: number; sentAt?: number; screen?: TakenScreen }>();
+/**
+ * A pane there for a "/" command that takes the CLI's screen (takeScreen): the screen's last line before it was sent
+ * (the prompt's footer), whether the screen has shown another since, and when it went.
+ */
+type TakenScreen = { bottom: string; changed: boolean; at: number };
 
 /** Answered in the terminal (leaveTerminal, on the screen as last read): the pane shows the chat again. */
 function backToChat(key: string): void {
@@ -1851,6 +1856,19 @@ function backToChat(key: string): void {
   if (!held) return;
   const menuNow = asksNow(key);
   if (menuNow) held.menuSeen = true;
+  // A screen-taking command: back once its dialog has closed and the prompt is there again (leaveTakenScreen).
+  if (held.screen) {
+    const entry = terminals.get(key);
+    const bottom = entry ? bottomLine(screenLines(entry.term)) : held.screen.bottom;
+    const back = promptBack(bottom, held.screen.bottom);
+    const now = Date.now();
+    if (!back && now - held.screen.at >= TAKEN_SETTLE_MS) held.screen.changed = true;
+    if (!leaveTakenScreen({ menuNow, quietMs: now - held.typedAt, changed: held.screen.changed, promptBack: back, sinceMs: now - held.screen.at })) return;
+    answeringInTerminal.delete(key);
+    renderPanesFollowingFocus();
+    chatViews.get(key)?.focus();
+    return;
+  }
   const activity = activityOf(key);
   const working = sessionStatus(states.get(key), activity) === "working";
   if (!leaveTerminal({ menuNow, menuSeen: held.menuSeen, working, workSince: activity.workSince, sentAt: held.sentAt, quietMs: Date.now() - held.typedAt })) return;
@@ -2139,6 +2157,17 @@ function chatFor(key: string): ChatView {
       answeringInTerminal.set(key, { menuSeen: asksNow(key), typedAt: Date.now() });
       renderPanes();
       terminals.get(key)?.term.focus();
+    },
+    // The prompt's footer read before the line goes in: the "/" list the paste opens under it is not the prompt.
+    takeScreen: (send) => {
+      const entry = terminals.get(key);
+      const bottom = entry ? bottomLine(screenLines(entry.term)) : "";
+      if (!send()) return false;
+      const now = Date.now();
+      answeringInTerminal.set(key, { menuSeen: false, typedAt: now, screen: { bottom, changed: false, at: now } });
+      renderPanes();
+      terminals.get(key)?.term.focus();
+      return true;
     },
   });
   chatViews.set(key, chat);
@@ -3432,7 +3461,7 @@ function renderPaneNode(node: PaneNode, multiPane: boolean): HTMLElement {
     if (answeringInTerminal.has(key)) {
       const bar = document.createElement("div");
       bar.className = "note paneNotice sessionNote";
-      bar.append(t("chat.answeringHere"), ...noteButtons([[t("chat.backToChat"), () => {
+      bar.append(t(answeringInTerminal.get(key)?.screen ? "chat.screenHere" : "chat.answeringHere"), ...noteButtons([[t("chat.backToChat"), () => {
         answeringInTerminal.delete(key);
         renderPanes();
         chatViews.get(key)?.focus();
@@ -7683,8 +7712,17 @@ let usageShown = localStorage.getItem("usageHidden") !== "1";
 /** What to draw: per running agent, its live 5-hour and 7-day windows. */
 type UsageWindow = { usedPercent: number; resetsAt?: number };
 /** `account`: one of Claude's accounts, when more than one has a reading; the row is then that account's alone. */
-type UsageRow = { agent: AgentKind; account?: string; windows: Array<{ label: string; window: UsageWindow }> };
+/** `unread`: an account set but with no reading yet -- its row says so, with no bars. */
+type UsageRow = { agent: AgentKind; account?: string; unread?: true; windows: Array<{ label: string; window: UsageWindow }> };
 let usageRows: UsageRow[] = [];
+/** The windows (5h, 7d) each agent's account was ever read with, by "agent:account": what its plan has. */
+const windowsSeen: Record<string, string[]> = (() => {
+  try {
+    return JSON.parse(localStorage.getItem("usageWindowsSeen") ?? "{}") as Record<string, string[]>;
+  } catch {
+    return {};
+  }
+})();
 
 function usageRowsFrom(usage: Awaited<ReturnType<typeof cockpit.usage>>): UsageRow[] {
   // A window whose reset time has passed has started over: shown as unused
@@ -7702,26 +7740,29 @@ function usageRowsFrom(usage: Awaited<ReturnType<typeof cockpit.usage>>): UsageR
   // A window the reading lacks gets no bar: plans differ, and a weekly limit
   // alone is normal. Claude also leaves one out from its reset until its next
   // reply, so a bar can go for that long; no bar over a guess at what it reads.
-  const windowsOf = (data: NonNullable<typeof usage.claude>) => [
-    ...(data.fiveHour ? [{ label: "5h", window: live(data.fiveHour)! }] : []),
-    ...(data.week ? [{ label: "7d", window: live(data.week)! }] : []),
-  ];
-  for (const agent of usageLimitAgents) {
-    const data = usage[agent];
-    if (!running.has(agent) || !data) continue;
-    // Several Claude accounts read: one row each, in the order set, so one account's bars never stand for another's.
-    const byAccount = agent === "claude" ? usage.claudeByAccount ?? {} : {};
-    if (Object.keys(byAccount).length > 1) {
-      const order = accountsByAgent.claude?.order ?? [];
-      const ids = Object.keys(byAccount).sort((a, b) => (order.indexOf(a) + 1 || 99) - (order.indexOf(b) + 1 || 99));
-      for (const account of ids) {
-        const windows = windowsOf(byAccount[account]!);
-        if (windows.length > 0) rows.push({ agent, account, windows });
-      }
-      continue;
+  // A window read for this account before and left out now is unused (0%), as Claude leaves one out from its reset
+  // until the next reply; one never read is a plan without it (a 7-day-only plan, Claude's or Codex's): no bar.
+  const windowsOf = (data: NonNullable<typeof usage.claude>, key: string) => {
+    const { windows, seen } = usageWindows(data, windowsSeen[key] ?? []);
+    if (seen.length !== (windowsSeen[key]?.length ?? 0)) {
+      windowsSeen[key] = seen;
+      try { localStorage.setItem("usageWindowsSeen", JSON.stringify(windowsSeen)); } catch { /* kept for this run only */ }
     }
-    const windows = windowsOf(data);
-    if (windows.length > 0) rows.push({ agent, windows });
+    return windows.map(({ label, window }) => ({ label, window: live(window) ?? { usedPercent: 0 } }));
+  };
+  for (const agent of usageLimitAgents) {
+    if (!running.has(agent)) continue;
+    // Claude: one row per account set in 설정 → AI 계정 (claudeReadings), so one removed from the list shows no more.
+    const readings = agent === "claude" ? claudeReadings(usage, accountsByAgent.claude?.order ?? []) : usage[agent] ? [{ reading: usage[agent]! }] : [];
+    for (const { account, reading } of readings) {
+      const at = account === undefined ? {} : { account };
+      if (!reading) {
+        rows.push({ agent, ...at, unread: true, windows: [] });
+        continue;
+      }
+      const windows = windowsOf(reading, `${agent}:${account ?? ""}`);
+      if (windows.length > 0) rows.push({ agent, ...at, windows });
+    }
   }
   return rows;
 }
@@ -7788,7 +7829,12 @@ function paintUsage(): void {
         if (until && until > Date.now()) attachHover(name, () => t("accounts.spentUntil", { time: formatDate(until, { weekday: "short", hour: "numeric", minute: "2-digit" }) }));
       }
       const tag = row.account === undefined ? row.agent : `${row.agent}:${row.account}`;
-      group.append(name, ...row.windows.map(({ label, window }) => battery(tag, label, window, seen)));
+      const bars = row.unread
+        ? [Object.assign(document.createElement("span"), { className: "usageWindow", textContent: "–" })]
+        : row.windows.map(({ label, window }) => battery(tag, label, window, seen));
+      if (row.unread) attachHover(bars[0]!, () => t("usage.unread"));
+      group.classList.toggle("unread", row.unread === true);
+      group.append(name, ...bars);
       usageText.append(group);
     }
     // One line while they fit; one agent per line once they wrap.

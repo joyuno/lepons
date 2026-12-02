@@ -10,8 +10,8 @@ test("the chat view is on only when the person turned it on: never set, or turne
   assert.equal(chatViewOn("1"), true);
 });
 
-test("seven tabs under three headings hold every setting, each once; only Windows lets other PCs in", () => {
-  assert.deepEqual(settingsTabs(), ["agents", "llmKeys", "tokens", "remotes", "phone", "display", "general"]);
+test("eight tabs under three headings hold every setting, each once; only Windows lets other PCs in", () => {
+  assert.deepEqual(settingsTabs(), ["agents", "llmKeys", "tokens", "remotes", "phone", "display", "general", "update"]);
   const all = (platform: string) => settingsTabs().flatMap((tab) => tabSections(tab, platform));
   const every = ["agents", "claudeAccounts", "codexAccounts", "grokAccounts", "cursorAccounts", "llmKeys", "tokens", "remotes", "allow", "key", "phone", "theme", "font", "pet", "startup", "language", "update", "tour", "about"];
   assert.deepEqual([...all("win32")].sort(), [...every].sort());
