@@ -3,6 +3,7 @@ import { Terminal, type IBufferLine, type ITheme } from "@xterm/xterm";
 import { FitAddon } from "@xterm/addon-fit";
 import { SearchAddon } from "@xterm/addon-search";
 import { renderMarkdown, selectionSource } from "./markdown.ts";
+import { clearImeResidue } from "./ime-residue.ts";
 
 import { fileLinkPath, resolvePath, typedPaths } from "../shared/term-paths.ts";
 import { botOfKey, localNodeId, machineLabel, osName, sessionKey, tmuxAtLeast } from "../shared/ipc.ts";
@@ -2687,7 +2688,8 @@ function terminalFor(key: string) {
       openFind();
       return false;
     }
-    if (pressed === "v") {
+    // Cmd+V under the Korean (or another non-Latin) input source can name its letter, not "v": the key's place then.
+    if (pressed === "v" || (!event.altKey && !/^[ -~]$/.test(event.key) && event.code === "KeyV")) {
       // Returning false only stops xterm's own key handling; the browser's
       // paste still fires and xterm's textarea listener inserts the clipboard
       // a second time. Suppressing the default is what keeps this to one
@@ -2736,6 +2738,8 @@ function terminalFor(key: string) {
   });
   // Korean begun with the IME: its first keys may never reach the handler above as keydowns.
   term.textarea?.addEventListener("compositionstart", () => term.clearSelection());
+  // What was typed or pasted before, sent again by xterm's IME path: its leftover is cleared once the keys stop.
+  if (term.textarea) clearImeResidue(term.textarea);
   // A copied image, with no text beside it, into an agent. Both read
   // the clipboard themselves on Alt+V (checked on Windows: Claude Code
   // 2.1 attaches it only on Alt+V, Codex 0.154 on either), so a session
