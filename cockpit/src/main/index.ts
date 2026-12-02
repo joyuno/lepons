@@ -137,7 +137,7 @@ import { ACCOUNT_TAG_ENV, CONFIG_ENV, DEFAULT_LOGIN, firstReady, HOME_DIR, isAcc
 import { readTurn } from "../workflow/turn.ts";
 import { isTerminalReport, type TurnEnd } from "../shared/status.ts";
 import { dropFolder } from "../shared/term-paths.ts";
-import { accountOfUsageFile, agySettingsFile, agyStatusLineWith, agyUsageFile, asStatusLineInput, claudeAskHookSettings, claudeStatusLineSettings, claudeUsageFile, localUsage, newestUsage, parseUsageCommand, UsageGate, ownStatusLine, readRemoteUsage, remoteStatusLineFile, remoteUsageScript, splitRemoteUsage, statusLineSettings, type Usage } from "../agent/usage.ts";
+import { accountOfUsageFile, agySettingsFile, agyStatusLineWith, agyUsageFile, asStatusLineInput, claudeAskHookSettings, claudeStatusLineSettings, claudeUsageFile, localUsage, newestUsage, parseUsageCommand, UsageGate, OWN_SETTINGS, ownStatusLine, readRemoteUsage, remoteStatusLineFile, remoteUsageScript, splitRemoteUsage, statusLineIn, statusLineSettings, type StatusLine, type Usage } from "../agent/usage.ts";
 import { collectTokenStats, type TokenStats } from "../agent/token-stats.ts";
 import { mergeTokenStats, remoteTokenStats, remoteUsageCommand } from "../agent/remote-token-stats.ts";
 import { codexWatchList, TranscriptWatchers, watchRemoteRecord, type TranscriptTarget, type WatchHandle } from "./transcript-watch.ts";
@@ -671,12 +671,37 @@ function shareTokenRead(node: NodeConfig): string {
  * The status line that saves Claude's plan usage for the readout (agent/usage.ts).
  * Here: a settings file, written at startup, that also runs the operator's
  * own status line -- cmd.exe cannot pass the JSON inline. On another PC:
- * a file too, its status line only when that PC has none of its own; the
- * question hook (claudeAskHookSettings) either way.
- * ponytail: another PC's own status line is skipped (no reading from it);
- * chain it there too when someone runs a HUD on a remote PC.
+ * a file too, written before each start with that PC's own status line
+ * wrapped the same way (ensureRemoteStatusLine); where that could not be
+ * written, the line writes it itself, its status line only when that PC has
+ * none of its own; the question hook (claudeAskHookSettings) either way.
  */
 let localStatusLine: string | undefined;
+/** Other PCs whose status line file ensureRemoteStatusLine wrote this run. */
+const remoteStatusLines = new Set<string>();
+
+/**
+ * Another PC's sessions save each account's reading by its tag and still show that PC's own status line, read from
+ * its settings and wrapped as this PC's is (statusLineSettings). Left as it was, a PC with a status line of its own
+ * (a HUD, an older Lepons' saver) put every account's reading in one file there, whichever replied last.
+ */
+async function ensureRemoteStatusLine(node: Extract<NodeConfig, { kind: "ssh" }>): Promise<void> {
+  const machine = machineOf(node);
+  const home = node.home.replace(/\/+$/, "");
+  // Home not known yet (before the first probe): the line writes the file itself (usageFlag), as before.
+  if (!home.startsWith("/")) return void remoteStatusLines.delete(node.id);
+  let own: StatusLine | undefined;
+  for (const name of OWN_SETTINGS) {
+    const read = await machine.readText(`${home}/.claude/${name}`).catch(() => undefined);
+    // Not reached, or a settings file there not readable: the line writes the file itself (usageFlag), as before.
+    if (!read || !read.ok) return void remoteStatusLines.delete(node.id);
+    own = statusLineIn(read.contents ?? "");
+    if (own) break;
+  }
+  const written = await machine.overwrite(`${home}/${remoteStatusLineFile.replace(/^~\//, "")}`, statusLineSettings(own)).catch(() => undefined);
+  if (written?.ok) remoteStatusLines.add(node.id);
+  else remoteStatusLines.delete(node.id);
+}
 
 /** Each session's 내 LLM for OpenCode (llm-host.ts launchFor), set before it is built; asked again for a relaunch. */
 const llmLaunches = new Map<string, LlmLaunch>();
@@ -702,6 +727,7 @@ function usageFlag(node: NodeConfig, shell: "posix" | "cmd"): string {
     if (localStatusLine === undefined) return "";
     return shell === "cmd" ? `--settings "${localStatusLine}"` : `--settings ${posixQuote(localStatusLine)}`;
   }
+  if (remoteStatusLines.has(node.id)) return `--settings ${remoteStatusLineFile}`;
   // A PC with its own status line still gets the question hook (claudeAskHookSettings).
   return (
     `$(if grep -qs '"statusLine"' ~/.claude/settings.json ~/.claude/settings.local.json; ` +
@@ -4483,6 +4509,8 @@ app.whenReady().then(() => {
     }
     // agy reads its status line at start; a failure only costs the readout.
     if (!plain && agentSpec(node.agent).can.usage.limits === "statusLineFile") await ensureAgyStatusLine(node);
+    // Claude's status line on another PC: that PC's own wrapped in, before the line names the file (usageFlag).
+    if (!plain && node.kind === "ssh" && agentSpec(node.agent).can.usage.limits === "statusLineFlag") await ensureRemoteStatusLine(node);
     // A folder set to 내 LLM runs OpenCode on it, or not at all: never quietly on another model.
     const llm = !plain && node.agent === "opencode" && llmHost ? await llmHost.launchFor(key, node) : "";
     if (llm === "unreachable" || llm === "nokey") return { kind: "closed", reason: "spawn_failed", detail: t(llm === "nokey" ? "llm.nokeyOpen" : "llm.unreachable") };

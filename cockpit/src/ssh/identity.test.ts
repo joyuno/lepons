@@ -4,7 +4,7 @@ import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { scratchDir } from "../scratch-dir.ts";
 
-import { resolveIdentity } from "./identity.ts";
+import { hostNameFromG, remoteSshConfigFile, resolveIdentity } from "./identity.ts";
 
 function fakeHome(keys: string[]): string {
   const home = scratchDir("lepons-home-");
@@ -118,4 +118,17 @@ test("a destination that is not user@host is refused", () => {
 
   assert.equal(result.ok, false);
   assert.equal(result.ok === false && result.reason, "unparsable");
+});
+
+test("an editor's own ssh config file is read from its JSONC settings, escapes and all", () => {
+  const settings = `{\n  // mine\n  "editor.fontSize": 14,\n  "remote.SSH.configFile": "C:\\\\Users\\\\kim\\\\.ssh\\\\work_config",\n}`;
+  assert.equal(remoteSshConfigFile(settings), "C:\\Users\\kim\\.ssh\\work_config");
+  assert.equal(remoteSshConfigFile(`{ "remote.SSH.configFile": "" }`), undefined);
+  assert.equal(remoteSshConfigFile(`{ "remote.SSH.path": "ssh" }`), undefined);
+});
+
+test("ssh -G gives an alias's address only when it names another than the alias", () => {
+  assert.deepEqual(hostNameFromG("user dev\nhostname 192.0.2.20\nport 2222\n", "box"), { hostName: "192.0.2.20", port: 2222 });
+  assert.equal(hostNameFromG("user dev\r\nhostname box\r\nport 22\r\n", "box"), undefined);
+  assert.equal(hostNameFromG("user dev\nport 22\n", "box"), undefined);
 });

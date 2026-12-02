@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
-import { accountTrouble, claudeOrder, claudeReadings, usageWindows, DEFAULT_LOGIN, firstReady, isLoginAccount, limitUntil, loginDir, loginDirScript, moveAccount, nextAccount, spentNow, tokenDaysLeft } from "./claude-accounts.ts";
+import { accountTrouble, ownScreenLine, claudeOrder, claudeReadings, usageWindows, DEFAULT_LOGIN, firstReady, isLoginAccount, limitUntil, loginDir, loginDirScript, moveAccount, nextAccount, spentNow, tokenDaysLeft } from "./claude-accounts.ts";
 
 test("the order keeps what was set, drops removed tokens and adds new ones last, the PC's login always in it", () => {
   assert.deepEqual(claudeOrder(undefined, []), [DEFAULT_LOGIN]);
@@ -117,4 +117,14 @@ test("a window read before and left out now stays as unused; one never read (a 7
   assert.deepEqual(usageWindows({ week }, both.seen).windows, [{ label: "5h" }, { label: "7d", window: week }]);
   // Nothing read now at all, both seen before: two empty bars.
   assert.deepEqual(usageWindows({}, both.seen).windows, [{ label: "5h" }, { label: "7d" }]);
+});
+
+test("after a move, the resumed screen's limit line is the last account's until the new one has had a turn, or 30 s", () => {
+  const moved = 1_000_000;
+  const idle = { working: false, workSince: 0 };
+  assert.equal(ownScreenLine(undefined, idle, moved), true, "no move: the screen is the account's own");
+  assert.equal(ownScreenLine(moved, idle, moved + 9_000), false, "just restarted, the old words still showing");
+  assert.equal(ownScreenLine(moved, { working: true, workSince: moved + 5_000 }, moved + 9_000), false, "its first turn under way");
+  assert.equal(ownScreenLine(moved, { working: false, workSince: moved + 5_000 }, moved + 12_000), true, "its first turn over");
+  assert.equal(ownScreenLine(moved, idle, moved + 30_000), true, "a refusal too short to read as a turn");
 });

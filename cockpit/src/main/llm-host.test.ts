@@ -88,6 +88,9 @@ test("accounts: a login of its own is added, renamed and removed; a token's name
     const kept = again.host.accounts("claude");
     assert.ok(kept.spent?.[login], "a limit is kept across a restart");
     assert.equal(kept.spent?.[""], undefined, "one already over is dropped");
+    again.host.markSpent("claude", token.id, Date.now() + 60_000);
+    const cleared = await again.call(channels.claudeAccountsSet, { spent: { [login]: 0, [token.id + "x"]: Date.now() + 9e9 } }, "claude") as { spent?: Record<string, number> };
+    assert.deepEqual(Object.keys(cleared.spent ?? {}), [login], "a mark is taken off by hand, and none is put on");
     accounts = await again.call(channels.accountRemove, "claude", login) as typeof accounts;
     assert.deepEqual(accounts.order, ["", token.id]);
     assert.equal(accounts.names[login], undefined);

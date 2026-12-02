@@ -15,7 +15,7 @@ import { renderCode } from "./code-view.ts";
 import { createEditor } from "./editor.ts";
 import { agents, isAgentKind, usageLimitAgents } from "../agent/agents.ts";
 import type { AgentKind, Executor } from "../agent/agents.ts";
-import { ACCOUNT_AGENTS, accountTrouble, claudeReadings, DEFAULT_LOGIN, usageWindows, isAccountAgent, isLoginAccount, tokenDaysLeft, type AccountAgent, type ClaudeAccounts } from "../agent/claude-accounts.ts";
+import { ACCOUNT_AGENTS, accountTrouble, claudeReadings, DEFAULT_LOGIN, ownScreenLine, usageWindows, isAccountAgent, isLoginAccount, tokenDaysLeft, type AccountAgent, type ClaudeAccounts } from "../agent/claude-accounts.ts";
 import type { BrowseResult } from "../browse/types.ts";
 import { LLM_PLATFORMS, type LlmPlatform, type LocalLlm } from "../agent/local-llm.ts";
 import type {
@@ -186,6 +186,8 @@ interface SessionMeta {
   trouble?: "auth" | "model";
 }
 const sessionMeta = new Map<string, SessionMeta>();
+/** When a session's AI moved to another account (nextClaudeAccount, moveToTop): its screen's limit line is the last account's until then (ownScreenLine). */
+const movedAt = new Map<string, number>();
 /** Each session's output rhythm: working, or waiting on the operator. */
 const activities = new Map<string, Activity>();
 function activityOf(key: string): Activity {
@@ -406,8 +408,11 @@ function capturePreview(key: string): void {
   if (onMenu(activityOf(key), menu?.map((option) => option.label).join("|"), Date.now())) turnEnded(key);
   const agentScreen = sessionExecutors.get(key) !== "shell" && !findByKey(key)?.terminal;
   const asks = menu && menuAsks(menu);
-  const limited = agentScreen && limitOnScreen(lines);
-  const trouble = agentScreen ? accountTrouble(lines) : undefined;
+  // After a move, the last account's words stay on the resumed screen until the new one has had a turn.
+  const own = ownScreenLine(movedAt.get(key), activityOf(key), Date.now());
+  if (own) movedAt.delete(key);
+  const limited = agentScreen && own && limitOnScreen(lines);
+  const trouble = agentScreen && own ? accountTrouble(lines) : undefined;
   const seen = sessionMeta.get(key) ?? { waiting: false, history: [] };
   const ask = menu && askOf(entry.term, menu);
   const askUser = ask !== undefined && agentScreen && askUserMenu(reflowed);
@@ -7919,6 +7924,9 @@ async function nextClaudeAccount(nodeId: string, repoId: string, why: "limit" | 
     // The old screen's limit line is not the new account's: read afresh from its own screen.
     const meta = sessionMeta.get(key);
     if (meta) sessionMeta.set(key, { ...meta, limited: false, trouble: undefined });
+    movedAt.set(key, Date.now());
+    // Read again once ownScreenLine gives in: a quiet screen brings no capture of its own.
+    setTimeout(() => capturePreview(key), 30_500);
     await restartPaneSession(nodeId, repoId, { executor: agent, resume: moved.resume ?? true, firstPrompt: t("accounts.goOn") });
   } finally {
     accountMoves.delete(key);
@@ -7950,6 +7958,9 @@ async function moveToTop(key: string): Promise<void> {
     showToast(t("accounts.movedTop", { folder: found.repo.label, account: accountLabel(executor, moved.account) }), 5000);
     const meta = sessionMeta.get(key);
     if (meta) sessionMeta.set(key, { ...meta, limited: false, trouble: undefined });
+    movedAt.set(key, Date.now());
+    // Read again once ownScreenLine gives in: a quiet screen brings no capture of its own.
+    setTimeout(() => capturePreview(key), 30_500);
     await restartPaneSession(found.node.id, found.repo.id, { executor, resume: moved.resume ?? true });
   } finally {
     accountMoves.delete(key);

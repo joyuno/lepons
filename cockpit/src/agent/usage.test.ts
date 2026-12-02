@@ -27,6 +27,7 @@ import {
   remoteUsageScript,
   splitRemoteUsage,
   statusLineSettings,
+  statusLineIn,
 } from "./usage.ts";
 import { askHookListing, askHookScript } from "../phone/ask.ts";
 
@@ -386,4 +387,11 @@ test("the question hook saves its input owner-only, drops day-old ones, and fail
   } finally {
     rmSync(home, { recursive: true, force: true });
   }
+});
+
+test("a settings file's own status line is read, and nothing from one without it or unreadable", () => {
+  assert.deepEqual(statusLineIn(JSON.stringify({ statusLine: { type: "command", command: "my-hud", padding: 0 } })), { type: "command", command: "my-hud", padding: 0 });
+  assert.equal(statusLineIn(JSON.stringify({ hooks: {} })), undefined);
+  assert.equal(statusLineIn(""), undefined);
+  assert.equal(statusLineIn("{ not json"), undefined);
 });

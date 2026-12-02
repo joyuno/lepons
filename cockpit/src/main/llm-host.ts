@@ -326,7 +326,10 @@ export function startLlmHost(deps: LlmHostDeps): LlmHost {
     const given = (input ?? {}) as Partial<ClaudeAccounts>;
     const which = agentOf(agent);
     const order = Array.isArray(given.order) ? given.order.filter((id): id is string => typeof id === "string") : accountsOf(which).order;
-    return keep(which, { order, ...(typeof given.auto === "boolean" ? { auto: given.auto } : {}), ...(typeof given.noDefault === "boolean" ? { noDefault: given.noDefault } : {}) });
+    // A limit mark is only ever taken off here (the operator saw it lifted), never put on: kept are those still given.
+    const still = given.spent && typeof given.spent === "object" ? given.spent : undefined;
+    const spent = still ? { spent: Object.fromEntries(Object.entries(accountsOf(which).spent ?? {}).filter(([id]) => id in still)) } : {};
+    return keep(which, { order, ...spent, ...(typeof given.auto === "boolean" ? { auto: given.auto } : {}), ...(typeof given.noDefault === "boolean" ? { noDefault: given.noDefault } : {}) });
   });
   // A login of its own: made here, signed in on each PC the first time a session there starts with it.
   deps.ipcMain.handle(channels.accountAdd, (_event, agent: unknown, label: unknown): ClaudeAccounts => {

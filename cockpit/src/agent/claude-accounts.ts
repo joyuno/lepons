@@ -128,6 +128,16 @@ export const ACCOUNT_TAG_ENV = "LEPONS_CLAUDE_ACCOUNT";
 // AI's prose ("run /login if you are not logged in") must never move a healthy account.
 const signInGone = /\bAPI Error: 401\b|\b(?:oauth (?:access )?token (?:has )?(?:expired|is invalid)|invalid (?:api key|bearer token)|not logged in|login (?:expired|reached its time limit))\b.{0,20}·\s*please run \/login/i;
 const modelBarred = /\bAPI Error\b.{0,80}\bmodel\b.{0,60}\b(?:not available|isn't available|is not available|not supported on your|do(?:es)? not have access|not found)\b/i;
+/**
+ * Whether a limit or sign-in line on a session's screen is said by the account it runs on now: after a move to
+ * another account (at `movedAt`), only once that account has had a turn of its own -- the resumed talk still shows
+ * the last account's last words, and read as the new one's they mark it spent before it has said a thing. Or 30 s on:
+ * a refusal at once is too short to read as a turn (pet.ts WORK_MS), and by then the go-on line is past the old words.
+ */
+// ponytail: a fixed 30 s, not the turn's own end in its record; a move whose go-on line is typed later than that may misread.
+export const ownScreenLine = (movedAt: number | undefined, activity: { working: boolean; workSince: number }, now: number): boolean =>
+  movedAt === undefined || (activity.workSince > movedAt && !activity.working) || now - movedAt >= 30_000;
+
 export function accountTrouble(lines: readonly string[]): "auth" | "model" | undefined {
   const foot = lines.filter((line) => line.trim() !== "").slice(-8);
   if (foot.some((line) => signInGone.test(line))) return "auth";

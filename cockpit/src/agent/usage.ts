@@ -73,16 +73,22 @@ export type StatusLine = { command: string } & Record<string, unknown>;
 
 /** The operator's own status line, settings.local.json over settings.json. */
 export async function ownStatusLine(home = homedir()): Promise<StatusLine | undefined> {
-  for (const name of ["settings.local.json", "settings.json"]) {
-    const text = await readFile(join(home, ".claude", name), "utf8").catch(() => "");
-    try {
-      const line = (JSON.parse(text) as { statusLine?: StatusLine }).statusLine;
-      if (typeof line?.command === "string") return line;
-    } catch {
-      // Missing or unreadable: look at the next.
-    }
+  for (const name of OWN_SETTINGS) {
+    const line = statusLineIn(await readFile(join(home, ".claude", name), "utf8").catch(() => ""));
+    if (line) return line;
   }
   return undefined;
+}
+/** Claude's settings files the operator's own status line is looked for in, the one that wins first. */
+export const OWN_SETTINGS = ["settings.local.json", "settings.json"];
+/** The status line a Claude settings file sets, if it sets one; missing or unreadable text, none. */
+export function statusLineIn(text: string): StatusLine | undefined {
+  try {
+    const line = (JSON.parse(text) as { statusLine?: StatusLine }).statusLine;
+    return typeof line?.command === "string" ? line : undefined;
+  } catch {
+    return undefined;
+  }
 }
 
 /** Settings for the sessions Lepons starts: save the input, then run the operator's own status line on it. */

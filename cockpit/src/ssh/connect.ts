@@ -264,6 +264,12 @@ function classify(err: NodeJS.ErrnoException): ConnectFailure {
  */
 async function connectAt(options: ConnectOptions, pinned?: string): Promise<ConnectResult> {
   const first = await connectOnce(options, pinned);
+  // A bare name the OS resolver did not find: the same PC as `<name>.local`, the name a Linux box gives itself on its
+  // network (mDNS). Under the key the bare name was trusted with, if it was: another machine answering there is refused.
+  if (!first.ok && first.reason === "dns_failed" && /^[A-Za-z0-9_-]+$/.test(options.host) && !/^\d+$/.test(options.host)) {
+    const local = await connectOnce({ ...options, host: `${options.host}.local` }, pinned ?? options.knownHosts.lookup(hostId(options.host, options.port)));
+    if (local.ok || local.reason !== "dns_failed") return local;
+  }
   if (first.ok || !localNetworkSuspect(first.reason, options.host, process.platform)) return first;
   await new Promise((resolve) => setTimeout(resolve, 3000));
   return connectOnce(options, pinned);

@@ -727,7 +727,11 @@ function accountsPanel(deps: SettingsDeps, agent: AccountAgent): HTMLElement[] {
         : id === DEFAULT_LOGIN && order.length > 1
           ? [button("×", t("accounts.dropDefault"), "dropDefault", () => save({ noDefault: true, order: order.filter((one) => one !== DEFAULT_LOGIN) }))]
           : [];
-      row.append(place, logo, name, hint, ...badges, rename,
+      // Its limit lifted before the mark says (the plan's own reset): taken off by hand, so it is first again.
+      const unspend = until && until > now
+        ? [button("↺", t("accounts.unspend"), "unspend", () => save({ spent: Object.fromEntries(Object.entries(accounts.spent ?? {}).filter(([one]) => one !== id)) }))]
+        : [];
+      row.append(place, logo, name, hint, ...badges, ...unspend, rename,
         button("↑", t("claude.up"), "move:-1", () => setDraft(moveAccount(order, id, -1)), at === 0),
         button("↓", t("claude.down"), "move:1", () => setDraft(moveAccount(order, id, 1)), at === order.length - 1),
         ...remove);
