@@ -123,6 +123,7 @@ import {
   type TmuxInstallResult,
   type AgentInstallResult,
   type WorktreeDiff,
+  type TerminalMenuMore,
 } from "../shared/ipc.ts";
 import { heldPictures, parseTranscript, projectSlug, transcriptDir, transcriptId } from "../workflow/transcript.ts";
 import { startLlmHost, type LlmHost, type LlmLaunch } from "./llm-host.ts";
@@ -4406,7 +4407,7 @@ app.whenReady().then(() => {
 
   // 설정 > AI 계정's button: this folder's AI moves to the first account not at its limit -- nothing marked spent, as
   // a limit's move would -- and goes on with the same conversation there. None when it is already on that account.
-  ipcMain.handle(channels.accountTop, async (_event, nodeId: string, repoId: string): Promise<{ resume?: string; account: string } | { none: true }> => {
+  ipcMain.handle(channels.accountTop, async (_event, nodeId: string, repoId: string, account?: unknown): Promise<{ resume?: string; account: string } | { none: true }> => {
     const node = nodes.list().find((candidate) => candidate.id === nodeId);
     const repo = node?.repos.find((candidate) => candidate.id === repoId);
     if (!node || !repo || !llmHost) return { none: true };
@@ -4414,7 +4415,10 @@ app.whenReady().then(() => {
     const executor = sessionExecutor.get(key);
     if (!isAccountAgent(executor)) return { none: true };
     const accounts = llmHost.accounts(executor);
-    const top = firstReady(accounts.order, spentNow(accounts.spent, Date.now()));
+    // Picked by hand: that one, its limit mark gone -- the operator knows it is back (a five-hour window reset).
+    const picked = typeof account === "string" && accounts.order.includes(account) ? account : undefined;
+    if (picked !== undefined) llmHost.markSpent(executor, picked, 0);
+    const top = picked ?? firstReady(accounts.order, spentNow(accounts.spent, Date.now()));
     if (claudeAccountOf.get(key) === top) return { none: true };
     claudeAccountOf.set(key, top);
     claudeMoving.set(key, Date.now());
@@ -5097,11 +5101,22 @@ app.whenReady().then(() => {
   }));
 
   // A terminal's right-click: the two things a terminal's own menu offers.
-  ipcMain.on(channels.terminalMenu, (event, key: string, canCopy: boolean) => {
-    const send = (action: "copy" | "paste") => () => event.sender.send(channels.terminalAction, action, key);
+  ipcMain.on(channels.terminalMenu, (event, key: string, canCopy: boolean, more?: TerminalMenuMore) => {
+    const send = (action: string) => () => event.sender.send(channels.terminalAction, action, key);
+    // The AI's accounts, to move this session onto one by hand (its conversation goes on).
+    const list = Array.isArray(more?.accounts) ? more.accounts.filter((one): one is { id: string; label: string; on: boolean } =>
+      typeof one?.id === "string" && typeof one?.label === "string").slice(0, 20) : [];
+    const below: MenuItemConstructorOptions[] = [
+      ...(more?.otherAi === true ? [{ label: `${t("chat.otherAi")}…`, click: send("otherAi") }] : []),
+      ...(list.length > 1 ? [{ label: t("accounts.switchTo"), submenu: list.map((one) => ({ label: one.label, type: "radio" as const, checked: one.on === true, click: send(`account:${one.id}`) })) }] : []),
+      ...(more?.terminal === true ? [{ label: t("rail.openTerminal"), click: send("terminal") }] : []),
+      ...(more?.zoom === "zoom" || more?.zoom === "unzoom" ? [{ label: t(more.zoom === "zoom" ? "pane.zoom" : "pane.unzoom"), click: send("zoom") }] : []),
+      ...(more?.worktree === true ? [{ label: t("worktree.add"), click: send("worktree") }] : []),
+    ];
     Menu.buildFromTemplate([
       { label: t("files.copy"), enabled: canCopy === true, click: send("copy") },
       { label: t("files.paste"), click: send("paste") },
+      ...(below.length > 0 ? [{ type: "separator" as const }, ...below] : []),
     ]).popup({ window: BrowserWindow.fromWebContents(event.sender) ?? undefined });
   });
 

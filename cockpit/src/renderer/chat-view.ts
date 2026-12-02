@@ -567,6 +567,10 @@ export interface ChatViewDeps {
   installed(): Promise<AgentKind[]>;
   /** Opens the folder's session again with this AI, told what was said so far (the "AI 바꾸기" handoff). */
   continueWith(kind: AgentKind): void;
+  /** The AI's accounts to move this session onto (more than one), the one it is on marked; none: no choice to give. */
+  accounts(): Array<{ id: string; label: string; on: boolean }> | undefined;
+  /** This session onto that account, its conversation going on (the terminal menu's 계정 바꾸기). */
+  switchAccount(id: string): void;
   /** The folder has a conversation of Claude's (its past list) for the AI here to take up; false for a bot's session. */
   claudeTalk(): Promise<boolean>;
   /** That conversation summed up for the AI here (main's handoffText with `from`); undefined: nothing to hand over. */
@@ -914,6 +918,18 @@ export function createChatView(deps: ChatViewDeps): ChatView {
       }), ...alsoDefault]
       : [menuRow("menuitem", [words(t("chat.modelInTerminal"), "chatMenuName")])]));
     const sameGroup = menu.firstElementChild;
+    // Its accounts, under its models: the same session on another of them.
+    const accounts = deps.accounts();
+    if (accounts && accounts.length > 1) {
+      const line = document.createElement("div");
+      line.className = "chatMenuLine";
+      line.setAttribute("role", "separator");
+      menu.append(line, menuGroup(t("accounts.switchTo"), accounts.map(({ id, label, on }) => {
+        const item = menuRow("menuitemradio", [words(label, "chatMenuName"), ...(on ? [words(t("chat.now"), "chatMenuNow")] : [])], on ? undefined : () => deps.switchAccount(id));
+        item.setAttribute("aria-checked", String(on));
+        return item;
+      })));
+    }
     menu.setAttribute("aria-label", chipText.textContent ?? "");
     menu.hidden = false;
     chipButton.setAttribute("aria-expanded", "true");

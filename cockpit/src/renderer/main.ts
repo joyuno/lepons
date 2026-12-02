@@ -16,7 +16,7 @@ import { renderCode } from "./code-view.ts";
 import { createEditor } from "./editor.ts";
 import { agents, isAgentKind, usageLimitAgents } from "../agent/agents.ts";
 import type { AgentKind, Executor } from "../agent/agents.ts";
-import { ACCOUNT_AGENTS, accountTrouble, claudeReadings, DEFAULT_LOGIN, ownScreenLine, usageWindows, isAccountAgent, isLoginAccount, tokenDaysLeft, type AccountAgent, type ClaudeAccounts } from "../agent/claude-accounts.ts";
+import { ACCOUNT_AGENTS, accountTrouble, claudeReadings, DEFAULT_LOGIN, accountBack, ownScreenLine, usageWindows, isAccountAgent, isLoginAccount, tokenDaysLeft, type AccountAgent, type ClaudeAccounts } from "../agent/claude-accounts.ts";
 import type { BrowseResult } from "../browse/types.ts";
 import { LLM_PLATFORMS, type LlmPlatform, type LocalLlm } from "../agent/local-llm.ts";
 import type {
@@ -68,7 +68,7 @@ import { clearsSelection, ctrlCDoes, firstDragX, handsOver, reportedY, reportsDr
 import { createWorkflowMap } from "./workflowmap/view.ts";
 import { automationEscape, botsUpdated, initAutomation, openBotPage, showAutomation, skipText } from "./automation.ts";
 import { closeApproval, showApproval } from "./approval.ts";
-import type { BotRow, BotRun, Handoff } from "../shared/ipc.ts";
+import type { BotRow, BotRun, Handoff, TerminalMenuMore } from "../shared/ipc.ts";
 import { agentLogos, platformLogos } from "./agent-logos.ts";
 import { afterImport, importChips, importRows, type ImportRow } from "./import-list.ts";
 import { pathsAt, urlsAt } from "./wrapped-url.ts";
@@ -2042,6 +2042,8 @@ function chatFor(key: string): ChatView {
       const found = findByKey(key);
       if (found && found.bot === undefined) void continueWith(found.node.id, found.repo.id, kind);
     },
+    accounts: () => accountChoices(key),
+    switchAccount: (id) => switchAccount(key, id),
     claudeTalk: async () => {
       const found = findByKey(key);
       if (!found || found.bot !== undefined) return false;
@@ -2558,7 +2560,7 @@ function terminalFor(key: string) {
   element.addEventListener("contextmenu", (event) => {
     if (findBar?.contains(event.target as Node)) return;
     event.preventDefault();
-    cockpit.terminalMenu(key, term.hasSelection());
+    cockpit.terminalMenu(key, term.hasSelection(), terminalMenuMore(key));
   });
   // OSC 52: a program asking the terminal to copy, which is how an agent on
   // another PC reaches this clipboard (Claude Code's "c to copy" on its login
@@ -7224,6 +7226,20 @@ el<HTMLFormElement>("nameForm").addEventListener("submit", async (event) => {
 cockpit.onTerminalAction((action, key) => {
   const view = terminals.get(key);
   if (!view) return;
+  if (action.startsWith("account:")) return switchAccount(key, action.slice("account:".length));
+  const found = findByKey(key);
+  if (action === "otherAi") return void (found && addAgentInWorktree(found.node.id, found.repo.id, "change"));
+  if (action === "terminal") return void (found && activate(found.node.id, found.repo.id, true));
+  if (action === "worktree") return void (found && addAgentInWorktree(found.node.id, found.repo.id));
+  if (action === "zoom") {
+    const leaf = leafOfSession(key);
+    if (leaf) {
+      workspace.toggleZoom(leaf.id);
+      focusPane(leaf.id);
+      renderPanes();
+    }
+    return;
+  }
   if (action === "copy") cockpit.writeClipboard(view.term.getSelection());
   else view.paste();
   view.term.focus();
@@ -7872,16 +7888,25 @@ const readClaudeAccounts = () => void Promise.all([Promise.all(ACCOUNT_AGENTS.ma
 readClaudeAccounts();
 /** The account each folder's Claude or Codex runs on now, as main last started it. */
 const sessionAccounts = new Map<string, { agent: AccountAgent; id: string }>();
+/** Folders on their way to the next Claude account: one move per limit hit. */
+const accountMoves = new Set<string>();
+/** The account picked by hand in a terminal's menu for its next move (moveToTop): now, or once its turn is over. */
+const pickedAccounts = new Map<string, { agent: AccountAgent; id: string }>();
 /** An account's name: the one given, a token's key name, else what kind it is. */
 function accountLabel(agent: AccountAgent, id: string): string {
   const given = accountsByAgent[agent]?.names?.[id] ?? tokenKeys.get(id)?.label;
   if (given) return given;
   return id === DEFAULT_LOGIN ? t("accounts.default") : isLoginAccount(id) ? t("accounts.login") : agents[agent].short;
 }
-/** " · 업무" after a session's AI, once its AI has more than one account to tell apart. */
+/** " · 업무" after a session's AI, once its AI has more than one account to tell apart; " · 업무 → 개인" while a pick waits. */
 function accountSuffix(key: string): string {
-  const on = accountOn(key);
-  return on && (accountsByAgent[on.agent]?.order.length ?? 0) > 1 ? ` · ${accountLabel(on.agent, on.id)}` : "";
+  // Through a move's restart too: the account it goes on with, set as soon as main gave it (moveToTop, nextClaudeAccount).
+  const moving = states.get(key)?.kind === "connecting" && accountMoves.has(key) ? sessionAccounts.get(key) : undefined;
+  const on = accountOn(key) ?? (moving && moving.agent === sessionExecutors.get(key) ? moving : undefined);
+  if (!on || (accountsByAgent[on.agent]?.order.length ?? 0) <= 1) return "";
+  const pick = pickedAccounts.get(key);
+  const next = pick && pick.agent === on.agent && pick.id !== on.id ? ` → ${accountLabel(on.agent, pick.id)}` : "";
+  return ` · ${accountLabel(on.agent, on.id)}${next}`;
 }
 /** The account a folder's AI is on, only while that AI is the one running there (a shell or another AI since: none). */
 function accountOn(key: string): { agent: AccountAgent; id: string } | undefined {
@@ -7904,8 +7929,6 @@ cockpit.onSessionAccount((key, agent, id) => {
   renderPanes();
 });
 el<HTMLDialogElement>("settingsDialog").addEventListener("close", readClaudeAccounts);
-/** Folders on their way to the next Claude account: one move per limit hit. */
-const accountMoves = new Set<string>();
 /** Folders whose every Claude account has hit its limit: no more moves until the limit is gone, the note offers another AI. */
 const accountsSpent = new Set<string>();
 
@@ -7915,6 +7938,7 @@ async function nextClaudeAccount(nodeId: string, repoId: string, why: "limit" | 
   if (accountMoves.has(key)) return;
   const executor = sessionExecutors.get(key);
   const agent: AccountAgent = isAccountAgent(executor) ? executor : "claude";
+  const from = sessionAccounts.get(key);
   accountMoves.add(key);
   try {
     const moved = await cockpit.claudeSwitch(nodeId, repoId, why).catch(() => ({ none: true as const }));
@@ -7925,6 +7949,10 @@ async function nextClaudeAccount(nodeId: string, repoId: string, why: "limit" | 
       return noteLimits();
     }
     showToast(t("accounts.moved", { account: accountLabel(agent, moved.account) }), 6000);
+    // Its tab says the new account at once, not only once the restart is through.
+    sessionAccounts.set(key, { agent, id: moved.account });
+    if (from?.agent === agent) limitLeft.set(key, { agent, id: from.id, marked: false });
+    renderPanes();
     // The old screen's limit line is not the new account's: read afresh from its own screen.
     const meta = sessionMeta.get(key);
     if (meta) sessionMeta.set(key, { ...meta, limited: false, trouble: undefined });
@@ -7943,23 +7971,93 @@ let topMoveTimer: ReturnType<typeof setInterval> | undefined;
 
 /** Open sessions of `agent` on another account than `top`. */
 function offTop(agent: AccountAgent, top: string): string[] {
-  return [...sessionAccounts].filter(([key, on]) => on.agent === agent && on.id !== top && accountOn(key) !== undefined).map(([key]) => key);
+  // Not a bot's: moving it would restart the folder's own session in its place.
+  return [...sessionAccounts].filter(([key, on]) => on.agent === agent && on.id !== top && accountOn(key) !== undefined && findByKey(key)?.bot === undefined).map(([key]) => key);
 }
 
-/** One folder's AI onto the top account, its conversation going on; nothing typed to it, as it was not working. */
+/** The pane a session's tab is in. */
+const leafOfSession = (key: string) => workspace.leaves().find((leaf) => leaf.tabs.some((tab) => tab.kind === "session" && tab.key === key));
+
+/** A terminal's right-click menu under copy and paste: what the pane's header and the folder's menu offer, as they apply here. */
+function terminalMenuMore(key: string): TerminalMenuMore {
+  const found = findByKey(key);
+  // The folder's own session: a bot keeps its AI, and a worktree adds none of its own.
+  const own = found !== undefined && found.bot === undefined;
+  const leaf = leafOfSession(key);
+  return {
+    otherAi: own && isAgentKind(sessionExecutors.get(key) ?? "shell"),
+    accounts: accountChoices(key),
+    terminal: found !== undefined && !found.terminal,
+    ...(leaf && workspace.leaves().length > 1 ? { zoom: leaf.id === workspace.zoomed ? "unzoom" as const : "zoom" as const } : {}),
+    worktree: own && found.repo.worktree === undefined,
+  };
+}
+
+/** The accounts a session's AI can be moved onto, its own marked, each with what is left of it: none while there is only one. */
+function accountChoices(key: string): Array<{ id: string; label: string; on: boolean }> | undefined {
+  // A bot keeps its AI's account: a move restarts the folder's own session, not the bot's.
+  if (findByKey(key)?.bot !== undefined) return undefined;
+  const on = accountOn(key);
+  const order = on ? accountsByAgent[on.agent]?.order ?? [] : [];
+  return on && order.length > 1 ? order.map((id) => {
+    const hint = accountHint(on.agent, id);
+    return { id, label: accountLabel(on.agent, id) + (hint ? ` · ${hint}` : ""), on: id === on.id };
+  }) : undefined;
+}
+
+/** "5h 92% (15:00 초기화) · 7d 30%" from an account's own last reading, or "한도 · 15:00 풀림" while it is marked at its limit. */
+function accountHint(agent: AccountAgent, id: string): string {
+  const until = accountsByAgent[agent]?.spent?.[id] ?? 0;
+  const when = (at: number) => formatDate(at, { weekday: "short", hour: "numeric", minute: "2-digit" });
+  if (until > Date.now()) return t("accounts.spentUntil", { time: when(until) });
+  // Claude's rows are each account's own (claudeReadings); another AI's one row is no account's in particular.
+  const row = usageRows.find((each) => each.agent === agent && each.account === id);
+  return (row?.windows ?? []).map(({ label, window }) => `${label} ${Math.round(window.usedPercent)}%`
+    + (window.usedPercent >= 80 && window.resetsAt ? ` (${t("limit.reset", { time: when(window.resetsAt * 1000) })})` : "")).join(" · ");
+}
+
+function switchAccount(key: string, id: string): void {
+  if (findByKey(key)?.bot !== undefined) return;
+  const on = accountOn(key);
+  // Picking the one it is on takes back a pick still waiting for the turn to end.
+  pickedAccounts.delete(key);
+  if (!on || on.id === id) return void renderPanes();
+  pickedAccounts.set(key, { agent: on.agent, id });
+  if (sessionStatus(states.get(key), activityOf(key)) !== "working") return void moveToTop(key);
+  topMoves.add(key);
+  watchTopMoves();
+  // Its tab shows the pick waiting ("개인 → 회사") until the turn is over.
+  renderPanes();
+  showToast(t("accounts.switchLater", { account: accountLabel(on.agent, id) }), 5000);
+}
+
+/** One folder's AI onto the top account (or the one picked by hand), its conversation going on; nothing typed to it, as it was not working. */
 async function moveToTop(key: string): Promise<void> {
   const found = findByKey(key);
   const executor = sessionExecutors.get(key);
-  if (!found || !isAccountAgent(executor)) return;
-  if (accountMoves.has(key)) {
+  if (accountMoves.has(key) && found && isAccountAgent(executor)) {
     topMoves.add(key);
     return watchTopMoves();
   }
+  // A pick holds for this move only, and only for the AI it was made on. Let go once main has answered, so the tab
+  // shows it ("개인 → 회사") until then; a newer pick made meanwhile stays.
+  const pick = pickedAccounts.get(key);
+  const done = () => void (pickedAccounts.get(key) === pick && pickedAccounts.delete(key));
+  if (!found || !isAccountAgent(executor)) return done();
+  const picked = pick?.agent === executor ? pick.id : undefined;
   accountMoves.add(key);
   try {
-    const moved = await cockpit.accountTop(found.node.id, found.repo.id).catch(() => ({ none: true as const }));
-    if ("none" in moved) return;
-    showToast(t("accounts.movedTop", { folder: found.repo.label, account: accountLabel(executor, moved.account) }), 5000);
+    const moved = await cockpit.accountTop(found.node.id, found.repo.id, picked).catch(() => ({ none: true as const }));
+    done();
+    if ("none" in moved) return void renderPanes();
+    // Its tab says the new account at once, not only once the restart is through.
+    sessionAccounts.set(key, { agent: executor, id: moved.account });
+    limitLeft.delete(key);
+    renderPanes();
+    if (picked !== undefined) void readClaudeAccounts();
+    showToast(picked !== undefined
+      ? t("accounts.moved", { account: accountLabel(executor, moved.account) })
+      : t("accounts.movedTop", { folder: found.repo.label, account: accountLabel(executor, moved.account) }), 5000);
     const meta = sessionMeta.get(key);
     if (meta) sessionMeta.set(key, { ...meta, limited: false, trouble: undefined });
     movedAt.set(key, Date.now());
@@ -7973,9 +8071,13 @@ async function moveToTop(key: string): Promise<void> {
 
 /** Every open session of `agent` not on `top` moved there: now if it is not working, else once its turn is over. */
 function moveAllToTop(agent: AccountAgent, top: string): { now: number; later: number } {
-  const keys = offTop(agent, top);
+  return moveEachToTop(offTop(agent, top));
+}
+function moveEachToTop(keys: string[]): { now: number; later: number } {
   let later = 0;
   for (const key of keys) {
+    // Settings' move is to the top: a pick still waiting is taken back.
+    pickedAccounts.delete(key);
     if (sessionStatus(states.get(key), activityOf(key)) === "working") {
       topMoves.add(key);
       later++;
@@ -7990,7 +8092,10 @@ function watchTopMoves(): void {
   if (topMoves.size === 0 || topMoveTimer !== undefined) return;
   topMoveTimer = setInterval(() => {
     for (const key of topMoves) {
-      if (states.get(key)?.kind !== "ready") topMoves.delete(key);
+      if (states.get(key)?.kind !== "ready") {
+        topMoves.delete(key);
+        pickedAccounts.delete(key);
+      }
       else if (!accountMoves.has(key) && sessionStatus(states.get(key), activityOf(key)) !== "working") {
         topMoves.delete(key);
         void moveToTop(key);
@@ -8007,6 +8112,13 @@ function watchTopMoves(): void {
 const limitNoted = new Map<string, { note: NonNullable<ReturnType<typeof sessionNotes.get>>; resetsAt?: number; hit: boolean }>();
 /** Closed by hand: not told again before that reset. */
 const limitClosed = new Map<string, number | undefined>();
+/** Folders told an account above theirs in the order is back from its limit: the note up. */
+const backNoted = new Map<string, NonNullable<ReturnType<typeof sessionNotes.get>>>();
+/**
+ * Folders a limit moved off an account (nextClaudeAccount), and whether its mark has been seen yet (`marked`): told
+ * it is back once the mark is gone, kept here as main drops a mark past its end. Any other move, or 닫기, forgets it.
+ */
+const limitLeft = new Map<string, { agent: AccountAgent; id: string; marked: boolean }>();
 
 /**
  * A line over each running folder whose AI has 5% or less of a window left,
@@ -8051,8 +8163,9 @@ function noteLimits(): void {
       }
       continue;
     }
-    // Another note (an install, a reconnect) says something more pressing.
-    if ((!ours && sessionNotes.has(key)) || (ours && mine.resetsAt === resetsAt && mine.hit === hit)) continue;
+    // Another note (an install, a reconnect) says something more pressing; one that an account is back (noteAccountsBack) does not.
+    const other = sessionNotes.has(key) && sessionNotes.get(key) !== backNoted.get(key);
+    if ((!ours && other) || (ours && mine.resetsAt === resetsAt && mine.hit === hit)) continue;
     const { node, repo } = found;
     // Another account of this AI to go on with: moved by itself when set to, else offered first in the note.
     const mine2 = isAccountAgent(agent) ? accountsByAgent[agent] : undefined;
@@ -8081,7 +8194,66 @@ function noteLimits(): void {
     limitNoted.set(key, { note, resetsAt, hit });
     changed = true;
   }
+  if (noteAccountsBack()) changed = true;
   if (changed) renderPanes();
+}
+
+/**
+ * A line over each session that a limit moved down the order, once the account at the top it can have is back: the way
+ * back offered, never taken by itself (the operator picks when). Not for one put there by hand after that limit ended.
+ */
+function noteAccountsBack(): boolean {
+  let changed = false;
+  const now = Date.now();
+  for (const key of new Set([...sessionAccounts.keys(), ...backNoted.keys()])) {
+    const on = findByKey(key)?.bot === undefined ? accountOn(key) : undefined;
+    const accounts = on ? accountsByAgent[on.agent] : undefined;
+    const left = limitLeft.get(key);
+    const where = on && accounts && left?.agent === on.agent ? accountBack(accounts.order, accounts.spent, left.id, on.id, now) : undefined;
+    // Nothing to tell of any more: forgotten. A mark not yet read back (the read after the move is under way) waits.
+    if (left && on && where === undefined) limitLeft.delete(key);
+    if (left && where === "waiting") left.marked = true;
+    const back = where === "back" && left!.marked;
+    const note = backNoted.get(key);
+    const shown = note !== undefined && sessionNotes.get(key) === note;
+    if (!back || !shown) backNoted.delete(key);
+    if (!back) {
+      if (shown) {
+        sessionNotes.delete(key);
+        changed = true;
+      }
+      continue;
+    }
+    // Another note (a limit, an install, a reconnect) says something more pressing.
+    if (shown || sessionNotes.has(key)) continue;
+    const account = accountLabel(on!.agent, left!.id);
+    const told: NonNullable<ReturnType<typeof sessionNotes.get>> = {
+      text: t("accounts.back", { account }),
+      actions: [
+        // Every session told of it goes back: now, or once its turn is over.
+        [t("accounts.moveBack", { account }), () => {
+          const keys = [...backNoted.keys()].filter((each) => sessionAccounts.get(each)?.agent === on!.agent);
+          for (const each of keys) {
+            sessionNotes.delete(each);
+            backNoted.delete(each);
+            // Its move is under way (now, or after its turn): not offered again meanwhile.
+            limitLeft.delete(each);
+          }
+          const { later } = moveEachToTop(keys);
+          if (later > 0) showToast(t("accounts.moveLater", { n: String(later) }), 5000);
+          renderPanes();
+        }],
+        [t("common.close"), () => {
+          limitLeft.delete(key);
+          noteLimits();
+        }],
+      ],
+    };
+    sessionNotes.set(key, told);
+    backNoted.set(key, told);
+    changed = true;
+  }
+  return changed;
 }
 
 async function refreshUsage(): Promise<void> {

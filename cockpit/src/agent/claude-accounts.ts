@@ -77,6 +77,17 @@ export function firstReady(order: readonly string[], spent: ReadonlySet<string>)
   return order.find((id) => !spent.has(id)) ?? order[0] ?? DEFAULT_LOGIN;
 }
 
+/**
+ * Where an account a limit moved a session off (`left`) stands for that session on `current`: still marked at its
+ * limit ("waiting"), no longer ("back": a mark main drops once it has ended, or one cleared by hand), or nothing to
+ * tell -- the session is at or above it again, or it left the order.
+ */
+export function accountBack(order: readonly string[], spent: Readonly<Record<string, number>> | undefined, left: string, current: string, now: number): "waiting" | "back" | undefined {
+  const at = order.indexOf(left);
+  if (at < 0 || at >= order.indexOf(current)) return undefined;
+  return (spent?.[left] ?? 0) > now ? "waiting" : "back";
+}
+
 /** The first account after `current`, then from the top, that has not hit its limit; none: all have. */
 export function nextAccount(order: readonly string[], current: string, spent: ReadonlySet<string>): string | undefined {
   const at = order.indexOf(current);

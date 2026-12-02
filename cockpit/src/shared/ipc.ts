@@ -885,8 +885,10 @@ export interface CockpitApi {
   /** A plain native menu at the pointer: the picked item's id, or undefined when it closed without a pick. "-" is a separator. */
   popupMenu(items: ReadonlyArray<{ id: string; label: string } | "-">): Promise<string | undefined>;
   /** A terminal's right-click menu; the pick comes back through onTerminalAction with the same key. */
-  terminalMenu(key: string, canCopy: boolean): void;
-  onTerminalAction(handler: (action: "copy" | "paste", key: string) => void): void;
+  /** `more`: the session's other actions the menu offers below copy and paste (TerminalMenuMore). */
+  terminalMenu(key: string, canCopy: boolean, more?: TerminalMenuMore): void;
+  /** `account:<id>`: the account picked in that menu; else one of TerminalMenuMore's actions by name. */
+  onTerminalAction(handler: (action: string, key: string) => void): void;
   onFileAction(handler: (action: EntryAction, nodeId: string, path: string, isDirectory: boolean) => void): void;
   /** Asks, then deletes: to the Recycle Bin or Trash here, for good on a node. */
   deleteEntry(nodeId: string, path: string): Promise<{ ok: boolean }>;
@@ -965,7 +967,8 @@ export interface CockpitApi {
   /** A folder's AI moves to its next account; `why` "auth" when its sign-in failed rather than its limit. */
   claudeSwitch(nodeId: string, repoId: string, why?: "limit" | "auth"): Promise<{ resume?: string; account: string } | { none: true }>;
   /** The folder's AI onto the first account in its order not at its limit, the same conversation going on; none when already there. */
-  accountTop(nodeId: string, repoId: string): Promise<{ resume?: string; account: string } | { none: true }>;
+  /** Onto the first account not at its limit, or onto `account` when the operator picked one (its limit mark taken off). */
+  accountTop(nodeId: string, repoId: string, account?: string): Promise<{ resume?: string; account: string } | { none: true }>;
   /** A picture saved as a file in that PC's temp: the clipboard's (another PC's terminal), or `bytes` of `type` (the chat's composer, this PC too). */
   pasteImage(nodeId: string, bytes?: Uint8Array, type?: string): Promise<{ ok: true; path: string } | { ok: false; error: string }>;
   /** Files dropped onto a session on another PC, copied into a new folder in its temp: their paths there. */
@@ -1319,3 +1322,17 @@ export const channels = {
   phoneQr: "phone:qr",
   relayAction: "phone:relay",
 } as const;
+
+/** What a terminal's right-click menu offers under copy and paste, each only where it applies. */
+export interface TerminalMenuMore {
+  /** Continue the folder's own session with another AI. */
+  otherAi?: boolean;
+  /** The AI's accounts (more than one), the one it is on marked. */
+  accounts?: Array<{ id: string; label: string; on: boolean }>;
+  /** Open the folder's terminal. */
+  terminal?: boolean;
+  /** Show only this pane, or the layout again. */
+  zoom?: "zoom" | "unzoom";
+  /** Add an AI in a worktree beside the folder's. */
+  worktree?: boolean;
+}

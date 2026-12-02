@@ -135,7 +135,7 @@ const api: CockpitApi = {
   accountRename: (agent: string, id: string, label: string) => ipcRenderer.invoke(channels.accountRename, agent, id, label),
   accountRemove: (agent: string, id: string) => ipcRenderer.invoke(channels.accountRemove, agent, id),
   claudeSwitch: (nodeId: string, repoId: string, why?: string) => ipcRenderer.invoke(channels.claudeSwitch, nodeId, repoId, why),
-  accountTop: (nodeId: string, repoId: string) => ipcRenderer.invoke(channels.accountTop, nodeId, repoId),
+  accountTop: (nodeId: string, repoId: string, account?: string) => ipcRenderer.invoke(channels.accountTop, nodeId, repoId, account),
   onSessionAccount: (handler: (key: string, agent: "claude" | "codex", account: string) => void) => {
     ipcRenderer.on(channels.sessionAccount, (_event, key: string, agent: "claude" | "codex", account: string) => handler(key, agent, account));
   },
@@ -170,9 +170,9 @@ const api: CockpitApi = {
       handler(action, nodeId, repoId),
     );
   },
-  terminalMenu: (key: string, canCopy: boolean) => ipcRenderer.send(channels.terminalMenu, key, canCopy),
-  onTerminalAction: (handler: (action: "copy" | "paste", key: string) => void) => {
-    ipcRenderer.on(channels.terminalAction, (_event, action: "copy" | "paste", key: string) => handler(action, key));
+  terminalMenu: (key: string, canCopy: boolean, more?: unknown) => ipcRenderer.send(channels.terminalMenu, key, canCopy, more),
+  onTerminalAction: (handler: (action: string, key: string) => void) => {
+    ipcRenderer.on(channels.terminalAction, (_event, action: string, key: string) => handler(action, key));
   },
   fileMenu: (nodeId: string, path: string, isDirectory: boolean, canPaste: boolean, pinned?: boolean) =>
     ipcRenderer.invoke(channels.fileMenu, nodeId, path, isDirectory, canPaste, pinned),

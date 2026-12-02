@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
-import { accountTrouble, ownScreenLine, claudeOrder, claudeReadings, usageWindows, DEFAULT_LOGIN, firstReady, isLoginAccount, limitUntil, loginDir, loginDirScript, moveAccount, nextAccount, spentNow, tokenDaysLeft } from "./claude-accounts.ts";
+import { accountBack, accountTrouble, ownScreenLine, claudeOrder, claudeReadings, usageWindows, DEFAULT_LOGIN, firstReady, isLoginAccount, limitUntil, loginDir, loginDirScript, moveAccount, nextAccount, spentNow, tokenDaysLeft } from "./claude-accounts.ts";
 
 test("the order keeps what was set, drops removed tokens and adds new ones last, the PC's login always in it", () => {
   assert.deepEqual(claudeOrder(undefined, []), [DEFAULT_LOGIN]);
@@ -127,4 +127,14 @@ test("after a move, the resumed screen's limit line is the last account's until 
   assert.equal(ownScreenLine(moved, { working: true, workSince: moved + 5_000 }, moved + 9_000), false, "its first turn under way");
   assert.equal(ownScreenLine(moved, { working: false, workSince: moved + 5_000 }, moved + 12_000), true, "its first turn over");
   assert.equal(ownScreenLine(moved, idle, moved + 30_000), true, "a refusal too short to read as a turn");
+});
+
+test("an account a limit moved a session off waits while marked, is back once the mark is gone, and is no news once the session is up there again", () => {
+  const order = ["personal", "company"];
+  assert.equal(accountBack(order, { personal: 1000 }, "personal", "company", 500), "waiting");
+  assert.equal(accountBack(order, { personal: 1000 }, "personal", "company", 1500), "back", "ended (main keeps it until read)");
+  assert.equal(accountBack(order, {}, "personal", "company", 1500), "back", "dropped by main, or cleared by hand");
+  assert.equal(accountBack(order, {}, "personal", "personal", 1500), undefined, "already back on it");
+  assert.equal(accountBack(order, {}, "company", "personal", 1500), undefined, "above it: nothing to go back to");
+  assert.equal(accountBack(order, {}, "gone", "company", 1500), undefined, "an account no longer in the order");
 });

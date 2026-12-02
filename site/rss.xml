@@ -6,7 +6,14 @@
     <atom:link href="https://lepons.app/rss.xml" rel="self" type="application/rss+xml"/>
     <description>여러 PC의 AI 코딩 세션(Claude Code, Codex 등)을 한 화면에서 보고 폰으로 이어서 답하는 무료 앱 Lepons의 소식이에요.</description>
     <language>ko</language>
-    <lastBuildDate>Wed, 02 Dec 2026 18:00:00 +0900</lastBuildDate>
+    <lastBuildDate>Wed, 02 Dec 2026 19:00:00 +0900</lastBuildDate>
+    <item>
+      <title>Lepons 1.13.7: AI 계정 직접 바꾸기, 한도 풀림 알림</title>
+      <link>https://lepons.app/#download</link>
+      <guid isPermaLink="false">lepons-1.13.7</guid>
+      <pubDate>Wed, 02 Dec 2026 19:00:00 +0900</pubDate>
+      <description>터미널 우클릭이나 Chat UI 메뉴에서 세션의 AI 계정을 직접 바꿀 수 있어요. 계정마다 남은 양이 함께 보이고, 한도로 넘어간 세션은 원래 계정 한도가 풀리면 돌아가기 버튼으로 알려 줘요. 터미널 우클릭 메뉴에 다른 AI로 이어가기·터미널 열기·크게 보기·worktree 추가도 모았어요.</description>
+    </item>
     <item>
       <title>Lepons 1.13.6: 터미널에 예전 글이 저절로 들어가던 문제 수정</title>
       <link>https://lepons.app/#download</link>
