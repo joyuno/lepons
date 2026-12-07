@@ -30,6 +30,8 @@ export interface PhoneSessionView {
   mood: PhoneSession["mood"];
   /** Its terminal is up and its AI has gone, so nothing would read a message; absent otherwise. */
   agentGone?: boolean;
+  /** Done but has never finished a turn: drawn as a dot, not a check. */
+  fresh?: PhoneSession["fresh"];
   preview?: string;
   /** The menu it waits on, read on the PC; only while waiting. A PC older than this sends none, and the phone reads its own screen. */
   ask?: PhoneSession["ask"];

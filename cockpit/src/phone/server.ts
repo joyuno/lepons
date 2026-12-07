@@ -306,6 +306,7 @@ export function createPhoneApi(deps: PhoneDeps, auth: PhoneAuth, now: () => numb
         folder: session.folder,
         mood: session.mood,
         ...(session.agentGone ? { agentGone: true } : {}),
+        ...(session.fresh ? { fresh: true } : {}),
         ...(session.preview === undefined ? {} : { preview: session.preview }),
         ...(session.ask ? { ask: session.ask } : {}),
         agent: deps.isAgent(session.key),

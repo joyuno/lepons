@@ -1,6 +1,7 @@
 import { exec, spawn } from "node:child_process";
 import { agents, programOf, type AgentKind } from "./agents.ts";
 import { inLoginShell, probeTimeoutMs, runRemoteStatus } from "../ssh/capabilities.ts";
+import { agentPath } from "./install.ts";
 import type { ConnectOptions } from "../ssh/connect.ts";
 import { posixQuote } from "../session/state.ts";
 import { t } from "../i18n/i18n.ts";
@@ -20,8 +21,8 @@ export function localProbe(kind: AgentKind, platform: NodeJS.Platform = process.
 
 /**
  * How a task's command reaches this machine's shell, for the same reason as
- * localProbe. Not inLoginShell itself: that feeds the shell /dev/null, and a
- * task's instructions arrive on stdin.
+ * localProbe, with the same PATH (agentPath). Not inLoginShell itself: that
+ * feeds the shell /dev/null, and a task's instructions arrive on stdin.
  */
 export function localLaunch(
   command: string,
@@ -30,7 +31,7 @@ export function localLaunch(
 ): { file: string; args: string[]; shell: boolean } {
   return platform === "win32"
     ? { file: command, args: [], shell: true }
-    : { file: shell || "/bin/sh", args: ["-lic", command], shell: false };
+    : { file: shell || "/bin/sh", args: ["-lic", `${agentPath}; ${command}`], shell: false };
 }
 
 /**

@@ -129,8 +129,48 @@
       html, body { height: 100%; }
       body {
         margin: 0; display: flex; background: var(--ground); color: var(--text);
-        font: 13px/1.55 var(--sans); overflow: hidden;
+        font: 13px/1.55 var(--sans); overflow: hidden; flex-direction: column;
       }
+      #appRow { flex: 1; display: flex; min-height: 0; }
+      /* Across the whole window, under the rail and the panes: plan usage at its left, the status items at its right. */
+      #appFooter {
+        flex: 0 0 26px; height: 26px; display: flex; align-items: center; gap: 8px; padding: 0 10px;
+        background: var(--panel); border-top: 1px solid var(--line); color: var(--muted); font-size: 11px;
+      }
+      #footerLeft { flex: 1; min-width: 0; display: flex; align-items: center; }
+      #footerRight { flex: none; display: flex; align-items: center; gap: 4px; }
+      .footItem {
+        display: inline-flex; align-items: center; gap: 5px; height: 20px; padding: 0 7px; border: 1px solid transparent;
+        border-radius: 6px; background: none; color: var(--muted); font-size: 11px; cursor: pointer;
+      }
+      .footItem:hover, .footItem[aria-expanded="true"] { background: var(--raise); color: var(--text); }
+      .footDot { width: 7px; height: 7px; border-radius: 50%; background: var(--idle); }
+      .footDot.on { background: var(--go); }
+      /* Opens upward from its item (footer.ts places it). */
+      .footPop {
+        position: fixed; z-index: 30; min-width: 220px; max-width: min(560px, calc(100vw - 16px)); max-height: 60vh; overflow-x: hidden; overflow-y: auto;
+        padding: 4px; display: flex; flex-direction: column; border: 1px solid var(--line); border-radius: 10px;
+        background: var(--panel); box-shadow: 0 10px 28px rgba(0, 0, 0, .3); color: var(--text); font-size: 12px;
+      }
+      .footLine { display: flex; align-items: center; gap: 4px; }
+      .footLine > .footRow { flex: 1; min-width: 0; }
+      .footRow {
+        display: flex; align-items: center; gap: 8px; min-height: 30px; padding: 0 10px; border: 1px solid transparent;
+        border-radius: 7px; background: none; text-align: left; cursor: pointer;
+      }
+      .footRow:hover { background: var(--raise); }
+      .footRow:focus-visible, .footAct:focus-visible { outline: none; border-color: var(--live); }
+      .footName { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+      .footLoad { flex-basis: 100%; order: 3; padding-left: 15px; color: var(--muted); font-size: 11.5px; white-space: normal; overflow-wrap: anywhere; }
+      .footRow:has(.footLoad) { flex-wrap: wrap; row-gap: 0; padding-top: 4px; padding-bottom: 4px; }
+      .footCheck { color: var(--live); }
+      .footNote { padding: 6px 10px; color: var(--muted); font-size: 11.5px; }
+      .footAct { flex: none; height: 24px; padding: 0 8px; border: 1px solid var(--line); border-radius: 6px; background: none; cursor: pointer; }
+      .footAct:hover { background: var(--raise); }
+      .footPcDot { flex: none; width: 7px; height: 7px; border-radius: 50%; background: var(--idle); }
+      .footPcDot.live { background: var(--go); }
+      .footPcDot.connecting { background: var(--live); }
+      .footPcDot.failed { background: var(--stop); }
       button { font: inherit; color: inherit; }
       :focus-visible { outline: 2px solid var(--live); outline-offset: 2px; }
       /* Buttons along the window's top edge (⚙, phone, «, the split and window
@@ -195,9 +235,7 @@
       body.railDragging #rail { transition: none; }
       body.railCollapsed #railEdge { display: none; }
       body.railCollapsed .railHead #phoneButton,
-      body.railCollapsed .railTabs,
-      body.railCollapsed #workspaces,
-      body.railCollapsed .railFoot { display: none; }
+      body.railCollapsed #workspaces { display: none; }
       /* Collapsed, ⚙ stays: settings are the way back to everything else. It stacks over the toggle.
          (macOS has no rail head: its buttons are in the title bar, below.) */
       body.railCollapsed .railHead { padding: 12px 0 8px; flex-direction: column; justify-content: center; }
@@ -209,13 +247,16 @@
       body:not(.railCollapsed) .railHead { height: var(--topBar); padding: 2px 10px 0 14px; }
       /* The empty middle of the head: what the window is dragged by. */
       .railDrag { flex: 1; align-self: stretch; }
-      .railTabs { display: flex; gap: 4px; margin-top: 4px; }
+      #railNav { display: flex; flex-direction: column; gap: 1px; padding: 2px 8px 6px; }
+      body.railCollapsed #railNav { padding: 2px 4px; align-items: center; }
+      body.railCollapsed #railNav .railTab > [data-i18n] { display: none; }
       #usageBar {
-        display: flex; align-items: center; gap: 4px; padding: 0 10px 4px;
+        display: flex; align-items: center; gap: 4px; min-width: 0;
         font-size: 10.5px; color: var(--muted); font-variant-numeric: tabular-nums;
       }
       #usageBar[hidden] { display: none; }
-      #usageText { flex: 1; min-width: 0; display: flex; flex-wrap: wrap; gap: 3px 12px; }
+      /* One line: the footer is 26px tall, so it never wraps (a narrow window clips the end). */
+      #usageText { flex: 1; min-width: 0; display: flex; flex-wrap: nowrap; overflow: hidden; white-space: nowrap; gap: 3px 12px; }
       #usageText.off { opacity: .7; }
       #usageText.stacked { flex-direction: column; align-items: flex-start; }
       .usageGroup { display: inline-flex; align-items: center; gap: 7px; }
@@ -243,18 +284,16 @@
       .battery.out i.full { background: var(--stop); }
       /* A chevron like VS Code's section headers: down folds it away, up brings it back. */
       #usageToggle { display: inline-flex; align-self: flex-start; padding: 1px; margin-left: -4px; }
-      .railTabs .railBtn { flex: 1; text-align: center; padding: 6px 4px; }
-      .railTabs .railTab {
-        display: inline-flex; align-items: center; justify-content: center; gap: 6px;
-        padding: 8px 6px; border: 1px solid var(--line); color: var(--text);
-        font-size: 12.5px; font-weight: 600; position: relative;
+      #railNav .railTab {
+        display: flex; align-items: center; gap: 8px; position: relative;
+        padding: 6px 8px; color: var(--text); font-size: 12.5px; font-weight: 500;
+        white-space: nowrap; overflow: hidden; min-width: 0;
       }
-      /* One line or none: fitRailTabs drops the words (iconOnly) before they would wrap. */
-      .railTabs .railTab { white-space: nowrap; overflow: hidden; min-width: 0; }
-      .railTabs.iconOnly .railTab > [data-i18n] { display: none; }
-      .railTabs .railTab:hover { border-color: var(--muted); }
-      .railTabs .railTab:disabled { opacity: 0.45; cursor: default; border-color: var(--line); }
-      .railTabs .railTab.on { border-color: var(--live); }
+      body.railCollapsed #railNav .railTab { width: auto; padding: 6px; }
+      #railNav .railTab.on { background: var(--raise); }
+      #railNav .railTab:disabled { opacity: 0.45; cursor: default; }
+      #workflowBadge { margin-left: auto; }
+      body.railCollapsed #workflowBadge { position: absolute; top: 0; right: 0; margin: 0; }
       .railTabIcon { flex: none; }
       #railToggle {
         border: 0; background: none; color: var(--muted); cursor: pointer;
@@ -343,16 +382,37 @@
       .lamp[data-status="failed"] { background: var(--stop); }
       .lamp[data-status="shellOnly"] { background: transparent; box-shadow: inset 0 0 0 1.5px var(--muted); }
       .paneHeader .lamp { margin-right: 6px; }
+      /* A session's lamp is a glyph (shared/lamp-glyph.ts) drawn as a mask in the lamp's colour; a PC's lamp (.pc) and the legacy .live/.wait/.stop/.fail stay dots. */
+      .lamp[data-glyph] {
+        width: 12px; height: 12px; flex: 0 0 12px; border-radius: 0; box-shadow: none; animation: none;
+        background: var(--go);
+        -webkit-mask: var(--lampMask) center / contain no-repeat; mask: var(--lampMask) center / contain no-repeat;
+      }
+      .lamp[data-glyph="spinner"] { --lampMask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M21 12a9 9 0 1 1-6.219-8.56'/%3E%3C/svg%3E"); animation: lampSpin .9s linear infinite; }
+      .lamp[data-glyph="check"] { --lampMask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M20 6 9 17l-5-5'/%3E%3C/svg%3E"); }
+      .lamp[data-glyph="ask"] { --lampMask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Ccircle cx='12' cy='12' r='10'/%3E%3Cpath d='M9.09 9a3 3 0 0 1 5.83 1c0 2-3 3-3 3'/%3E%3Cpath d='M12 17h.01'/%3E%3C/svg%3E"); background: var(--live); }
+      .lamp[data-glyph="cross"] { --lampMask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M18 6 6 18'/%3E%3Cpath d='m6 6 12 12'/%3E%3C/svg%3E"); background: var(--stop); }
+      .lamp[data-glyph="dot"] { --lampMask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 12 12' fill='black'%3E%3Ccircle cx='6' cy='6' r='3.5'/%3E%3C/svg%3E"); background: var(--idle); }
+      .lamp[data-glyph="fresh"] { --lampMask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 12 12' fill='black'%3E%3Ccircle cx='6' cy='6' r='3.5'/%3E%3C/svg%3E"); }
+      .lamp[data-glyph="ring"] { --lampMask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 12 12' fill='none' stroke='black' stroke-width='1.5'%3E%3Ccircle cx='6' cy='6' r='3.5'/%3E%3C/svg%3E"); background: var(--muted); }
+      @keyframes lampSpin { to { transform: rotate(1turn); } }
+      /* Pointed at, a session lamp shows what a click does: stop (a square) or start (a triangle). */
+      button.lamp[data-glyph]:hover { --lampMask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M5 5a2 2 0 0 1 3.008-1.728l11.997 6.998a2 2 0 0 1 .003 3.458l-12 7A2 2 0 0 1 5 19z'/%3E%3C/svg%3E"); background: var(--go); box-shadow: none; -webkit-mask: var(--lampMask) center / contain no-repeat; mask: var(--lampMask) center / contain no-repeat; animation: none; }
+      button.lamp[data-glyph].stoppable:hover, button.lamp[data-glyph].stoppable:focus-visible { --lampMask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Crect width='18' height='18' x='3' y='3' rx='2'/%3E%3C/svg%3E"); background: var(--stop); box-shadow: none; }
+      @media (prefers-reduced-motion: reduce) { .lamp[data-glyph="spinner"] { animation: none; } }
 
       /* The row's actions stay out of the way until the row is pointed at or
          focused. They were all permanently visible, which made a list of
-         folders read as a wall of icons. Out of the layout, not just out of
-         sight: hidden but still sized, they kept the name from the width it
-         could use. :focus-within and not :hover alone, or they would be
-         unreachable by keyboard -- focusing the row shows them, and Tab
-         moves on into them. */
-      .ws .iconBtn, .machineHead .iconBtn { display: none; }
-      .ws:hover .iconBtn, .ws:focus-within .iconBtn,
+         folders read as a wall of icons. A folder row's buttons keep their
+         place (visibility, not display) so the name and the row's height do
+         not move when the row is pointed at; the -4px margins cancel the
+         button's padding so it cannot make the row taller. A machine head's
+         are out of the layout. :focus-within and not :hover alone, or they
+         would be unreachable by keyboard -- focusing the row shows them, and
+         Tab moves on into them. */
+      .ws .iconBtn { visibility: hidden; box-sizing: border-box; height: 16px; margin-block: -4px; padding-block: 0; display: inline-flex; align-items: center; }
+      .ws:hover .iconBtn, .ws:focus-within .iconBtn { visibility: visible; }
+      .machineHead .iconBtn { display: none; }
       .machineHead:hover .iconBtn, .machineHead:focus-within .iconBtn { display: inline-block; }
       /* Cleanup mode: a picked row is tinted and barred in the stop colour;
          the row's own buttons step aside so a click only picks. */
@@ -392,10 +452,11 @@
       .wtClean:hover { color: var(--text); text-decoration: underline; }
       /* The PC list's own head, where the PC 관리 edit mode is switched. */
       .railListHead {
-        display: flex; align-items: center; gap: 8px; padding: 10px 18px 5px;
+        display: flex; align-items: center; gap: 4px; padding: 10px 18px 5px;
         font-family: var(--sans); font-size: 10.5px; font-weight: 600; color: var(--muted);
       }
       .railListHead .name { flex: 1; }
+      .railListHead .iconBtn:disabled { opacity: .4; cursor: default; }
       .machine + .railListHead { border-top: 1px solid var(--line); }
       .machineHead.managing .iconBtn, .railListHead .iconBtn { display: inline-block; }
       .grip { cursor: grab; color: var(--muted); }
@@ -426,7 +487,6 @@
       .ws.waiting .wsName { font-weight: 600; }
       .shareBadge { flex: none; font-size: 10px; font-weight: 500; color: var(--muted); font-variant-numeric: tabular-nums; }
       .waitingDot { flex: 0 0 6px; width: 6px; height: 6px; border-radius: 50%; background: var(--live); }
-      .railFoot { border-top: 1px solid var(--line); padding: 8px; }
       #settingsButton .lucide { margin: 0; vertical-align: -2px; }
       .railBtn {
         display: block; width: 100%; text-align: left; border: 0; background: none;
@@ -1320,7 +1380,7 @@
       /* Lucide icons beside a label: centred on the text, a small gap after. */
       .lucide { display: inline-flex; vertical-align: -3px; margin-right: 6px; }
       #phoneToast {
-        position: fixed; inset: auto auto 24px 50%; margin: 0; transform: translateX(-50%);
+        position: fixed; inset: auto auto 34px 50%; margin: 0; transform: translateX(-50%); /* above the 26px footer */
         background: var(--panel); color: var(--text); border: 1px solid var(--live); border-radius: 8px;
         padding: 8px 14px; font-size: 12.5px; box-shadow: 0 10px 24px -8px rgba(0, 0, 0, .55);
       }
@@ -1660,6 +1720,13 @@
       .addrRow svg { flex: none; width: 18px; height: 18px; color: var(--muted); }
       .addrRow input { flex: 1; min-width: 0; }
       .addrRow button.go { flex: none; }
+      #paletteDialog { width: min(560px, calc(100vw - 48px)); padding-bottom: 14px; }
+      #paletteDialog input { width: 100%; box-sizing: border-box; }
+      #paletteStatus { margin: 6px 2px 0; }
+      #paletteStatus:empty { display: none; }
+      #paletteList .listRow { flex-direction: column; align-items: flex-start; gap: 2px; }
+      #paletteList .listRow.sel { background: var(--raise); border-color: var(--line); }
+      .palGroup { padding: 8px 10px 2px; font-size: 11px; color: var(--muted); }
       .pickList:empty, #remoteDialog .note:empty, #remoteWayNote:empty, #remoteProjectsNote:empty, #browseError:empty { display: none; }
       .exHead { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; margin: 0 0 14px; }
       .exHead h2 { margin: 0; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -2248,10 +2315,10 @@
     </style>
   </head>
   <body>
+    <div id="appRow">
     <aside id="rail">
-      <!-- App-wide controls on top, the machines filling the middle, and at
-           the foot the one thing a new operator does first -- add a machine
-           -- with the two views to switch to under it. -->
+      <!-- App-wide controls on top, the views under them, then the machines
+           filling the middle. -->
       <div class="railHead">
         <!-- Settings first, in the corner, then the phone page (its state in
              the icon's colour, a menu on click). On macOS main.ts moves both,
@@ -2261,34 +2328,23 @@
         <span class="railDrag"></span>
         <button id="railToggle">«</button>
       </div>
+      <!-- The views, stacked under the head. Collapsed, only the icons stay. -->
+      <nav id="railNav">
+        <button class="railBtn railTab" id="openSearch">
+          <svg class="railTabIcon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m21 21-4.34-4.34"/><circle cx="11" cy="11" r="8"/></svg><span data-i18n="rail.search"></span>
+        </button>
+        <button class="railBtn railTab" id="openMap">
+          <svg class="railTabIcon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect width="8" height="8" x="3" y="3" rx="2"/><path d="M7 11v4a2 2 0 0 0 2 2h4"/><rect width="8" height="8" x="13" y="13" rx="2"/></svg><span data-i18n="rail.map"></span>
+        </button>
+        <button class="railBtn railTab" id="openBots">
+          <svg class="railTabIcon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 8V4H8"/><rect width="16" height="12" x="4" y="8" rx="2"/><path d="M2 14h2"/><path d="M20 14h2"/><path d="M15 13v2"/><path d="M9 13v2"/></svg><span data-i18n="rail.bots"></span>
+        </button>
+        <button class="railBtn railTab" id="openWorkflow">
+          <svg class="railTabIcon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="5" r="2.5"/><circle cx="5" cy="18.5" r="2.5"/><circle cx="19" cy="18.5" r="2.5"/><path d="M10.8 7.3 6.2 16.2M13.2 7.3l4.6 8.9M7.5 18.5h9" stroke-dasharray="1.5 2.5"/></svg><span data-i18n="workflow.toggle"></span>
+          <span id="workflowBadge" class="notifyBadge" hidden></span>
+        </button>
+      </nav>
       <div id="workspaces"></div>
-      <div class="railFoot">
-        <!-- Plan usage, while a session is open; hidden with its own switch. -->
-        <div id="usageBar" hidden>
-          <button type="button" id="usageToggle" class="iconBtn"></button>
-          <span id="usageText"></span>
-        </div>
-        <button class="railBtn primary" id="addMachine" data-i18n="rail.addMachine"></button>
-        <!-- Tools beside the views below: one instruction to several sessions, and the bots. -->
-        <div class="railTabs">
-          <button class="railBtn railTab" id="openBroadcast">
-            <svg class="railTabIcon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m22 2-7 20-4-9-9-4Z"/><path d="M22 2 11 13"/></svg><span data-i18n="broadcast.short"></span>
-          </button>
-          <button class="railBtn railTab" id="openBots">
-            <svg class="railTabIcon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 8V4H8"/><rect width="16" height="12" x="4" y="8" rx="2"/><path d="M2 14h2"/><path d="M20 14h2"/><path d="M15 13v2"/><path d="M9 13v2"/></svg><span data-i18n="rail.bots"></span>
-          </button>
-        </div>
-        <div class="railTabs">
-          <!-- An icon beside each word: two plain words at the rail's foot went unseen. -->
-          <button class="railBtn railTab" id="openMap">
-            <svg class="railTabIcon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect width="8" height="8" x="3" y="3" rx="2"/><path d="M7 11v4a2 2 0 0 0 2 2h4"/><rect width="8" height="8" x="13" y="13" rx="2"/></svg><span data-i18n="rail.map"></span>
-          </button>
-          <button class="railBtn railTab" id="openWorkflow">
-            <svg class="railTabIcon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="5" r="2.5"/><circle cx="5" cy="18.5" r="2.5"/><circle cx="19" cy="18.5" r="2.5"/><path d="M10.8 7.3 6.2 16.2M13.2 7.3l4.6 8.9M7.5 18.5h9" stroke-dasharray="1.5 2.5"/></svg><span data-i18n="workflow.toggle"></span>
-            <span id="workflowBadge" class="notifyBadge" hidden></span>
-          </button>
-        </div>
-      </div>
       <div id="railEdge"></div>
     </aside>
 
@@ -2308,6 +2364,18 @@
         <button id="viewBack" type="button" hidden data-i18n="view.backToTerminal"></button>
       </div>
     </main>
+    </div>
+
+    <footer id="appFooter">
+      <div id="footerLeft">
+        <!-- Plan usage, while a session is open; hidden with its own switch. -->
+        <div id="usageBar" hidden>
+          <button type="button" id="usageToggle" class="iconBtn"></button>
+          <span id="usageText"></span>
+        </div>
+      </div>
+      <div id="footerRight"></div>
+    </footer>
 
     <div id="phoneToast" role="status" popover="manual" hidden></div>
 
@@ -2494,6 +2562,12 @@
           </span>
         </div>
       </form>
+    </dialog>
+
+    <dialog id="paletteDialog" class="picker" aria-label="Search">
+      <input type="search" id="paletteInput" role="combobox" aria-expanded="true" aria-controls="paletteList" autocomplete="off" spellcheck="false" />
+      <p class="sub" id="paletteStatus" role="status"></p>
+      <div id="paletteList" class="pickList" role="listbox"></div>
     </dialog>
 
     <dialog id="pastDialog" aria-labelledby="pastTitle">

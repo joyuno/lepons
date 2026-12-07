@@ -72,7 +72,7 @@ export function phoneMap(pc: PhonePc, sessions: readonly PhoneSessionView[], wor
     }),
     sessions: mine.map((session): MapSession => {
       const workflow = workflowOf(session);
-      return { id: session.id, folder: session.folder, label: session.agent ? words.agent : words.terminal, mood: session.mood, ...(workflow ? { workflow } : {}) };
+      return { id: session.id, folder: session.folder, label: session.agent ? words.agent : words.terminal, mood: session.mood, ...(session.mood === "done" && !session.fresh ? { finished: true } : {}), ...(workflow ? { workflow } : {}) };
     }),
     delegations: [],
     shares: [],

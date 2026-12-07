@@ -719,6 +719,9 @@ test("a record is read on the open connection first, and only a one-shot read if
   open = true;
   assert.equal(await machine.record("codex", "/work"), "over the pool");
   assert.equal(oneShot.length, 1);
+  // Past conversations too: the search window asks for them each time it opens.
+  await machine.past("/work", "x");
+  assert.equal(oneShot.length, 1);
   // Without a home there is nowhere to look for Claude's.
   assert.equal(await machineFor(sshNode, unreachable).record("claude", "/work"), undefined);
   // Nor is a PC that does not answer a folder with no past.

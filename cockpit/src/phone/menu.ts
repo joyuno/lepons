@@ -234,8 +234,8 @@ function numberedMenu(rows: ReadonlyArray<{ text: string; indent: number }>, sta
   return options.map(({ n, label, detail }) => {
     const ticked = multi ? box.exec(label) : null;
     const name = (ticked ? label.slice(ticked[0].length) : label).trim();
-    // Under a multi-select's last row: its "Next" line, which is no option's description.
-    const said = multi && detail !== undefined ? detail.replace(/(?:^|\s)Next$/, "").trim() : detail;
+    // Under a multi-select's last row: its button, "Next" (or "Submit" on the last question, "Review"), no description.
+    const said = multi && detail !== undefined ? detail.replace(/(?:^|\s)(?:Next|Submit|Review)$/, "").trim() : detail;
     return {
       n,
       label: name.replace(/\s+/g, " ").slice(0, 120),

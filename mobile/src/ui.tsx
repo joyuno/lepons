@@ -1,4 +1,4 @@
-import { SymbolView } from "expo-symbols";
+import { SymbolView, type SymbolViewProps } from "expo-symbols";
 import { Children, useEffect, useMemo, useRef, useState, type ReactElement, type ReactNode } from "react";
 import { ActivityIndicator, Animated, Keyboard, Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, View, useColorScheme, type DimensionValue, type RefreshControlProps, type StyleProp, type TextStyle, type ViewStyle } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
@@ -6,7 +6,7 @@ import { SafeAreaView } from "react-native-safe-area-context";
 import { fmt, t } from "./i18n.ts";
 import { curve, ms, Press, useBeat, useLive, useReducedMotion } from "./motion.tsx";
 import { lampLook, period } from "./phone/motion.ts";
-import { lampState, type Mood, type PcState } from "./phone/types.ts";
+import { lampState, sessionGlyph, type Mood, type PcState } from "./phone/types.ts";
 
 /**
  * The phone page's palette (cockpit/src/phone/page/phone.css, itself the
@@ -150,6 +150,29 @@ export function Lamp({ state, size = 10 }: { state: Mood | PcState | "off" | "sh
   // Kept between draws: a new node per PC update would rebuild the native graph mid-pulse.
   const opacity = useMemo(() => live ? beat.interpolate({ inputRange: [0, 1], outputRange: [1, pulse.opacity] }) : 1, [beat, live, state]);
   return <Animated.View style={{ width: size, height: size, borderRadius: size / 2, ...(hollow ? { borderWidth: 1.5, borderColor: c[tone] } : { backgroundColor: c[tone] }), opacity }} />;
+}
+
+/**
+ * A session's lamp, as on the PC: a spinner, a check, a question mark or a cross by status, so it reads without its colour.
+ * `decorative`: inside a row that already says the status in its own label, so a screen reader does not read it twice.
+ */
+export function SessionLamp({ session, size = 10, decorative = false }: { session: { mood: Mood; agentGone?: boolean; fresh?: true }; size?: number; decorative?: boolean }) {
+  const { c } = useTheme();
+  const reduced = useReducedMotion();
+  const glyph = sessionGlyph(session);
+  const icon = Math.max(size + 4, 14);
+  const label = t[`mood_${lampState(session)}`];
+  const mark = (name: SymbolViewProps["name"], color: string) => <SymbolView name={name} tintColor={color} size={icon} />;
+  const drawn =
+    glyph === "spinner" ? (reduced ? mark({ ios: "arrow.triangle.2.circlepath", android: "sync" }, c.go) : <ActivityIndicator size="small" color={c.go} style={{ width: icon, height: icon, transform: [{ scale: icon / 20 }] }} />)
+    : glyph === "check" ? mark({ ios: "checkmark", android: "check" }, c.go)
+    : glyph === "ask" ? mark({ ios: "questionmark.circle", android: "help" }, c.live)
+    : glyph === "cross" ? mark({ ios: "xmark", android: "close" }, c.stop)
+    : <Lamp state={glyph === "ring" ? "shellOnly" : glyph === "fresh" ? "live" : "idle"} size={size} />;
+  const a11y = decorative
+    ? { accessible: false, importantForAccessibility: "no-hide-descendants" as const, accessibilityElementsHidden: true }
+    : { accessible: true, accessibilityLabel: label };
+  return <View {...a11y} style={{ width: icon, height: icon, alignItems: "center", justifyContent: "center" }}>{drawn}</View>;
 }
 
 /** A pale block standing in for what is still loading. It holds still: only a working lamp breathes. */
@@ -304,7 +327,7 @@ export function SessionRow(props: {
       onPress={props.onPress}
       style={({ pressed }) => [props.strong && s.card, props.strong && s.strong, s.row, { paddingHorizontal: space.lg, paddingVertical: space.md, minHeight: 44 }, props.style, pressed && { backgroundColor: props.tray ? c.trayPress : c.raise }]}
     >
-      <Lamp state={lampState(session)} />
+      <SessionLamp session={session} decorative />
       <View style={{ flex: 1, gap: space.xxs }}>
         <View style={{ flexDirection: "row", alignItems: "baseline", gap: space.sm }}>
           {session.bot ? <SymbolView name={{ ios: "cpu", android: "smart_toy" }} tintColor={c.muted} size={14} style={{ alignSelf: "center" }} /> : session.worktreeOf ? <SymbolView name={{ ios: "arrow.triangle.branch", android: "fork_right" }} tintColor={c.muted} size={14} style={{ alignSelf: "center" }} /> : null}

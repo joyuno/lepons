@@ -15,6 +15,7 @@ import type { LlmKey } from "../main/llm-keys.ts";
 import { agentLogos, platformLogos } from "./agent-logos.ts";
 import { DEFAULT_LOGIN, firstReady, isLoginAccount, LOGIN_AGENTS, moveAccount, spentNow, TOKEN_KIND, tokenDaysLeft, type AccountAgent, type ClaudeAccounts } from "../agent/claude-accounts.ts";
 import { buttons, line } from "./automation.ts";
+import { lucideIcon } from "./lucide.ts";
 
 /**
  * The settings window: one tab per setting down the left, that setting on
@@ -681,11 +682,11 @@ function accountsPanel(deps: SettingsDeps, agent: AccountAgent): HTMLElement[] {
       if (accounts.signedIn?.includes(id)) badges.push(badge(t("accounts.signedInHere"), "good"));
       const until = accounts.spent?.[id];
       if (until && until > now) badges.push(badge(t("accounts.spentUntil", { time: formatDate(until, { weekday: "short", hour: "numeric", minute: "2-digit" }) }), "warn"));
-      const button = (glyph: string, label: string, focus: string, act: () => void, off = false) => {
+      const button = (glyph: string | HTMLElement, label: string, focus: string, act: () => void, off = false) => {
         const b = document.createElement("button");
         b.type = "button";
         b.className = "setEye";
-        b.textContent = glyph;
+        b.append(glyph);
         b.title = label;
         b.dataset.focus = `${focus}:${id}`;
         b.setAttribute("aria-label", `${name.textContent} ${label}`);
@@ -694,7 +695,7 @@ function accountsPanel(deps: SettingsDeps, agent: AccountAgent): HTMLElement[] {
         return b;
       };
       // The name edited in place: Enter keeps it, Esc leaves it as it was; left blank, the default wording comes back.
-      const rename = button("✎", t("accounts.rename"), "rename", () => {
+      const rename = button(lucideIcon("pencil"), t("accounts.rename"), "rename", () => {
         const field = document.createElement("input");
         field.type = "text";
         field.maxLength = 40;

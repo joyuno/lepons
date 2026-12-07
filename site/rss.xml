@@ -6,7 +6,14 @@
     <atom:link href="https://lepons.app/rss.xml" rel="self" type="application/rss+xml"/>
     <description>여러 PC의 AI 코딩 세션(Claude Code, Codex 등)을 한 화면에서 보고 폰으로 이어서 답하는 무료 앱 Lepons의 소식이에요.</description>
     <language>ko</language>
-    <lastBuildDate>Wed, 02 Dec 2026 19:00:00 +0900</lastBuildDate>
+    <lastBuildDate>Mon, 07 Dec 2026 23:30:00 +0900</lastBuildDate>
+    <item>
+      <title>Lepons 1.13.9: 세션 상태 아이콘, 창 아래 표시줄, AI 설치 위치 수정</title>
+      <link>https://lepons.app/#download</link>
+      <guid isPermaLink="false">lepons-1.13.9</guid>
+      <pubDate>Mon, 07 Dec 2026 23:30:00 +0900</pubDate>
+      <description>세션 불이 작업 중·완료·답 기다림을 보여 주는 아이콘이 됐고, 사용량과 PC 자원·세션 수·잠자기 막기가 창 아래 표시줄로 모였어요. Ctrl+Shift+P로 프로젝트·세션·지난 대화를 한 번에 찾아요. 어느 폴더에서 설치하든 AI를 홈 폴더에 설치하고 찾아서 '미설치'로 남지 않아요. tmux는 PC의 패키지 관리자로 설치해요.</description>
+    </item>
     <item>
       <title>Lepons 1.13.7: AI 계정 직접 바꾸기, 한도 풀림 알림</title>
       <link>https://lepons.app/#download</link>

@@ -6,6 +6,7 @@ import {
   launchdPlist, macLauncher, MAX_SCHEDULE_TEXT, NO_SESSION, runSession, scheduleTextProblem, setPaused, TASK_DENIED, windowsPause, windowsPrecheck, windowsRegister, windowsRunner, windowsUnregister, withCronLine, withCronPaused, withoutCronLine,
   type ScheduleMachine, type ScheduleSpec,
 } from "./schedule.ts";
+import { agentPath } from "./install.ts";
 
 const cron = (when: string) => {
   const parsed = parseWhen(when);
@@ -84,6 +85,8 @@ test("the POSIX runner locks, limits, honours the precheck and records the run",
   assert.equal(script.match(/perl -e '([^']*)'/)?.[1]?.includes("'"), false, "the perl text sits inside sh's single quotes");
   assert.match(script, /limit \/dev\/null sh "\$dir\/precheck.sh" >>"\$log" 2>&1\n\s*code=\$\?\n\s*\[ "\$code" -eq 0 \] \|\| skipped=true/);
   assert.match(script, /limit "\$dir\/instructions.txt" sh -c 'claude -p' >>"\$log" 2>&1/);
+  // cron's PATH lacks where the installers put the agents.
+  assert.ok(script.includes(`\n${agentPath}\n`));
   // A lock is taken over past the longest run, by one run, and let go of only by the run that holds it.
   assert.match(script, /-mmin \+45/);
   assert.match(script, /mv "\$dir\/lock" "\$dir\/lock\.\$\$"/);
@@ -102,6 +105,7 @@ test("the Windows runner and its registration", () => {
   assert.match(runner, /WaitForExit\(\$left\)/);
   assert.match(runner, /Select-Object -Skip 50 \| Remove-Item -Force/);
   assert.match(runner, /taskkill\.exe \/pid \$run\.Id \/t \/f/);
+  assert.ok(runner.includes(String.raw`$env:Path = "$env:Path;$env:USERPROFILE\.local\bin;$env:LOCALAPPDATA\Programs\OpenAI\Codex\bin;`), "Task Scheduler's PATH lacks Claude's folder");
   assert.match(runner, /Invoke-Logged \('codex exec -c model_reasoning_effort="high" -' \+ ' < "'/);
 
   const daily = windowsRegister("s-1", { minute: 5, hour: 7 }, "C:\\Users\\me\\.lepons\\schedules\\s-1\\run.ps1");

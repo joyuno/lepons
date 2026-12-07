@@ -285,7 +285,7 @@ function seed(): DemoSession[] {
       docs: { "README.md": words.docsReadme },
     },
     {
-      id: "de00000000000004", folder: "server-logs", mood: "idle", agent: false,
+      id: "de00000000000004", folder: "server-logs", mood: "failed", agent: false,
       preview: "$ tail -f app.log", screen: "$ tail -f app.log\r\n",
       events: [], docs: {},
     },

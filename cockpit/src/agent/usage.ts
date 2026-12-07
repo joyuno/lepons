@@ -298,18 +298,35 @@ export function newestUsage(readings: Usage[]): Usage {
   for (const agent of usageLimitAgents) {
     for (const reading of readings) {
       const candidate = reading[agent];
-      if (candidate && (!out[agent] || (candidate.at ?? -1) > (out[agent]!.at ?? -1))) out[agent] = candidate;
+      if (candidate) out[agent] = newerReading(out[agent], candidate);
     }
   }
   // Each account likewise: a token's account reads the same on every PC it runs on.
   const byAccount: Record<string, AgentUsage> = {};
   for (const reading of readings) {
-    for (const [account, candidate] of Object.entries(reading.claudeByAccount ?? {})) {
-      if (!byAccount[account] || (candidate.at ?? -1) > (byAccount[account]!.at ?? -1)) byAccount[account] = candidate;
-    }
+    for (const [account, candidate] of Object.entries(reading.claudeByAccount ?? {})) byAccount[account] = newerReading(byAccount[account], candidate);
   }
-  if (Object.keys(byAccount).length > 0) out.claudeByAccount = byAccount;
-  return out;
+  // Claude's own reading is the newest account's, taken from those: raised across places it mixed two accounts that
+  // share a reset time (a company's weekly), one showing the other's use.
+  return Object.keys(byAccount).length > 0 ? { ...out, ...claudeOf(byAccount) } : out;
+}
+
+/**
+ * The newer of two readings of one account, with any window it shares with the
+ * older one (the same resetsAt) never lower than the older's: within a window
+ * the used percent only rises, so a drop is a bad reading (a session started
+ * after the limit was hit writes 0). Another resetsAt is a real start-over.
+ */
+export function newerReading(a: AgentUsage | undefined, b: AgentUsage): AgentUsage {
+  if (!a) return b;
+  const [older, newer] = (b.at ?? -1) >= (a.at ?? -1) ? [a, b] : [b, a];
+  const raise = (now?: UsageWindow, was?: UsageWindow) =>
+    now && was && now.resetsAt !== undefined && now.resetsAt === was.resetsAt && was.usedPercent > now.usedPercent ? was : now;
+  const fiveHour = raise(newer.fiveHour, older.fiveHour);
+  const week = raise(newer.week, older.week);
+  return fiveHour === newer.fiveHour && week === newer.week
+    ? newer
+    : { ...newer, ...(fiveHour ? { fiveHour } : {}), ...(week ? { week } : {}) };
 }
 
 /**

@@ -26,6 +26,8 @@ export interface MapSession {
   mood: Mood;
   /** Why it is not running (closed, failed): said instead of its old record's story. */
   note?: string;
+  /** Its last turn ended finished (the lamp's check, not the plain dot of a session that did no work). */
+  finished?: boolean;
   /** Has steps the operator has not seen on the map yet. */
   fresh?: boolean;
   workflow?: SessionWorkflow;
@@ -86,6 +88,7 @@ export interface MNode {
   side: 1 | -1;
   parent?: string;
   mood?: Mood;
+  finished?: boolean;
   fresh?: number;
   /** On a path to something working: its edge is tinted. */
   live?: boolean;
@@ -288,7 +291,7 @@ export function build(input: MapInput, previous?: MapModel, offsets: Record<stri
       for (const s of open) {
         const lines = linesOf(s);
         const label = s.workflow?.title ? oneLine(s.workflow.title, 60) : s.label;
-        rows.push({ node: { id: `s:${s.id}`, kind: "session", pc: pc.id, label, mood: s.mood, ...(s.fresh ? { fresh: 1 } : {}), parent: `f:${f.id}`, live: s.mood === "working", ...(lines.length ? { lines } : {}), session: s.id, folder: f.id }, ...row(PX.pill + (lines.length ? PX.gap + blockH(lines.length) : 0), PX.pill / 2) });
+        rows.push({ node: { id: `s:${s.id}`, kind: "session", pc: pc.id, label, mood: s.mood, ...(s.finished ? { finished: true } : {}), ...(s.fresh ? { fresh: 1 } : {}), parent: `f:${f.id}`, live: s.mood === "working", ...(lines.length ? { lines } : {}), session: s.id, folder: f.id }, ...row(PX.pill + (lines.length ? PX.gap + blockH(lines.length) : 0), PX.pill / 2) });
         addSubs(s, `s:${s.id}`);
       }
       if (merged) addSubs(merged, `f:${f.id}`);
@@ -309,7 +312,7 @@ export function build(input: MapInput, previous?: MapModel, offsets: Record<stri
       const busiest = all[0] && (all[0].mood === "working" || all[0].mood === "waiting") ? doingOf(all[0].workflow) : undefined;
       const { working, waiting, done } = pcCounts(all, input.now);
       const fnode: MNode = merged
-        ? { id: `f:${f.id}`, kind: "merged", pc: pc.id, label: f.label, x: 0, y: 0, side: 1, parent: hub.id, mood: merged.mood, ...(merged.fresh ? { fresh: 1 } : {}), live: merged.mood === "working", session: merged.id, folder: f.id, ...(mergedLines.length ? { lines: mergedLines } : {}) }
+        ? { id: `f:${f.id}`, kind: "merged", pc: pc.id, label: f.label, x: 0, y: 0, side: 1, parent: hub.id, mood: merged.mood, ...(merged.finished ? { finished: true } : {}), ...(merged.fresh ? { fresh: 1 } : {}), live: merged.mood === "working", session: merged.id, folder: f.id, ...(mergedLines.length ? { lines: mergedLines } : {}) }
         : { id: `f:${f.id}`, kind: "folder", pc: pc.id, label: f.label, x: 0, y: 0, side: 1, parent: hub.id, ...(fresh ? { fresh } : {}), live: open.some((s) => s.mood === "working"), folder: f.id, ...(busiest ? { doing: busiest } : {}), stat: { sessions: all.length, working, waiting, done } };
       // The column clears its folder's pill: subagents (set back toward the folder) included.
       const half = wu(pillW(fnode)) / 2;

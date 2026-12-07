@@ -483,6 +483,8 @@ export interface PhoneSession {
   mood: Exclude<SessionStatus, "shellOnly">;
   /** Its terminal is up and its AI has gone (shared/status.ts). Absent otherwise. */
   agentGone?: boolean;
+  /** Done but has never finished a turn: drawn as a dot, not a check. */
+  fresh?: true;
   /** What its menu asks, for the waiting push: a yes to run or edit, or another choice. Only while waiting; the phone is not sent it. */
   asks?: "approve" | "choose";
   /** Its screen shows the agent's own usage-limit line (limit.ts), for the push; the phone is not sent it. */
@@ -608,6 +610,23 @@ export interface AgentAccount {
 export type AgentLoginStart = { url: string; code?: string } | { done: true } | { fallback: true };
 
 export type SettingsAction = "disconnect" | "disconnectPc" | "checkUpdate" | "allowOn" | "allowOff" | "copyKey" | "petChoose" | "petImport" | "petDelete" | "petOpenFolder" | "openLogs" | "phoneMenu";
+
+/** One PC's load, as far as it could be read; a field it could not read is left out. Sizes in bytes. */
+export interface PcResources {
+  memory?: { used: number; total: number };
+  /** 0-100; absent on the first read, which only takes the sample the next one counts from. */
+  cpu?: number;
+  /** The least free among the filesystems its folders are on. */
+  diskFree?: number;
+  /** Only when nvidia-smi answers there. */
+  gpu?: { used: number; total: number };
+}
+
+/** This app's own processes added up: bytes and percent of one core. */
+export interface AppMetrics { memory: number; cpu: number }
+
+/** Keep the computer from sleeping: never, only while an AI session works, or always. */
+export type KeepAwake = "off" | "working" | "on";
 
 export interface CockpitApi {
   /** True where the window has no OS frame, so the page supplies its parts. */
@@ -960,6 +979,12 @@ export interface CockpitApi {
    */
   usage(only?: string): Promise<import("../agent/usage.ts").Usage>;
   tokenStats(): Promise<import("../agent/token-stats.ts").TokenStats>;
+  /** A PC's memory, CPU, free disk and GPU, read now (machine/resources.ts); null when it cannot be reached or is not on the list. */
+  pcResources(nodeId: string): Promise<PcResources | null>;
+  appMetrics(): Promise<AppMetrics>;
+  keepAwake(): Promise<KeepAwake>;
+  /** `busy`: some session is working now. Main blocks sleep per the mode; an unknown mode is ignored. */
+  setKeepAwake(mode: KeepAwake, busy: boolean): Promise<void>;
   /** The usage after any read, the ones main makes by itself included (this PC's status line saved a new one). */
   onUsage(handler: (usage: import("../agent/usage.ts").Usage) => void): void;
   /** The account a folder's Claude or Codex has just started on (agent/claude-accounts.ts). */
@@ -1149,6 +1174,10 @@ export const channels = {
   translate: "app:translate",
   usage: "app:usage",
   tokenStats: "app:token-stats",
+  pcResources: "app:pc-resources",
+  appMetrics: "app:app-metrics",
+  keepAwake: "app:keep-awake",
+  setKeepAwake: "app:set-keep-awake",
   usageChanged: "app:usage-changed",
   setMcpAgents: "share:mcp-agents",
   pasteImage: "app:paste-image",

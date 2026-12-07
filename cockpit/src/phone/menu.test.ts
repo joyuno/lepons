@@ -303,3 +303,11 @@ test("a lone question's header chip is not its question; an older question's tab
   assert.equal(menuQuestion(["far away", "", "", "", " 1. Yes", " 2. No"]), undefined);
   assert.equal(menuQuestion(["│ Which one?          │", "│                     │", "│ ❯ 1. A              │", "│   2. B              │"]), "Which one?");
 });
+
+test("a multi-select that is the last question ends in Submit (or Review), not Next: no row's description", () => {
+  // Claude Code 2.1.337: submitButtonText is "Submit" on the last question, "Review" in its other dialog.
+  for (const button of ["Submit", "Review"]) {
+    const lines = ["←  ☒ Colors  ☐ Size  ✔ Submit  →", "", "Which sizes?", "", "❯ 1. [ ] S", "  2. [✔] M", "  3. [ ] Type something", `     ${button}`, "", "Enter to select · Esc to cancel"];
+    assert.deepEqual(menuFrom(lines)?.map(({ label, detail }) => [label, detail]), [["S", undefined], ["M", undefined], ["Type something", undefined]]);
+  }
+});

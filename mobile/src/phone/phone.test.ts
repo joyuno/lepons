@@ -7,11 +7,12 @@ const { Terminal } = xterm;
 import { reflow } from "./copied.ts";
 import { menuFrom } from "./menu.ts";
 import { statusFrom } from "./status.ts";
-import { lampState, type PhoneBot } from "./types.ts";
+import { lampState, moods, sessionGlyph, type PhoneBot } from "./types.ts";
 import { accountsOf, commandsOf, filesOf, screenOf, stateOf, workflowChangeOf, workflowOf } from "./validate.ts";
 import { createDemo } from "../demo.ts";
 // The checks that the phone's copies still match the cockpit, run from both apps.
 import "../../../cockpit/src/renderer/workflowmap/copies.test.ts";
+import { lampGlyph } from "../../../cockpit/src/shared/lamp-glyph.ts";
 
 test("received data is checked: bad items dropped, bad frames refused", () => {
   const state = stateOf({
@@ -374,4 +375,14 @@ test("fmt: {n|one|many} says 1 file, 2 files", async () => {
   assert.equal(fmt("{n} {n|file|files} edited", { n: 1 }), "1 file edited");
   assert.equal(fmt("{n} {n|file|files} edited", { n: 2 }), "2 files edited");
   assert.equal(fmt("{m} {n}", { n: 3 }), "{m} 3");
+});
+
+test("a session's glyph is the PC's lamp glyph for every mood, fresh or not, and a ring once its AI has gone", () => {
+  for (const mood of moods) {
+    for (const fresh of [true, false]) {
+      // The PC's `finished` is the phone's not-fresh: a session that never worked is fresh.
+      assert.equal(sessionGlyph({ mood, ...(fresh ? { fresh: true as const } : {}) }), lampGlyph(mood, !fresh), `${mood}, fresh: ${fresh}`);
+      assert.equal(sessionGlyph({ mood, agentGone: true, ...(fresh ? { fresh: true as const } : {}) }), lampGlyph("shellOnly", !fresh), `${mood} gone, fresh: ${fresh}`);
+    }
+  }
 });

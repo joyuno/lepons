@@ -46,6 +46,7 @@ import { formatDate, locales, setLocale, t, isLocale, type Locale } from "../i18
 import { runTour, type TourStep } from "./tour.ts";
 import { cellChanges, dividerMove, EASE, FAST, MID, openingBox, paneChange, placeChanges, play, stillWanted, type Box } from "./motion.ts";
 import { newActivity, onMenu, onOutput, onTick, onTurnEnd, petMood, type Activity, type PetMood, type PetSession } from "./pet.ts";
+import { lampGlyph } from "../shared/lamp-glyph.ts";
 import { isTerminalReport, pcFailReason, pcState, sessionStatus, turnMark, turnsEnded, type PcState, type TurnEnd } from "../shared/status.ts";
 import { between, moved } from "./reorder.ts";
 import { chatLine, chatStop, positionAt, thumbOf, type SendResult, type TmuxView } from "./tmux-bar.ts";
@@ -62,13 +63,15 @@ import { homeTerminal, leafView, projectZone, shownFile, shownKey, shownTab, Wor
 import { canTypeInto, installLine, installQuestion, terminalShell, tmuxInstallLine, type MissingAgent } from "../agent/install.ts";
 import { chatViewOn, fontFamily, fontSize, fontStack, isThemeChoice, resolveTheme, type ThemeChoice } from "./settings-tabs.ts";
 import { accountsChanged, initSettings, openSettings, phoneChanged, refreshSettings, remotesChanged } from "./settings.ts";
+import { mountFooter } from "./footer.ts";
+import { openPalette, type PaletteDeps } from "./search-palette.ts";
 import { relayLamp, relayRow } from "./relay-state.ts";
 import { cleanCode, codeShaped, firstUnfinished, keyInGroups, passwordProblem, progressShare, progressText, stepAfter, stepBefore, stepForward, STORE_LINKS, timeLeft, type SetupFacts, type SetupStep } from "./phone-setup.ts";
 import { clearsSelection, ctrlCDoes, firstDragX, handsOver, reportedY, reportsDrags } from "./term-drag.ts";
 import { createWorkflowMap } from "./workflowmap/view.ts";
 import { automationEscape, botsUpdated, initAutomation, openBotPage, showAutomation, skipText } from "./automation.ts";
 import { closeApproval, showApproval } from "./approval.ts";
-import type { BotRow, BotRun, Handoff, TerminalMenuMore } from "../shared/ipc.ts";
+import type { BotRow, BotRun, Handoff, PastConversation, TerminalMenuMore } from "../shared/ipc.ts";
 import { agentLogos, platformLogos } from "./agent-logos.ts";
 import { afterImport, importChips, importRows, type ImportRow } from "./import-list.ts";
 import { pathsAt, urlsAt } from "./wrapped-url.ts";
@@ -82,6 +85,7 @@ import type { MenuOption } from "../phone/menu.ts";
 import { phoneAsk } from "../phone/ask.ts";
 import { askLines, askUserMenu, litTab, screenRows, typeAnswers } from "../phone/answer.ts";
 import { reflow } from "../phone/screen.ts";
+import { lucide, lucideIcon } from "./lucide.ts";
 
 declare global {
   interface Window {
@@ -484,9 +488,11 @@ function describe(state: SessionState | undefined): string {
 function statusLamp(lamp: HTMLElement, key: string): void {
   const status = sessionStatus(states.get(key), activityOf(key));
   lamp.dataset.key = key;
-  // Rows are rebuilt often: on the clock, a lamp takes up the breath where the last one left it.
-  if (status === "working" && lamp.dataset.status !== "working") lamp.style.animationDelay = `${-Math.round(performance.now() % 2400)}ms`;
   lamp.dataset.status = status;
+  const glyph = lampGlyph(status, activityOf(key).finished);
+  // On the clock's phase (lampSpin is .9s): a rebuilt row's spinner carries on rather than snapping back to 0°.
+  if (glyph === "spinner" && lamp.dataset.glyph !== "spinner") lamp.style.animationDelay = `-${Math.round(performance.now() % 900)}ms`;
+  lamp.dataset.glyph = glyph;
 }
 /** Re-stamps every session lamp on screen: cheap, so the 1 s tick and renderRail both call it. */
 function paintLamps(): void {
@@ -863,41 +869,6 @@ async function fillSearch(box: HTMLElement, node: NodeConfig, repo: RepoConfig, 
     more.textContent = t("files.searchCapped");
     box.append(more);
   }
-}
-
-/**
- * Lucide icons (ISC; smartphone and trash-2 came from Feather, MIT -- both in
- * THIRD_PARTY_NOTICES.md), copied in as paths and drawn in the text colour.
- */
-const lucide = {
-  smartphone: '<rect width="14" height="20" x="5" y="2" rx="2" ry="2"/><path d="M12 18h.01"/>',
-  pin: '<path d="M12 17v5"/><path d="M9 10.76a2 2 0 0 1-1.11 1.79l-1.78.9A2 2 0 0 0 5 15.24V16a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1v-.76a2 2 0 0 0-1.11-1.79l-1.78-.9A2 2 0 0 1 15 10.76V7a1 1 0 0 1 1-1 2 2 0 0 0 0-4H8a2 2 0 0 0 0 4 1 1 0 0 1 1 1z"/>',
-  pinOff: '<path d="M12 17v5"/><path d="M15 9.34V7a1 1 0 0 1 1-1 2 2 0 0 0 0-4H7.89"/><path d="m2 2 20 20"/><path d="M9 9v1.76a2 2 0 0 1-1.11 1.79l-1.78.9A2 2 0 0 0 5 15.24V16a1 1 0 0 0 1 1h11"/>',
-  ellipsis: '<circle cx="12" cy="12" r="1"/><circle cx="19" cy="12" r="1"/><circle cx="5" cy="12" r="1"/>',
-  terminal: '<polyline points="4 17 10 11 4 5"/><line x1="12" x2="20" y1="19" y2="19"/>',
-  plus: '<path d="M5 12h14"/><path d="M12 5v14"/>',
-  minus: '<path d="M5 12h14"/>',
-  folder: '<path d="M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z"/>',
-  pencil: '<path d="M21.174 6.812a1 1 0 0 0-3.986-3.987L3.842 16.174a2 2 0 0 0-.5.83l-1.321 4.352a.5.5 0 0 0 .623.622l4.353-1.32a2 2 0 0 0 .83-.497z"/><path d="m15 5 4 4"/>',
-  arrowLeftRight: '<path d="M8 3 4 7l4 4"/><path d="M4 7h16"/><path d="m16 21 4-4-4-4"/><path d="M20 17H4"/>',
-  x: '<path d="M18 6 6 18"/><path d="m6 6 12 12"/>',
-  chevronUp: '<path d="m18 15-6-6-6 6"/>',
-  chevronDown: '<path d="m6 9 6 6 6-6"/>',
-  rotateCw: '<path d="M21 12a9 9 0 1 1-9-9c2.52 0 4.93 1 6.74 2.74L21 8"/><path d="M21 3v5h-5"/>',
-  gitBranch: '<line x1="6" x2="6" y1="3" y2="15"/><circle cx="18" cy="6" r="3"/><circle cx="6" cy="18" r="3"/><path d="M18 9a9 9 0 0 1-9 9"/>',
-  gitMerge: '<circle cx="18" cy="18" r="3"/><circle cx="6" cy="6" r="3"/><path d="M6 21V9a9 9 0 0 0 9 9"/>',
-  gitBranchPlus: '<path d="M6 3v12"/><path d="M18 9a3 3 0 1 0 0-6 3 3 0 0 0 0 6z"/><path d="M6 21a3 3 0 1 0 0-6 3 3 0 0 0 0 6z"/><path d="M15 6a9 9 0 0 0-9 9"/><path d="M18 15v6"/><path d="M21 18h-6"/>',
-  copy: '<rect width="14" height="14" x="8" y="8" rx="2" ry="2"/><path d="M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2"/>',
-  arrowUp: '<path d="m5 12 7-7 7 7"/><path d="M12 19V5"/>',
-  square: '<rect width="18" height="18" x="3" y="3" rx="2"/>',
-  image: '<rect width="18" height="18" x="3" y="3" rx="2" ry="2"/><circle cx="9" cy="9" r="2"/><path d="m21 15-3.086-3.086a2 2 0 0 0-2.828 0L6 21"/>',
-  settings: '<path d="M9.671 4.136a2.34 2.34 0 0 1 4.659 0 2.34 2.34 0 0 0 3.319 1.915 2.34 2.34 0 0 1 2.33 4.033 2.34 2.34 0 0 0 0 3.831 2.34 2.34 0 0 1-2.33 4.033 2.34 2.34 0 0 0-3.319 1.915 2.34 2.34 0 0 1-4.659 0 2.34 2.34 0 0 0-3.32-1.915 2.34 2.34 0 0 1-2.33-4.033 2.34 2.34 0 0 0 0-3.831A2.34 2.34 0 0 1 6.35 6.051a2.34 2.34 0 0 0 3.319-1.915"/><circle cx="12" cy="12" r="3"/>',
-};
-function lucideIcon(name: keyof typeof lucide): HTMLSpanElement {
-  const span = document.createElement("span");
-  span.className = "lucide";
-  span.innerHTML = `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${lucide[name]}</svg>`;
-  return span;
 }
 
 /** 16px line icons in the current text colour, after VS Code's codicons. */
@@ -1306,10 +1277,8 @@ ${t("status.shellOnlyHint")}` : ""));
     anchorRail(row);
     renderRail();
   });
-  // Chevron first, as in a file explorer and as on the machine's head; the
-  // lamp goes last, a status at the row's end.
-  row.prepend(disclose);
-  row.append(lamp);
+  // Chevron, lamp, name: as on the machine's head.
+  row.prepend(disclose, lamp);
   group.append(row);
   // The files right under the row they are for, then its worktrees.
   if (open) group.append(treeBar(node, repo, treeKey), treeSearches.has(treeKey) ? searchResults(node, repo, treeKey) : fileTree(node, repo, repo.path, treeKey));
@@ -1449,13 +1418,6 @@ function renderRail(): void {
   // terminal to answer goes back to its chat once nothing waits.
   for (const key of [...answeringInTerminal.keys()]) backToChat(key);
   for (const chat of chatViews.values()) chat.showAsk();
-  // Always there, beside the bots: with fewer than two sessions open it has nothing to send to.
-  const broadcast = el<HTMLButtonElement>("openBroadcast");
-  broadcast.disabled = liveSessions().length < 2;
-  broadcast.dataset.why = broadcast.disabled ? t("broadcast.needTwo") : "";
-  // fitRailTabs keeps the words-or-icons tooltip; this one only says why it is off.
-  if (broadcast.disabled) broadcast.title = broadcast.dataset.why;
-  else if (broadcast.title === t("broadcast.needTwo")) broadcast.title = "";
   const railWas = railSpots();
   rail.replaceChildren();
   // Favourites first, from whichever PC; never folded, gone when empty. Each
@@ -1479,19 +1441,28 @@ function renderRail(): void {
     }
     rail.append(group);
   }
-  if (nodes.length > 0) {
+  {
+    // Always drawn, so the + is there before the first PC exists.
     const listHead = document.createElement("div");
     listHead.className = "railListHead";
     const name = document.createElement("span");
     name.className = "name";
     name.textContent = t("rail.machines");
-    const manage = iconButton(managing ? t("rail.manageDone") : "pencil", t(managing ? "rail.manageDone" : "rail.managePcs"), () => {
+    // With fewer than two sessions open there is nothing to send to.
+    const broadcast = iconButton("send", "", openBroadcast);
+    broadcast.id = "listBroadcast";
+    broadcast.disabled = liveSessions().length < 2;
+    broadcast.title = broadcast.disabled ? t("broadcast.needTwo") : t("broadcast.title");
+    const manage = iconButton("slidersHorizontal", t(managing ? "rail.manageDone" : "rail.managePcs"), () => {
       managing = !managing;
       renderRail();
     });
+    manage.id = "listManage";
     manage.classList.add("manageBtn");
     manage.classList.toggle("on", managing);
-    listHead.append(name, manage);
+    const add = iconButton("plus", t("rail.addPc"), () => addDialog.showModal());
+    add.id = "listAddPc";
+    listHead.append(name, broadcast, manage, add);
     rail.append(listHead);
   }
   for (const node of nodes) {
@@ -1536,7 +1507,7 @@ function renderRail(): void {
     head.append(name);
     const pc = pcStateOf(node);
     const lamp = document.createElement("span");
-    lamp.className = "lamp";
+    lamp.className = "lamp pc";
     lamp.dataset.status = pc;
     attachHover(lamp, () => t(`phone.pc.${pc}`));
     name.before(lamp);
@@ -1618,13 +1589,13 @@ function renderRail(): void {
       group.append(auto);
     }
 
-    if (node.kind === "ssh" && !node.useTmux) {
+    // Not on Windows: Git Bash has no tmux and none is installed there, so the warning would only nag.
+    if (node.kind === "ssh" && !node.useTmux && !node.windows) {
       const warn = document.createElement("div");
       warn.className = "warn";
       warn.textContent = t("rail.noTmux");
-      // Typed into a terminal in one of its folders; not on Windows, which has no tmux.
       const first = node.repos[0];
-      if (first && !node.windows) {
+      if (first) {
         const install = document.createElement("button");
         install.type = "button";
         install.textContent = t("install.tmux");
@@ -2828,12 +2799,17 @@ function renderPanes(): void {
   // Read first: a render in the middle of a move goes on from where the panes are.
   const was = panesBefore();
   const carried = settlePanes?.(false);
+  // Taken out and put back, the field being typed in loses focus to the body: keys went nowhere until a click.
+  const typing = document.activeElement instanceof HTMLElement && terminalPanel.contains(document.activeElement) ? document.activeElement : null;
   terminalPanel.replaceChildren();
   const multiPane = workspace.leaves().length > 1;
   terminalPanel.classList.toggle("zoomed", workspace.zoomed !== null);
   terminalPanel.append(renderPaneNode(workspace.tree, multiPane));
   // A terminal whose tab is hidden is left out of the new tree: back off-screen.
   for (const view of terminals.values()) if (!view.element.isConnected) park(view.element);
+  if (typing && terminalPanel.contains(typing) && !typing.closest("[inert]") && (document.activeElement === document.body || document.activeElement === null)) {
+    typing.focus({ preventScroll: true });
+  }
   // A pane opening or closing moves first: terminals are fitted once, when it lands.
   const change = was.zoomed || workspace.zoomed !== null || terminalPanel.hidden !== false || stillWanted()
     ? null
@@ -2841,7 +2817,13 @@ function renderPanes(): void {
   if (carried && (!change || "added" in change || "gone" in change)) carried.line?.remove();
   // Not while another view covers the panel: fit() measures ~11x5 there (see refitVisiblePanes), and that size went
   // on to the session -- a remote tmux window shrunk to 11 columns, Claude redrawing its whole history at that width.
-  if (!change && terminalPanel.hidden === false) for (const key of workspace.visibleSessions()) terminals.get(key)?.fit.fit();
+  // A pane a zoom hides is display:none: fit() would measure ~11x6 there too and send it (see refitVisiblePanes).
+  if (!change && terminalPanel.hidden === false) {
+    for (const key of workspace.visibleSessions()) {
+      const view = terminals.get(key);
+      if (view?.element.offsetWidth) view.fit.fit();
+    }
+  }
   // Rebuilt strips start scrolled to the left: bring each shown tab back into view.
   for (const shown of terminalPanel.querySelectorAll<HTMLElement>(".paneTab.shown")) {
     const strip = shown.parentElement!;
@@ -4011,12 +3993,15 @@ function refitVisiblePanes(): void {
   if (terminalPanel.hidden !== false) return;
   for (const key of workspace.visibleSessions()) {
     const entry = terminals.get(key);
-    if (!entry) continue;
+    // A pane behind a zoom is display:none: measured there it is ~11x6, and Claude, told so, reprints its whole
+    // conversation at 11 columns into it (seconds of output per session, and a tmux window shrunk to match).
+    if (!entry || !entry.element.offsetWidth) continue;
+    const { cols, rows } = entry.term;
     entry.fit.fit();
     // The session takes the pane's size even when the pane kept it: onResize fires only on a change, so a size
     // pushed while the PC slept (or the panel was hidden) left Claude drawing in a dozen columns of a wide pane.
-    // An unchanged size is no signal to the program running there.
-    cockpit.resizeSession(key, entry.term.cols, entry.term.rows);
+    // A size that did change went already, by onResize: sent twice, Claude redraws twice.
+    if (entry.term.cols === cols && entry.term.rows === rows) cockpit.resizeSession(key, cols, rows);
   }
   positionFileOverlays();
   updateSplitLimits();
@@ -4228,6 +4213,26 @@ function resumeChosen(): boolean | string {
 }
 
 /**
+ * Continues a past conversation as a new one: from the session dialog it closes with that conversation's
+ * agent; from the search window (no dialog) it opens the folder's session with it, unless one is running.
+ */
+function resumePast(nodeId: string, repoId: string, past: PastConversation): void {
+  pastPicked = past.id;
+  const executorDialog = el<HTMLDialogElement>("executorDialog");
+  if (executorDialog.open) return executorDialog.close(past.agent);
+  const key = sessionKey(nodeId, repoId);
+  showView("terminal");
+  if (!placeTab(projectOf(key), { kind: "session", key })) { pastPicked = undefined; return; }
+  // A running session is only shown, and says so: the pick is not carried to a later launch.
+  if (sessionRunning(key)) { pastPicked = undefined; showToast(t("palette.pastRunning"), 4000); }
+  else {
+    const last: Record<string, Executor> = JSON.parse(localStorage.getItem("lastExecutors") ?? "{}");
+    localStorage.setItem("lastExecutors", JSON.stringify({ ...last, [key]: past.agent }));
+  }
+  void showPlaced(nodeId, repoId, false, () => past.agent);
+}
+
+/**
  * The folder's past Claude and Codex conversations (spec C-5). The one
  * picked closes the session dialog as its agent's button would, and is
  * continued as a new conversation. Agents that cannot fork a chosen one
@@ -4259,9 +4264,8 @@ async function pickPast(nodeId: string, repoId: string, executorDialog: HTMLDial
     row.dataset["search"] = `${title.textContent} ${sub.textContent}`.toLowerCase();
     row.append(title, sub);
     row.addEventListener("click", () => {
-      pastPicked = past.id;
       dialog.close();
-      executorDialog.close(past.agent);
+      resumePast(nodeId, repoId, past);
     });
     list.append(row);
   }
@@ -4460,7 +4464,7 @@ async function openCompareView(group: CompareGroup): Promise<void> {
       const head = document.createElement("h3");
       const lamp = document.createElement("i");
       lamp.className = "lamp";
-      lamp.dataset.status = sessionStatus(states.get(key), activityOf(key));
+      statusLamp(lamp, key);
       const name = document.createElement("span");
       name.textContent = member.label;
       head.append(lamp, name);
@@ -4579,7 +4583,7 @@ async function renderLlms(nodeId: string, key?: string): Promise<void> {
     const edit = document.createElement("button");
     edit.type = "button";
     edit.className = "llmEdit";
-    edit.textContent = "✎";
+    edit.append(lucideIcon("pencil"));
     edit.title = t("llm.edit");
     edit.setAttribute("aria-label", `${t("llm.edit")} · ${llm.name}`);
     edit.addEventListener("click", () => void openLlmDialog(nodeId, llm));
@@ -5507,7 +5511,7 @@ function workflowMapInput(): MapInput {
       const workflow = cached?.ok === true ? cached.workflow : undefined;
       const state = states.get(session.key);
       return {
-        id: session.key, folder: sessionKey(session.nodeId, session.repoId), mood: session.mood,
+        id: session.key, folder: sessionKey(session.nodeId, session.repoId), mood: session.mood, ...(activityOf(session.key).finished ? { finished: true } : {}),
         label: executor === "shell" ? t("session.shell") : agentLabel(executor),
         // Only a running session gets to speak for itself: a closed one says why, not what its old record said.
         ...(state?.kind === "ready" || state?.kind === "connecting" ? {} : { note: describe(state) }),
@@ -5922,7 +5926,6 @@ function tileKeys(dialog: HTMLDialogElement, tiles: readonly string[]): void {
 // the other opens a form), which made the rail look like it had two features
 // instead of one action with two destinations.
 const addDialog = el<HTMLDialogElement>("addDialog");
-el<HTMLButtonElement>("addMachine").addEventListener("click", () => addDialog.showModal());
 el<HTMLButtonElement>("addCancel").addEventListener("click", () => addDialog.close());
 tileKeys(addDialog, ["addChooseLocal", "addChooseRemote"]);
 
@@ -5988,7 +5991,7 @@ cockpit.onBotsChanged(() => {
   void cockpit.botList().then(botsChanged, () => undefined);
   botsUpdated();
 });
-el<HTMLButtonElement>("openBroadcast").addEventListener("click", () => {
+function openBroadcast(): void {
   const list = el<HTMLDivElement>("broadcastList");
   list.replaceChildren();
   // Ticked last time, where those sessions are still open; agents otherwise.
@@ -6014,7 +6017,7 @@ el<HTMLButtonElement>("openBroadcast").addEventListener("click", () => {
   syncBroadcastAll();
   broadcastDialog.showModal();
   broadcastText.focus();
-});
+}
 const broadcastBoxes = () => [...el<HTMLDivElement>("broadcastList").querySelectorAll<HTMLInputElement>("input")];
 function syncBroadcastAll(): void {
   const boxes = broadcastBoxes();
@@ -7488,31 +7491,19 @@ function applyStaticText(): void {
     const key = element.dataset.i18n;
     if (key !== undefined) element.textContent = t(key);
   }
+  // The collapsed rail shows icons only, so each tab keeps its name as a title.
+  for (const id of ["openSearch", "openMap", "openBots", "openWorkflow"]) {
+    const tab = el<HTMLButtonElement>(id);
+    const label = tab.querySelector("[data-i18n]")?.textContent ?? "";
+    if (id !== "openWorkflow") tab.title = label; // that one has its own hover tip
+    // Its shortcut, as other tips name theirs: Cmd+P on a Mac, Ctrl+Shift+P elsewhere (the keydown below).
+    if (id === "openSearch") tab.title = `${label} (${navigator.platform.startsWith("Mac") ? "⌘P" : "Ctrl+Shift+P"})`;
+    tab.setAttribute("aria-label", label);
+  }
   settingsButton.title = t("settings.title");
   el<HTMLButtonElement>("viewBack").title = t("view.backHint");
   document.documentElement.lang = currentLocale;
-  fitRailTabs();
 }
-
-const railTabRows = [...document.querySelectorAll<HTMLElement>(".railTabs")];
-/**
- * The rail's tool rows (한번에 보내기 and 봇, 공유 맵 and 워크플로우): words beside
- * their icons while every one fits on one line, icons alone once a word would
- * wrap and break the button's shape (the word then in the tooltip). The rows
- * switch together, so they keep one look. The folded rail hides them (index.html).
- */
-function fitRailTabs(): void {
-  for (const row of railTabRows) row.classList.remove("iconOnly");
-  const tabs = railTabRows.flatMap((row) => [...row.querySelectorAll<HTMLElement>(".railTab")]);
-  const iconOnly = tabs.some((tab) => tab.scrollWidth > tab.clientWidth);
-  for (const row of railTabRows) row.classList.toggle("iconOnly", iconOnly);
-  for (const tab of tabs) {
-    const label = tab.querySelector<HTMLElement>("[data-i18n]")?.textContent ?? "";
-    tab.setAttribute("aria-label", label);
-    tab.title = tab.dataset.why || (iconOnly ? label : "");
-  }
-}
-for (const row of railTabRows) new ResizeObserver(fitRailTabs).observe(row);
 
 type Theme = "dark" | "light";
 
@@ -7726,7 +7717,7 @@ useLocale(isLocale(savedLocale) ? savedLocale : isLocale(cockpit.firstLocale) ? 
 // --- plan usage ---------------------------------------------------------
 
 /**
- * Claude Code, Codex and Antigravity plan usage above ＋ PC 추가, shown only while some
+ * Claude Code, Codex and Antigravity plan usage in the window footer's left, shown only while some
  * session is open, and hideable to a single "usage" word with its switch.
  * Asked once a minute while shown; nothing is asked while no session is open.
  */
@@ -8350,6 +8341,71 @@ async function askTurnEnd(key: string, activity: Activity): Promise<void> {
   if (onTurnEnd(activity, ready() && !activity.agentGone ? end : "quiet", asked, Date.now())) turnEnded(key);
 }
 
+/** A session with a tab open: the footer's × closes tabs, so a session only the rail holds has none. */
+const openTab = (key: string) => workspace.leaves().some((leaf) => leaf.tabs.some((tab) => tab.kind === "session" && tab.key === key));
+
+const footerSessions = () => [...states.keys()].filter(sessionRunning).flatMap((key) => {
+  const found = findByKey(key);
+  // A PC's home shell has no folder: its key is the PC's id.
+  const home = found ? undefined : nodes.find((node) => node.id === key);
+  if (home) return [{ key, name: `${machineLabel(home)} · ${t("session.shell")}`, status: sessionStatus(states.get(key), activityOf(key)), finished: activityOf(key).finished, closable: openTab(key) }];
+  return found ? [{ key, name: `${machineLabel(found.node)} · ${found.repo.label}${found.bot !== undefined ? ` · ${botTabName(botsByKey.get(key)?.name ?? found.bot)}` : found.terminal ? ` · ${t("session.shell")}` : ""}`, status: sessionStatus(states.get(key), activityOf(key)), finished: activityOf(key).finished, closable: openTab(key) }] : [];
+});
+
+const footer = mountFooter(el("footerRight"), {
+  pcs: () => nodes.map((node) => { const state = pcStateOf(node); const local = node.kind === "local"; return { id: node.id, label: machineLabel(node), state, local, canConnect: !local && state !== "live" && state !== "connecting" }; }),
+  connect: (nodeId) => { const node = nodes.find((each) => each.id === nodeId); if (node) reconnectPc(node); },
+  reveal: (nodeId) => rail.querySelector(`[data-place="${CSS.escape(`pc:${nodeId}`)}"]`)?.scrollIntoView({ block: "nearest" }),
+  sessions: footerSessions,
+  focusSession: (key) => {
+    const found = findByKey(key);
+    if (found) void activate(found.node.id, found.repo.id, found.terminal, found.bot);
+    else if (nodes.some((node) => node.id === key)) void activate(key, null);
+  },
+  closeSession: (key) => {
+    for (const leaf of workspace.leaves()) {
+      const at = leaf.tabs.findIndex((tab) => tab.kind === "session" && tab.key === key);
+      if (at >= 0) return void closeTab(leaf, at);
+    }
+  },
+  working: () => [...states.keys()].some((key) => sessionStatus(states.get(key), activityOf(key)) === "working"),
+  pcResources: (nodeId) => cockpit.pcResources(nodeId),
+  appMetrics: () => cockpit.appMetrics(),
+  keepAwake: () => cockpit.keepAwake(),
+  setKeepAwake: (mode, busy) => cockpit.setKeepAwake(mode, busy),
+});
+
+// The search window: Ctrl+Shift+P (Cmd+P on a Mac) or the rail's 검색 tab.
+const paletteDeps: PaletteDeps = {
+  items: () => [
+    ...nodes.flatMap((node) => node.repos.map((repo) => ({ kind: "project" as const, nodeId: node.id, repoId: repo.id, title: repo.label, sub: machineLabel(node) }))),
+    ...footerSessions().map((session) => ({ kind: "session" as const, key: session.key, title: session.name, sub: "" })),
+    ...[...botsByKey].map(([key, bot]) => {
+      const node = nodes.find((each) => each.id === bot.nodeId);
+      return { kind: "bot" as const, botId: key, title: bot.name, sub: `${node ? machineLabel(node) : ""} · ${node?.repos.find((repo) => repo.id === bot.repoId)?.label ?? ""}` };
+    }),
+  ],
+  folders: () => nodes.filter((node) => node.kind === "local" || pcStateOf(node) === "live").flatMap((node) => node.repos.map((repo) => ({ nodeId: node.id, repoId: repo.id }))),
+  pastConversations: (nodeId, repoId) => cockpit.pastConversations(nodeId, repoId),
+  pastSub: (nodeId, repoId, past) => `${agents[past.agent].short} · ${nodes.find((node) => node.id === nodeId)?.repos.find((repo) => repo.id === repoId)?.label ?? ""} · ${formatDate(past.at, { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" })}`,
+  open: {
+    project: (item) => void activate(item.nodeId, item.repoId),
+    session: (item) => { const found = findByKey(item.key); void (found ? activate(found.node.id, found.repo.id, found.terminal, found.bot) : activate(item.key, null)); },
+    bot: (item) => { const bot = botsByKey.get(item.botId); if (bot) goToBot(bot); },
+    past: (item) => resumePast(item.nodeId, item.repoId, item.past),
+  },
+};
+el<HTMLButtonElement>("openSearch").addEventListener("click", () => openPalette(paletteDeps));
+// Capture, on window, like Ctrl+Shift+M: a focused terminal would otherwise take it. Ctrl+Shift+F stays the terminal's find.
+window.addEventListener("keydown", (event) => {
+  const mac = navigator.platform.startsWith("Mac");
+  const hit = event.code === "KeyP" && !event.altKey && (mac ? event.metaKey && !event.ctrlKey && !event.shiftKey : event.ctrlKey && event.shiftKey && !event.metaKey);
+  if (!hit || document.querySelector("dialog[open]")) return;
+  event.preventDefault(); // Cmd+P is print
+  event.stopPropagation();
+  openPalette(paletteDeps);
+}, true);
+
 setInterval(() => {
   const now = Date.now();
   for (const [key, activity] of activities) if (onTick(activity, now)) void askTurnEnd(key, activity);
@@ -8357,6 +8413,7 @@ setInterval(() => {
   sendPhoneSnapshot();
   workflowMap.refresh();
   paintLamps();
+  footer.tick();
 }, 1000);
 
 // --- phone ----------------------------------------------------------------
@@ -8393,7 +8450,7 @@ function snapshotSessions(told = true): PhoneSession[] {
     return [{
       ...(original ? { worktreeOf: original.label, worktree: found.repo.label } : {}),
       key, nodeId: found.node.id, repoId: found.repo.id, terminal: found.terminal, ...(found.bot !== undefined ? { bot: found.bot } : {}),
-      pc: machineLabel(found.node), folder: found.repo.label, ...(status === "shellOnly" ? { mood: "done" as const, agentGone: true } : { mood: status }), ...(turn ? { turn } : {}), ...(preview === undefined ? {} : { preview }), ...(pane ? { pane } : {}),
+      pc: machineLabel(found.node), folder: found.repo.label, ...(status === "shellOnly" ? { mood: "done" as const, agentGone: true } : { mood: status }), ...(status === "done" && !activity.finished ? { fresh: true as const } : {}), ...(turn ? { turn } : {}), ...(preview === undefined ? {} : { preview }), ...(pane ? { pane } : {}),
       ...(status === "waiting" && meta?.asks ? { asks: meta.asks } : {}), ...(meta?.ask && status !== "shellOnly" ? { ask: meta.ask, ...(meta.askUser ? { askUser: true as const } : {}) } : {}), ...(meta?.limited ? { limited: true as const } : {}),
       ...(autoAnswers.has(key) ? { auto: { at: autoAnswers.get(key)!.at, n: autoAnswers.get(key)!.n, option: autoAnswers.get(key)!.option } } : {}),
       ...(steps.length > 0 ? { steps } : {}), ...summary,
@@ -8952,7 +9009,7 @@ async function startTour(): Promise<void> {
   await runTour(
     [
       step("welcome"),
-      step("add", byId("addMachine")),
+      step("add", byId("listAddPc")),
       step("import", byId("openImport"), true),
       step("local", byId("addChooseLocal"), true),
       step("remote", byId("addChooseRemote"), true),
@@ -8961,7 +9018,7 @@ async function startTour(): Promise<void> {
       step("split", () => splitRightButton),
       step("map", byId("openMap")),
       step("workflow", byId("openWorkflow")),
-      step("broadcast", byId("openBroadcast")),
+      step("broadcast", byId("listBroadcast")),
       step("phone", byId("phoneButton")),
       step("settings", byId("settingsButton")),
       step("pet", byId("settingsButton")),
@@ -9045,9 +9102,15 @@ cockpit.onTranscript((nodeId, repoId) => {
   void refreshWorkflowGraphData(nodes);
 });
 
+// Once a frame at most: dragging the window's edge fires this many times a frame, each fit a resize sent to every session.
+let resizeFrame = 0;
 window.addEventListener("resize", () => {
-  refitVisiblePanes();
-  if (mapHost.hidden === false) void refreshMap();
+  if (resizeFrame) return;
+  resizeFrame = requestAnimationFrame(() => {
+    resizeFrame = 0;
+    refitVisiblePanes();
+    if (mapHost.hidden === false) void refreshMap();
+  });
 });
 
 // --- session restore ----------------------------------------------------

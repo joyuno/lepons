@@ -582,7 +582,7 @@ export class Painter {
     const mood = n.mood ?? "idle";
     const big = mood === "working" && n.kind === "session";
     if (n.kind === "bot") this.botIcon(c, cx, y, mood, 4.5);
-    else this.dot(c, cx, y, mood, n.kind === "sub" ? 3 : big ? 7 : 4.2);
+    else this.dot(c, cx, y, mood, n.kind === "sub" ? 3 : big ? 7 : 4.2, n.finished || n.kind === "sub");
     if (mood === "waiting" && n.kind === "session" && !this.dim(n.id)) this.waits.push(cx, y, 4.2);
     if (n.kind === "session" && (mood === "working" || mood === "waiting" || n.id === this.selected)) {
       c.font = `500 11.5px ${t.sans}`; c.fillStyle = t.text; c.textAlign = n.side > 0 ? "left" : "right";
@@ -652,17 +652,22 @@ export class Painter {
     this.hits.push({ id: n.id, x: x - r, y: y - r, w: 2 * r, h: 2 * r, r });
   }
 
-  /** Status dot, as the rail's lamps: working filled; waiting a ring; done a hollow ring; idle and failed filled. */
-  private dot(c: CanvasRenderingContext2D, x: number, y: number, mood: Mood, r: number) {
-    const t = this.theme;
-    c.beginPath(); c.arc(x, y, r, 0, Math.PI * 2);
-    switch (mood) {
-      case "working": c.fillStyle = t.working; c.fill(); break;
-      case "failed": c.fillStyle = t.failed; c.fill(); break;
-      case "idle": c.fillStyle = t.idle; c.fill(); break;
-      case "waiting": c.fillStyle = t.fill; c.fill(); c.lineWidth = Math.max(1.6, r * 0.42); c.strokeStyle = t.waiting; c.beginPath(); c.arc(x, y, r - c.lineWidth / 2, 0, Math.PI * 2); c.stroke(); break;
-      case "done": c.fillStyle = t.fill; c.fill(); c.lineWidth = Math.max(1.2, r * 0.3); c.strokeStyle = t.done; c.beginPath(); c.arc(x, y, r - c.lineWidth / 2, 0, Math.PI * 2); c.stroke(); break;
-    }
+  /** Status dot, drawn with the glyph of the rail's lamp for the mood: spinner (a still 3/4 arc, the map redraws only on change), check, ?, cross, or a filled dot. */
+  private dot(c: CanvasRenderingContext2D, x: number, y: number, mood: Mood, r: number, finished = false) {
+    const t = this.theme, ink = t[mood];
+    // As shared/lamp-glyph.ts's lampGlyph (not imported: the phone bundles this file from this folder alone).
+    const glyph: string = mood === "working" ? "spinner" : mood === "waiting" ? "ask" : mood === "failed" ? "cross" : mood === "idle" ? "dot" : finished ? "check" : "fresh";
+    if (glyph === "dot" || glyph === "fresh") { c.beginPath(); c.arc(x, y, r, 0, Math.PI * 2); c.fillStyle = ink; c.fill(); return; }
+    c.save();
+    c.strokeStyle = ink; c.fillStyle = ink; c.lineWidth = Math.max(1.3, r * 0.4); c.lineCap = "round"; c.lineJoin = "round";
+    c.beginPath();
+    if (glyph === "spinner") c.arc(x, y, r - c.lineWidth / 2, -Math.PI / 2, Math.PI);
+    else if (glyph === "check") { c.moveTo(x - r * 0.62, y + r * 0.05); c.lineTo(x - r * 0.18, y + r * 0.5); c.lineTo(x + r * 0.68, y - r * 0.5); }
+    else if (glyph === "cross") { c.moveTo(x - r * 0.6, y - r * 0.6); c.lineTo(x + r * 0.6, y + r * 0.6); c.moveTo(x + r * 0.6, y - r * 0.6); c.lineTo(x - r * 0.6, y + r * 0.6); }
+    else { c.arc(x, y - r * 0.32, r * 0.46, Math.PI, Math.PI * 2.5); c.lineTo(x, y + r * 0.2); }
+    c.stroke();
+    if (glyph === "ask") { c.beginPath(); c.arc(x, y + r * 0.72, c.lineWidth * 0.6, 0, Math.PI * 2); c.fill(); }
+    c.restore();
   }
 
   /** A bot's mark where a dot would be: a robot's head (antenna, two eyes), `r` its half width, coloured as the dot of that mood is. */
@@ -739,7 +744,7 @@ export class Painter {
     c.beginPath(); c.roundRect(left + 0.5, top + 0.5, W - 1, H - 1, (H - 1) / 2); c.stroke();
     let cx = left + padX;
     if (lead) { this.badge(c, badgeText, cx - 3 * s, y, s); cx += bw + 4 * s; }
-    this.dot(c, cx + dotR, y, mood, mood === "idle" ? dotR * 0.82 : dotR);
+    this.dot(c, cx + dotR, y, mood, mood === "idle" ? dotR * 0.82 : dotR, n.finished);
     cx += dotR * 2 + 7 * s;
     c.fillStyle = t.text; c.font = font; c.textAlign = "left"; c.fillText(label, cx, y + 0.5 * s);
     cx += lw + 8 * s;
@@ -824,7 +829,7 @@ export class Painter {
     this.card(c, left, top, W, H, 6 * s, live ? t.borderLive : sel ? t.text : t.border, live ? 1.4 : sel ? 1.5 : 1);
     const y1 = top + PX.padY * s + lh / 2, y2 = y1 + lh;
     if (bot) this.botIcon(c, left + pad + dotR, y1, mood, dotR);
-    else this.dot(c, left + pad + dotR, y1, mood, mood === "idle" ? dotR * 0.82 : dotR);
+    else this.dot(c, left + pad + dotR, y1, mood, mood === "idle" ? dotR * 0.82 : dotR, true);
     c.textAlign = "left"; c.font = f1; c.fillStyle = t.text; c.fillText(l1, left + textX, y1 + 0.5 * s);
     if (tag) {
       const tx = left + textX + w1 + 6 * s, th = 13 * s;

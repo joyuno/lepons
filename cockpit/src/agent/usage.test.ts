@@ -395,3 +395,35 @@ test("a settings file's own status line is read, and nothing from one without it
   assert.equal(statusLineIn(""), undefined);
   assert.equal(statusLineIn("{ not json"), undefined);
 });
+
+// One account's file on three PCs, the same windows: PC 58 had the true 99%,
+// later sessions on the other PCs wrote 0%.
+const T1 = 1796619600;
+const W1 = 1796893200;
+test("within one window the newest reading never lowers the percent", () => {
+  const old = { at: 1, fiveHour: { usedPercent: 99, resetsAt: T1 }, week: { usedPercent: 13, resetsAt: W1 } };
+  const bogus = { at: 2, fiveHour: { usedPercent: 0, resetsAt: T1 }, week: { usedPercent: 0, resetsAt: W1 } };
+  const usage = newestUsage([{ claude: old, claudeByAccount: { b0f2: old } }, { claude: bogus, claudeByAccount: { b0f2: bogus } }]);
+  assert.equal(usage.claudeByAccount?.b0f2?.fiveHour?.usedPercent, 99);
+  assert.equal(usage.claudeByAccount?.b0f2?.week?.usedPercent, 13);
+  assert.equal(usage.claude?.fiveHour?.usedPercent, 99);
+  assert.equal(usage.claude?.at, 2, "the newest reading stays the base");
+});
+
+test("a new window (another resetsAt) starts over, and a window only the older one has stays out", () => {
+  const old = { at: 1, fiveHour: { usedPercent: 99, resetsAt: T1 }, week: { usedPercent: 13, resetsAt: W1 } };
+  const fresh = { at: 2, fiveHour: { usedPercent: 5, resetsAt: T1 + 18000 } };
+  const usage = newestUsage([{ claude: old }, { claude: fresh }]);
+  assert.equal(usage.claude?.fiveHour?.usedPercent, 5);
+  assert.equal(usage.claude?.week, undefined);
+});
+
+test("two accounts sharing a reset time never lend each other their percent", () => {
+  // A company's accounts reset their week together: the newest one stays itself, not raised by the other.
+  const busy = { at: 1, week: { usedPercent: 80, resetsAt: W1 } };
+  const quiet = { at: 2, week: { usedPercent: 10, resetsAt: W1 } };
+  const usage = newestUsage([{ claude: busy, claudeByAccount: { a: busy } }, { claude: quiet, claudeByAccount: { b: quiet } }]);
+  assert.equal(usage.claude?.week?.usedPercent, 10);
+  assert.equal(usage.claudeByAccount?.a?.week?.usedPercent, 80);
+  assert.equal(usage.claudeByAccount?.b?.week?.usedPercent, 10);
+});

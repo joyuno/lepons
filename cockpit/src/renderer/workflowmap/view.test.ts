@@ -584,3 +584,46 @@ test("a subagent that starts sends one dot along its edge, gone once it arrives;
   away.frame(performance.now());
   assert.equal(dots(away), 0, "it started while nobody was looking");
 });
+
+test("a working session is drawn as the lamp's spinner: an arc that is not a full circle", () => {
+  const painter = new Painter(new FakeElement() as unknown as HTMLCanvasElement, build(input(0), undefined, {}, undefined as never), themeFrom(() => "", true), { fresh: "", folded: () => "", agent: (s) => s, hub: ["", "", "", ""], block: { running: "", under: "", minutes: "", hours: "", done: "", sessions: "", working: "", waiting: "", doneToday: "" } });
+  const arcs: number[][] = [];
+  const noop = () => ({ width: 0, addColorStop() {} });
+  const c = new Proxy({} as Record<string | symbol, unknown>, { get: (o, k) => (k === "arc" ? (...a: number[]) => arcs.push(a) : k in o ? o[k] : noop), set: (o, k, v) => ((o[k] = v), true) });
+  const dot = (painter as unknown as { dot(c: unknown, x: number, y: number, mood: string, r: number, finished?: boolean): void }).dot.bind(painter);
+  dot(c, 0, 0, "working", 5);
+  assert.equal(arcs.length, 1);
+  assert.notEqual(arcs[0]![4], Math.PI * 2, "an arc, not the full circle");
+  arcs.length = 0;
+  dot(c, 0, 0, "idle", 5);
+  assert.equal(arcs[0]![4], Math.PI * 2, "idle stays a filled dot");
+  arcs.length = 0;
+  dot(c, 0, 0, "done", 5, false);
+  assert.equal(arcs[0]![4], Math.PI * 2, "done without any work is the plain dot");
+});
+
+test("the map's glyphs follow the lamps' table (shared/lamp-glyph.ts), for every mood and finished", async () => {
+  const { lampGlyph } = await import("../../shared/lamp-glyph.ts");
+  const painter = new Painter(new FakeElement() as unknown as HTMLCanvasElement, build(input(0), undefined, {}, ROOM), themeFrom(() => "", true), { fresh: "", folded: () => "", agent: (s) => s, hub: ["", "", "", ""], block: { running: "", under: "", minutes: "", hours: "", done: "", sessions: "", working: "", waiting: "", doneToday: "" } });
+  const dot = (painter as unknown as { dot(c: unknown, x: number, y: number, mood: string, r: number, finished?: boolean): void }).dot.bind(painter);
+  const shapeOf = (mood: string, finished: boolean) => {
+    const calls: string[] = [], ends: number[] = [];
+    const c = new Proxy({} as Record<string | symbol, unknown>, {
+      get: (o, k) => (k in o ? o[k] : (...a: number[]) => { calls.push(String(k)); if (k === "arc") ends.push(a[4]!); return { width: 0 }; }),
+      set: (o, k, v) => ((o[k] = v), true),
+    });
+    dot(c, 0, 0, mood, 5, finished);
+    const n = (name: string) => calls.filter((k) => k === name).length;
+    const full = ends.length === 1 && ends[0] === Math.PI * 2;
+    if (full && n("fill") === 1 && !n("stroke")) return "disc"; // dot, fresh
+    if (ends.length === 1 && !full && n("stroke") === 1 && !n("fill")) return "spinner";
+    if (n("stroke") !== 1) return "?";
+    return ends.length ? "ask" : n("moveTo") === 2 ? "cross" : "check";
+  };
+  // Mood is lampGlyph's SessionStatus without shellOnly.
+  for (const mood of ["working", "waiting", "done", "failed", "idle"] as const) for (const finished of [false, true]) {
+    const glyph = lampGlyph(mood, finished);
+    const want = glyph === "dot" || glyph === "fresh" ? "disc" : glyph;
+    assert.equal(shapeOf(mood, finished), want, `${mood} finished=${finished} should draw ${glyph}`);
+  }
+});

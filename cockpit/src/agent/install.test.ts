@@ -1,7 +1,12 @@
 import { mock, test } from "node:test";
 import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
+import { existsSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 
-import { accountAction, canTypeInto, freshWindowsPath, installBlock, installLine, installQuestion, loginPrompt, loginReply, loginWatch, outputTail, regValue, sudoAsks, terminalShell } from "./install.ts";
+import { agents } from "./agents.ts";
+import { accountAction, agentPath, canTypeInto, freshWindowsPath, installBlock, installLine, installQuestion, loginPrompt, loginReply, loginWatch, outputTail, regValue, sudoAsks, terminalShell, tmuxInstallLine } from "./install.ts";
 
 test("the installer line a plain session gets: Windows for this PC on Windows and a remote Windows PC", () => {
   assert.equal(terminalShell({ kind: "local" }, "win32"), "cmd");
@@ -18,14 +23,29 @@ test("the installer is typed only into a terminal just started, never a reattach
   assert.equal(canTypeInto({ kind: "ssh", useTmux: true }, false), false);
 });
 
-test("install lines are the official ones, PowerShell wrapped for cmd.exe", () => {
-  assert.equal(installLine("claude", "posix"), "curl -fsSL https://claude.ai/install.sh | bash");
-  assert.equal(installLine("codex", "posix"), "curl -fsSL https://chatgpt.com/codex/install.sh | sh");
-  assert.equal(installLine("claude", "cmd"), 'powershell -NoProfile -ExecutionPolicy Bypass -Command "irm https://claude.ai/install.ps1 | iex"');
+test("install lines are the official ones, run from the home folder, PowerShell wrapped for cmd.exe", () => {
+  // A subshell: the terminal it is typed into stays in its folder.
+  assert.equal(installLine("claude", "posix"), "(cd ~ && curl -fsSL https://claude.ai/install.sh | bash)");
+  assert.equal(installLine("codex", "posix"), "(cd ~ && curl -fsSL https://chatgpt.com/codex/install.sh | sh)");
+  // `~`, not $HOME: the line is also typed into Git Bash, which would expand $HOME inside the double quotes first.
+  assert.equal(installLine("claude", "cmd"), 'powershell -NoProfile -ExecutionPolicy Bypass -Command "Set-Location ~; irm https://claude.ai/install.ps1 | iex"');
   // Codex's official Windows line already goes through PowerShell.
-  assert.equal(installLine("codex", "cmd"), 'powershell -ExecutionPolicy ByPass -c "irm https://chatgpt.com/codex/install.ps1 | iex"');
-  assert.equal(installLine("agent", "posix"), "curl https://cursor.com/install -fsS | bash");
-  assert.equal(installLine("agent", "cmd"), `powershell -NoProfile -ExecutionPolicy Bypass -Command "irm 'https://cursor.com/install?win32=true' | iex"`);
+  assert.equal(installLine("codex", "cmd"), 'powershell -ExecutionPolicy ByPass -c "Set-Location ~; irm https://chatgpt.com/codex/install.ps1 | iex"');
+  assert.equal(installLine("agent", "posix"), "(cd ~ && curl https://cursor.com/install -fsS | bash)");
+  assert.equal(installLine("agent", "cmd"), `powershell -NoProfile -ExecutionPolicy Bypass -Command "Set-Location ~; irm 'https://cursor.com/install?win32=true' | iex"`);
+  assert.equal(installLine("opencode", "cmd"), 'powershell -NoProfile -ExecutionPolicy Bypass -Command "Set-Location ~; npm install -g opencode-ai"');
+});
+
+test("the installers' folders go on PATH after what is there, under a home with spaces and Korean in it", () => {
+  const path = (setup: string) => spawnSync("sh", ["-c", `HOME='/home/내 이름'; PATH=/nonexistent; unset LOCALAPPDATA; ${setup} ${agentPath}; printf '%s' "$PATH"`], { encoding: "utf8" });
+  const base = "/nonexistent:/home/내 이름/.local/bin:/home/내 이름/.grok/bin:/home/내 이름/.opencode/bin";
+  assert.deepEqual([path("").stdout, path("").stderr], [base, ""]);
+  // Git Bash: Antigravity's %LOCALAPPDATA%\agy\bin, through cygpath; without cygpath, quietly nothing.
+  const local = String.raw`LOCALAPPDATA='C:\Users\내 이름\AppData\Local';`;
+  assert.equal(path(`${local} cygpath() { [ "$1" = -u ] && echo "/c/Users/내 이름/AppData/Local"; };`).stdout, `${base}:/c/Users/내 이름/AppData/Local/agy/bin`);
+  assert.deepEqual([path(local).stdout, path(local).stderr], [base, ""]);
+  // export, which fish takes as well as sh does.
+  assert.match(agentPath, /^export PATH="/);
 });
 
 const t = (key: string, vars: Record<string, string> = {}) => `${key}${JSON.stringify(vars)}`;
@@ -70,9 +90,12 @@ test("the AI accounts tab's button: install what is missing, sign in what is not
   assert.equal(accountAction({ kind: "claude", version: "2", signedIn: true }, local, "win32"), undefined);
   assert.equal(accountAction({ kind: "claude", unknown: true }, remote, "win32"), undefined);
   assert.deepEqual(accountAction({ kind: "codex", version: "1", signedIn: false }, local, "win32"), { action: "login", line: "codex login" });
+  // A Mac's or Linux PC's own terminal lacks the installer's folder as well.
+  assert.deepEqual(accountAction({ kind: "claude", version: "2", signedIn: false }, local, "darwin"), { action: "login", line: `${agentPath}; ${agents.claude.loginCommand}` });
   // The browser callback to localhost cannot reach a remote PC.
-  assert.deepEqual(accountAction({ kind: "codex", version: "1" }, remote, "win32"), { action: "login", line: "codex login --device-auth" });
-  assert.deepEqual(accountAction({ kind: "agent", version: "1" }, remote, "win32"), { action: "login", line: "NO_OPEN_BROWSER='1' cursor-agent login" });
+  // Typed into a remote PC's plain terminal, whose PATH may lack where the installer put it.
+  assert.deepEqual(accountAction({ kind: "codex", version: "1" }, remote, "win32"), { action: "login", line: `${agentPath}; codex login --device-auth` });
+  assert.deepEqual(accountAction({ kind: "agent", version: "1" }, remote, "win32"), { action: "login", line: `${agentPath}; NO_OPEN_BROWSER='1' cursor-agent login` });
 });
 
 test("a hidden sign-in's address and code are read off its output, ANSI and wrapping and all", () => {
@@ -176,4 +199,53 @@ test("a failed hidden install shows its last three lines, without colours or con
     ["E: Unable to locate package tmux", "sudo: dnf: command not found", "bash: brew: command not found"],
   );
   assert.deepEqual(outputTail(""), []);
+});
+
+/**
+ * The tmux line run for real by sh, with PATH holding only stand-ins that print how they were called: `id` and
+ * `uname` say who and where, the package managers and sudo only echo. Nothing real is installed.
+ */
+function tmuxInstall(tools: string[], { uid = "1000", os = "Linux" } = {}): { code: number | null; calls: string[] } {
+  const dir = mkdtempSync(join(tmpdir(), "lepons-tmux-"));
+  try {
+    const stub = (name: string, body: string) => writeFileSync(join(dir, name), `#!/bin/sh\n${body}\n`, { mode: 0o755 });
+    stub("id", `echo ${uid}`);
+    stub("uname", `echo ${os}`);
+    for (const tool of tools) stub(tool, 'echo "${0##*/} $*"');
+    const run = spawnSync("sh", ["-c", `PATH="$PWD"; ${tmuxInstallLine}`], { cwd: dir, encoding: "utf8" });
+    return { code: run.status, calls: run.stdout.split("\n").filter((line) => line !== "") };
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+test("tmux comes from whichever package manager a Linux PC has, through sudo only when not root", () => {
+  const managers: [string, string[]][] = [
+    ["apt-get", ["apt-get update", "apt-get install -y tmux"]],
+    ["dnf", ["dnf install -y tmux"]],
+    ["yum", ["yum install -y tmux"]],
+    ["pacman", ["pacman -Syu --needed --noconfirm tmux"]],
+    ["zypper", ["zypper -n install tmux"]],
+    ["apk", ["apk add tmux"]],
+  ];
+  for (const [manager, calls] of managers) {
+    assert.deepEqual(tmuxInstall([manager, "sudo"]), { code: 0, calls: calls.map((call) => `sudo ${call}`) }, `${manager}, not root`);
+    assert.deepEqual(tmuxInstall([manager, "sudo"], { uid: "0" }), { code: 0, calls }, `${manager}, root`);
+  }
+  // A root container without sudo still gets it.
+  assert.deepEqual(tmuxInstall(["apk"], { uid: "0" }), { code: 0, calls: ["apk add tmux"] });
+  assert.deepEqual(tmuxInstall(["tmux", "apt-get", "sudo"]), { code: 0, calls: [] }, "already there: nothing runs");
+  assert.notEqual(tmuxInstall(["sudo"]).code, 0, "no package manager it knows");
+});
+
+test("tmux on a Mac comes from Homebrew, never sudo; without Homebrew it says where to get it and fails", () => {
+  assert.deepEqual(tmuxInstall(["brew", "sudo"], { os: "Darwin" }), { code: 0, calls: ["brew install tmux"] });
+  // Homebrew's own folders are looked in too (Apple Silicon without .zprofile): only where this machine has no brew
+  // there, or the real one would run.
+  assert.match(tmuxInstallLine, /command -v brew >\/dev\/null \|\| PATH="\$PATH:\/opt\/homebrew\/bin:\/usr\/local\/bin"; if command -v brew/);
+  if (["/opt/homebrew/bin/brew", "/usr/local/bin/brew"].some((brew) => existsSync(brew))) return;
+  const none = tmuxInstall(["sudo"], { os: "Darwin" });
+  assert.notEqual(none.code, 0);
+  assert.equal(none.calls.length, 1);
+  assert.match(none.calls[0]!, /Homebrew.*https:\/\/brew\.sh/);
 });

@@ -19,22 +19,55 @@ export function terminalShell(node: { kind: "local" | "ssh"; windows?: boolean }
 }
 
 /**
+ * Where each agent's official installer (agents.ts `install`) puts it, read off the installer scripts on 2026-12-07.
+ * POSIX, under the home: Claude Code, Codex, Antigravity and Cursor in ~/.local/bin, Grok in ~/.grok/bin, OpenCode in
+ * ~/.opencode/bin. Windows: Claude %USERPROFILE%\.local\bin, Codex %LOCALAPPDATA%\Programs\OpenAI\Codex\bin, Grok
+ * %USERPROFILE%\.grok\bin, Antigravity %LOCALAPPDATA%\agy\bin, Cursor %LOCALAPPDATA%\cursor-agent, OpenCode npm's
+ * %APPDATA%\npm. Several leave the folder off PATH (Claude Code only says so), and a running app or a login shell
+ * that does not read the rc file an installer wrote to never sees it: every check and every start adds these.
+ */
+export const agentBinDirs = {
+  posix: [".local/bin", ".grok/bin", ".opencode/bin"],
+  win32: [
+    "%USERPROFILE%\\.local\\bin",
+    "%LOCALAPPDATA%\\Programs\\OpenAI\\Codex\\bin",
+    "%USERPROFILE%\\.grok\\bin",
+    "%LOCALAPPDATA%\\agy\\bin",
+    "%LOCALAPPDATA%\\cursor-agent",
+    "%APPDATA%\\npm",
+  ],
+};
+
+/**
+ * One shell statement putting agentBinDirs on PATH, last, so they never shadow what PATH already finds. `export`, which
+ * fish takes too. On a Windows PC's Git Bash it adds Antigravity's %LOCALAPPDATA%\agy\bin as well, through cygpath;
+ * without either, nothing. It always succeeds, so `agentPath && line` runs the line.
+ */
+export const agentPath =
+  `export PATH="$PATH${agentBinDirs.posix.map((dir) => `:$HOME/${dir}`).join("")}` +
+  `$([ -n "$LOCALAPPDATA" ] && command -v cygpath >/dev/null 2>&1 && printf ':%s/agy/bin' "$(cygpath -u "$LOCALAPPDATA" 2>/dev/null)")"`;
+
+/**
  * The official installer for that shell (Claude Code's native installer,
  * Codex's install script). cmd.exe cannot run PowerShell's `irm | iex`
  * itself, so the Windows line is handed to PowerShell -- Codex's official
- * Windows line already does that.
+ * Windows line already does that. Each runs from the home folder, wherever
+ * the terminal is: the POSIX one in a subshell, so the terminal stays put;
+ * PowerShell with `~`, which Git Bash leaves alone inside double quotes.
  */
 export function installLine(kind: AgentKind, shell: "cmd" | "posix"): string {
   const { posix, win32 } = agents[kind].install;
-  if (shell === "posix") return posix;
-  return /^powershell\b/i.test(win32) ? win32 : `powershell -NoProfile -ExecutionPolicy Bypass -Command "${win32}"`;
+  if (shell === "posix") return `(cd ~ && ${posix})`;
+  const line = /^powershell\b/i.test(win32) ? win32 : `powershell -NoProfile -ExecutionPolicy Bypass -Command "${win32}"`;
+  return line.replace(/ -(?:c|Command) "/i, "$&Set-Location ~; ");
 }
 
 /**
  * The AI accounts tab's one button for an agent on a PC, and the line it
  * types: install what is missing, sign in what is not signed in, nothing
  * for what is signed in or not known. A remote sign-in gets the agent's
- * remote command and environment.
+ * remote command and environment; off Windows each gets agentPath, as it is
+ * typed into a plain terminal.
  */
 export function accountAction(
   account: AgentAccount,
@@ -45,9 +78,9 @@ export function accountAction(
   const shell = terminalShell(pc, platform);
   if (account.version === undefined) return { action: "install", line: installLine(account.kind, shell) };
   const spec = agents[account.kind];
-  if (pc.kind === "local") return { action: "login", line: spec.loginCommand };
+  if (pc.kind === "local") return { action: "login", line: shell === "posix" ? `${agentPath}; ${spec.loginCommand}` : spec.loginCommand };
   const env = shell === "posix" ? envPrefix(spec.remoteEnv ?? {}) : "";
-  return { action: "login", line: env + (spec.remoteLoginCommand ?? spec.loginCommand) };
+  return { action: "login", line: `${agentPath}; ${env}${spec.remoteLoginCommand ?? spec.loginCommand}` };
 }
 
 /** What may stand in an address, as a character class. */
@@ -124,8 +157,27 @@ export function loginReply(text: string): string {
   return text.replace(/[\x00-\x1f\x7f]/g, "").trim().slice(0, 2048);
 }
 
-/** tmux on a Linux or Mac PC, by whichever package manager it has; sudo asks in the terminal. */
-export const tmuxInstallLine = "command -v tmux >/dev/null || sudo apt-get install -y tmux || sudo dnf install -y tmux || brew install tmux";
+/**
+ * tmux on a Linux or Mac PC. Linux: whichever package manager it has, without questions, through sudo only when not
+ * root (a root container often has no sudo); apt's lists are refreshed first, as a new machine has none. A Mac:
+ * Homebrew, never sudo, looked for in its own folders too (Apple Silicon without .zprofile); without it the line
+ * says where to get it and fails. sudo asks in the terminal.
+ */
+export const tmuxInstallLine = [
+  "command -v tmux >/dev/null || {",
+  'if [ "$(uname -s)" = Darwin ]; then',
+  'command -v brew >/dev/null || PATH="$PATH:/opt/homebrew/bin:/usr/local/bin"; if command -v brew >/dev/null; then brew install tmux;',
+  'else echo "tmux: this Mac needs Homebrew first. Install it from https://brew.sh and try again."; false; fi;',
+  'else s=; [ "$(id -u)" = 0 ] || s=sudo;',
+  "if command -v apt-get >/dev/null; then $s apt-get update; $s apt-get install -y tmux;",
+  "elif command -v dnf >/dev/null; then $s dnf install -y tmux;",
+  "elif command -v yum >/dev/null; then $s yum install -y tmux;",
+  "elif command -v pacman >/dev/null; then $s pacman -Syu --needed --noconfirm tmux;",
+  "elif command -v zypper >/dev/null; then $s zypper -n install tmux;",
+  "elif command -v apk >/dev/null; then $s apk add tmux;",
+  'else echo "tmux: no apt-get, dnf, yum, pacman, zypper or apk here to install it with."; false; fi;',
+  "fi; }",
+].join(" ");
 
 /**
  * Whether a hidden install's output now waits on sudo's password: its last

@@ -1,6 +1,7 @@
 import type { ClientChannel } from "ssh2";
 
 import { agents, type AgentKind } from "../agent/agents.ts";
+import { agentPath } from "../agent/install.ts";
 import { connect, type ConnectFailure, type ConnectOptions } from "./connect.ts";
 import { posixQuote } from "../session/state.ts";
 import { isWindowsUname } from "./windows.ts";
@@ -46,9 +47,11 @@ export type CapabilityResult =
  * $(command) ran there instead, and every $var arrived empty.
  *
  * stdin is closed because an interactive shell will otherwise wait on it.
+ * Where the agents' installers put them is added to PATH (agentPath): a Mac's
+ * zsh or Git Bash reads no rc file that adds ~/.local/bin.
  */
 export function inLoginShell(script: string): string {
-  return `"$SHELL" -lic ${posixQuote(script)} < /dev/null 2>/dev/null`;
+  return `"$SHELL" -lic ${posixQuote(`${agentPath}; ${script}`)} < /dev/null 2>/dev/null`;
 }
 
 // On a Windows PC (Git Bash) $HOME reads /c/Users/me; cygpath -m gives the

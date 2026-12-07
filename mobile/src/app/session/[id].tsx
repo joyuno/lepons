@@ -38,7 +38,7 @@ import { playSend, prepareSend } from "@/sound";
 import { chats, drafts, saved, sends } from "@/store";
 import { folderName, lampState, type CommandSuggestion, type PhoneSessionView } from "@/phone/types";
 import { commandsOf, olderOf, screenOf, withChange, withOlder, workflowChangeOf } from "@/phone/validate";
-import { DemoBadge, font, groupRow, Lamp, mono, monoSizes, radius, Segments, SelectableText, size, Skeleton, space, useTheme, Waiting } from "@/ui";
+import { DemoBadge, font, groupRow, mono, monoSizes, radius, Segments, SelectableText, SessionLamp, size, Skeleton, space, useTheme, Waiting } from "@/ui";
 
 type Sub = "chat" | "term" | "docs";
 /** A photo or file for the next message: on its way to the PC from the moment it is picked; `path` once it is there. */
@@ -343,7 +343,7 @@ export default function SessionScreen() {
             </View>
             {session ? (
               <View style={[s.row, { gap: space.xs + space.xxs }]}>
-                <Lamp state={lampState(session)} size={8} />
+                <SessionLamp session={session} size={8} />
                 <Text style={{ ...font.regular, color: p.muted, fontSize: size.caption, flexShrink: 1 }} numberOfLines={1}>{`${session.pc} · ${t[`mood_${lampState(session)}`]}`}</Text>
               </View>
             ) : null}

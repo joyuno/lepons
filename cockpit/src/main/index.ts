@@ -1,4 +1,4 @@
-import { app, BrowserWindow, clipboard, dialog, ipcMain, Menu, nativeTheme, powerMonitor, safeStorage, screen, shell, type MenuItemConstructorOptions } from "electron";
+import { app, BrowserWindow, clipboard, dialog, ipcMain, Menu, nativeTheme, powerMonitor, powerSaveBlocker, safeStorage, screen, shell, type MenuItemConstructorOptions } from "electron";
 import { randomUUID } from "node:crypto";
 import { copyFileSync, existsSync, mkdirSync, readFileSync, statSync, symlinkSync, writeFileSync, watch as fsWatch } from "node:fs";
 import { chmod, lstat, mkdir, mkdtemp, readdir, readFile, rm, stat, writeFile } from "node:fs/promises";
@@ -10,6 +10,7 @@ import { StringDecoder } from "node:string_decoder";
 import { NodeSession } from "../ssh/session.ts";
 import { LocalSession } from "../session/local.ts";
 import { localMachine, machineFor, type Changed, type Machine } from "../machine/machine.ts";
+import { localResources, parseResources, resourceScript, type CpuSample } from "../machine/resources.ts";
 import { execInPty, probeCapabilities, probeTimeoutMs, readTmuxVersion, runRemote, runRemoteStatus, tmuxVersions } from "../ssh/capabilities.ts";
 import { agents, agentSpec, delegateAgents, envPrefix, isAgentKind, isConversationId, botDenyFlag, launchFlags, launchResume, mcpCommandAgents, mcpFileAgents, mcpFileWith, mcpRegisterScript, mcpUnregisterScript, resumeLine, startQuestion, toolsBridgeAgents, typeWhenSettled, usageLimitAgents, withUpdate, type Executor, type Resume } from "../agent/agents.ts";
 import { ExecutorCheckError, localLaunch, localProbe } from "../agent/delegate.ts";
@@ -20,7 +21,7 @@ import { parseAutomationRows, parseCloudList, type CodexCloudTask } from "../age
 import { controlOsJob, describeLines, editOsJob, listOsJobs, osJobName, parseDescribed, type DescribeItem, type OsJob, type OsJobApprove } from "../agent/os-jobs.ts";
 import { describeWhen, installSchedule, NO_SESSION, parseWhen, readSchedule, removeSchedule, runLog, runLogs, scheduleTextProblem, setPaused, type ScheduleInfo, type When } from "../agent/schedule.ts";
 import { pushTitle } from "../phone/push.ts";
-import { freshWindowsPath, installBlock, installLine, loginReply, loginWatch, outputTail, regValue, sudoAsks, tmuxInstallLine } from "../agent/install.ts";
+import { agentBinDirs, agentPath, freshWindowsPath, installBlock, installLine, loginReply, loginWatch, outputTail, regValue, sudoAsks, tmuxInstallLine } from "../agent/install.ts";
 import { suggestShares, type Manifests } from "../repo/suggest.ts";
 import { agentSettled as settledIn, recordLook, confirmGone, spacedLooks, type AgentProbe } from "../session/agent-life.ts";
 import { parseTmuxScroll, tmuxCommand, tmuxKillCommand, tmuxLoginCommand, tmuxScope, tmuxScrollCommand, tmuxSessionName } from "../session/tmux.ts";
@@ -120,6 +121,9 @@ import {
   type AgentLoginStart,
   type SettingsInfo,
   type ShareStatus,
+  type AppMetrics,
+  type KeepAwake,
+  type PcResources,
   type TmuxInstallResult,
   type AgentInstallResult,
   type WorktreeDiff,
@@ -138,7 +142,7 @@ import { ACCOUNT_TAG_ENV, CONFIG_ENV, DEFAULT_LOGIN, firstReady, HOME_DIR, isAcc
 import { readTurn } from "../workflow/turn.ts";
 import { isTerminalReport, type TurnEnd } from "../shared/status.ts";
 import { dropFolder } from "../shared/term-paths.ts";
-import { accountOfUsageFile, agySettingsFile, agyStatusLineWith, agyUsageFile, asStatusLineInput, claudeAskHookSettings, claudeStatusLineSettings, claudeUsageFile, localUsage, newestUsage, parseUsageCommand, UsageGate, OWN_SETTINGS, ownStatusLine, readRemoteUsage, remoteStatusLineFile, remoteUsageScript, splitRemoteUsage, statusLineIn, statusLineSettings, type StatusLine, type Usage } from "../agent/usage.ts";
+import { accountOfUsageFile, agySettingsFile, agyStatusLineWith, agyUsageFile, asStatusLineInput, claudeAskHookSettings, claudeStatusLineSettings, claudeUsageFile, localUsage, newerReading, newestUsage, parseUsageCommand, UsageGate, OWN_SETTINGS, ownStatusLine, readRemoteUsage, remoteStatusLineFile, remoteUsageScript, splitRemoteUsage, statusLineIn, statusLineSettings, type StatusLine, type Usage } from "../agent/usage.ts";
 import { collectTokenStats, type TokenStats } from "../agent/token-stats.ts";
 import { mergeTokenStats, remoteTokenStats, remoteUsageCommand } from "../agent/remote-token-stats.ts";
 import { codexWatchList, TranscriptWatchers, watchRemoteRecord, type TranscriptTarget, type WatchHandle } from "./transcript-watch.ts";
@@ -752,8 +756,8 @@ async function refreshWindowsPath(): Promise<boolean> {
     query("HKCU\\Environment"),
   ]);
   const key = Object.keys(process.env).find((name) => name.toLowerCase() === "path") ?? "Path";
-  // Where Claude Code's own installer puts it, without adding it to PATH.
-  const installed = [join(homedir(), ".local", "bin")].filter((dir) => existsSync(dir));
+  // Where the agents' own installers put them; Claude Code's does not add its folder to PATH.
+  const installed = agentBinDirs.win32.map((dir) => dir.replace(/%(\w+)%/g, (whole, name: string) => process.env[name] ?? whole)).filter((dir) => existsSync(dir));
   const next = freshWindowsPath(process.env[key] ?? "", machine, user, process.env, installed);
   if (next === process.env[key]) return false;
   process.env[key] = next;
@@ -892,8 +896,11 @@ function launchLine(
     plain ? undefined
       : resume !== false ? resumeLine(spec, wrap, shell, launchFlags(spec, shell, bypass, name, extra(shell)), typeof resume === "object" ? resume.own : typeof resume === "string" ? resume : undefined, typeof resume === "object")
       : wrap(spec.sessionCommand + launchFlags(spec, shell, bypass, name, extra(shell)));
-  const launch = (line: string | undefined, shell: "posix" | "cmd"): string | undefined =>
-    line !== undefined && update ? withUpdate(node.agent, line, shell) : line;
+  // On POSIX, where the agents' installers put them is added to PATH (agentPath), as the installed-check has it.
+  const launch = (line: string | undefined, shell: "posix" | "cmd"): string | undefined => {
+    const run = line !== undefined && update ? withUpdate(node.agent, line, shell) : line;
+    return run !== undefined && shell === "posix" ? `${agentPath} && ${run}` : run;
+  };
   // Another PC's agent: an SSH login does not pass COLORTERM, so it drew in 256
   // colours though the cockpit's terminal takes 24-bit (tmux rounds them back
   // down for a client it does not know to be RGB: tmuxCommand).
@@ -912,7 +919,9 @@ function launchLine(
   const selection = nativeTheme.shouldUseDarkColors ? "#264f78" : "#add6ff";
   // A reattach never runs the line: its key file is removed then and there, not left for KEY_FILE_MS.
   const reattached = keyFile === undefined ? undefined : `rm -f ${posixQuote(keyFile)}`;
-  if (node.useTmux) return launch(tmuxCommand(tmuxSessionName(tmuxScope(scope, plain ? "shell" : node.agent)), cwd, keyed(agentLine(withEnv, "posix")), { selection, version: node.tmuxVersion, nested: t("tmux.nested"), reattached }), "posix");
+  // PATH again inside: a tmux server already running gives a new session its own environment, not this login's.
+  const inTmux = keyed(agentLine(withEnv, "posix"));
+  if (node.useTmux) return launch(tmuxCommand(tmuxSessionName(tmuxScope(scope, plain ? "shell" : node.agent)), cwd, inTmux && `${agentPath} && ${inTmux}`, { selection, version: node.tmuxVersion, nested: t("tmux.nested"), reattached }), "posix");
   return launch(keyed(agentLine(withEnv, "posix")), "posix");
 }
 
@@ -1546,6 +1555,8 @@ async function agentReady(machine: Machine, executor: AgentKind): Promise<Outcom
   try {
     const ready = await machine.ready();
     if (!ready.ok) return { ok: false, error: ready.reason };
+    // An agent installed while Lepons runs is on this PC's PATH only once it is re-read (Windows).
+    await refreshWindowsPath();
     await machine.checkAgent(executor);
   } catch (error) {
     return { ok: false, error: error instanceof Error ? error.message : String(error) };
@@ -1705,6 +1716,7 @@ function delegationHub(fromNodeId: string): DelegationHub {
         const machine = machineOf(target);
         const ready = await machine.ready();
         if (!ready.ok) return { ok: false, error: ready.reason };
+        await refreshWindowsPath();
         await machine.checkAgent(target.agent);
       } catch (error) {
         return { ok: false, error: error instanceof Error ? error.message : String(error) };
@@ -2638,7 +2650,16 @@ app.whenReady().then(() => {
   // used until that place has a new one.
   const lastUsage = new Map<string, Usage>();
   const reading = (place: string, now: Usage): Usage => {
-    const merged = { ...lastUsage.get(place), ...now };
+    // Within a window the percent never drops: keep this place's own high-water mark (in memory only).
+    const before = lastUsage.get(place);
+    const merged: Usage = { ...before, ...now };
+    for (const agent of usageLimitAgents) if (agent !== "claude" && before?.[agent] && now[agent]) merged[agent] = newerReading(before[agent], now[agent]!);
+    const accounts = { ...before?.claudeByAccount, ...now.claudeByAccount };
+    for (const [account, one] of Object.entries(now.claudeByAccount ?? {})) {
+      const was = before?.claudeByAccount?.[account];
+      if (was) accounts[account] = newerReading(was, one);
+    }
+    if (Object.keys(accounts).length > 0) merged.claudeByAccount = accounts;
     lastUsage.set(place, merged);
     return merged;
   };
@@ -2667,6 +2688,10 @@ app.whenReady().then(() => {
         return (await read) ?? kept(node.id);
       }),
     ]);
+    // A PC whose session closed still counts with what it last said: the limits are the account's, and leaving it out
+    // let another PC's bad reading (0 written after the limit was hit) stand alone until that PC came back.
+    const read = new Set(["local", ...remote.map((node) => node.id)]);
+    for (const [place, last] of lastUsage) if (!read.has(place)) readings.push(last);
     const usage = newestUsage(readings);
     phoneHost?.api.usage(usageSummary(usage, Object.fromEntries(usageLimitAgents.map((kind) => [kind, agents[kind].label]))));
     // Pushed only when it changed: the status line saves on every reply, mostly the same numbers.
@@ -2679,6 +2704,59 @@ app.whenReady().then(() => {
   };
   let usageSent = "";
   ipcMain.handle(channels.usage, (_event, only?: unknown): Promise<Usage> => readUsage(typeof only === "string" ? only : undefined));
+  // Each PC's last CPU counters, for the percent since; the footer asks about every 5 s while its list is open.
+  const cpuSamples = new Map<string, CpuSample>();
+  // Another PC is read only over a link already open (a terminal, or the pool a view holds), never a new one:
+  // a PC not connected shows "—" rather than being dialled, or asking a key's passphrase, every 5 s.
+  ipcMain.handle(channels.pcResources, async (_event, nodeId: unknown): Promise<PcResources | null> => {
+    try {
+      const node = nodes.list().find((candidate) => candidate.id === nodeId);
+      if (!node) return null;
+      const paths = node.repos.map((repo) => repo.path);
+      let read: { resources: PcResources; cpu?: CpuSample };
+      if (node.kind === "local") read = await localResources(paths, cpuSamples.get(node.id));
+      else {
+        // execOn has no timeout of its own; past 8 s the reading is dropped (the command ends there by itself).
+        const output = await Promise.race([
+          sharedRun.run(node.id, sshOptions(node), resourceScript(paths)),
+          new Promise<undefined>((resolve) => setTimeout(resolve, 8000)),
+        ]);
+        if (output === undefined) return null;
+        read = parseResources(output, cpuSamples.get(node.id));
+      }
+      if (read.cpu) cpuSamples.set(node.id, read.cpu);
+      else cpuSamples.delete(node.id);
+      return read.resources;
+    } catch {
+      return null; // sshOptions throws when the key cannot be resolved
+    }
+  });
+  ipcMain.handle(channels.appMetrics, (): AppMetrics => {
+    const metrics = app.getAppMetrics();
+    return {
+      memory: metrics.reduce((sum, metric) => sum + metric.memory.workingSetSize, 0) * 1024,
+      cpu: metrics.reduce((sum, metric) => sum + metric.cpu.percentCPUUsage, 0),
+    };
+  });
+  // Keep the computer awake: always ("on") or while the window reports AI at work ("working"). The mode is kept on disk.
+  const awakeStore = new TextMapStore(join(userData, "keep-awake.json"));
+  const awakeMode = (): KeepAwake => { const mode = awakeStore.get("mode"); return mode === "working" || mode === "on" ? mode : "off"; };
+  let awakeBusy = false;
+  let awakeBlocker: number | undefined;
+  const applyAwake = () => {
+    const mode = awakeMode();
+    const want = mode === "on" || (mode === "working" && awakeBusy);
+    if (want && awakeBlocker === undefined) awakeBlocker = powerSaveBlocker.start("prevent-app-suspension");
+    else if (!want && awakeBlocker !== undefined) { powerSaveBlocker.stop(awakeBlocker); awakeBlocker = undefined; }
+  };
+  applyAwake();
+  ipcMain.handle(channels.keepAwake, awakeMode);
+  ipcMain.handle(channels.setKeepAwake, (_event, mode: unknown, busy: unknown) => {
+    if (mode !== "off" && mode !== "working" && mode !== "on") return;
+    if (mode !== awakeMode()) awakeStore.set("mode", mode);
+    awakeBusy = busy === true;
+    applyAwake();
+  });
   // Coalesce simultaneous PC and phone requests; a refresh otherwise reads disk again.
   let tokenStatsRead: Promise<TokenStats> | undefined;
   const readTokenStats = (): Promise<TokenStats> => {
@@ -5315,7 +5393,7 @@ app.whenReady().then(() => {
     if (node.kind !== "ssh" || !isAgentKind(kind) || kind === "agy") return { fallback: true };
     const spec = agentSpec(kind);
     const line = envPrefix(spec.remoteEnv ?? {}) + (spec.remoteLoginCommand ?? spec.loginCommand);
-    const ran = await execInPty(sshOptions(node), `"$SHELL" -lic ${posixQuote(line)}`).catch(() => undefined);
+    const ran = await execInPty(sshOptions(node), `"$SHELL" -lic ${posixQuote(`${agentPath}; ${line}`)}`).catch(() => undefined);
     if (!ran) return { fallback: true };
     if (run !== signInRun) {
       ran.end();

@@ -5,6 +5,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { checkExecutor, localLaunch, localProbe, runDelegatedTask } from "./delegate.ts";
 import { inLoginShell } from "../ssh/capabilities.ts";
+import { agentPath } from "./install.ts";
+import { posixQuote } from "../session/state.ts";
 
 // Declared as taking none, so it is refused: falling through to another agent's
 // line would run Claude under a Grok task's name.
@@ -25,9 +27,12 @@ test("selected executor must be installed; installed CLIs receive literal stdin 
   // command keeps this test's PATH the whole PATH. bash, not sh: Ubuntu's dash
   // answers a missing `command -v` with 127, where login shells say 1.
   const oldShell = process.env.SHELL;
+  // The installers' folders under HOME go on PATH too (agentPath): a home of the test's own, not the operator's.
+  const oldHome = process.env.HOME;
   if (process.platform !== "win32") {
     writeFileSync(join(directory, "plainsh"), '#!/bin/sh\nshift\nexec /bin/bash -c "$1"\n', { mode: 0o700 });
     process.env.SHELL = join(directory, "plainsh");
+    process.env.HOME = directory;
   }
   try {
     for (const kind of ["claude", "codex"] as const) {
@@ -53,6 +58,7 @@ test("selected executor must be installed; installed CLIs receive literal stdin 
   } finally {
     if (oldPath === undefined) delete process.env[pathKey]; else process.env[pathKey] = oldPath;
     if (oldShell === undefined) delete process.env.SHELL; else process.env.SHELL = oldShell;
+    if (oldHome === undefined) delete process.env.HOME; else process.env.HOME = oldHome;
     rmSync(directory, { recursive: true, force: true });
   }
 });
@@ -65,7 +71,9 @@ test("off Windows, the probe and the task go through the user's login shell", ()
   assert.equal(localProbe("claude", "darwin"), inLoginShell("command -v claude >/dev/null 2>&1"));
   assert.match(localProbe("codex", "win32"), /where\.exe" codex >nul 2>&1$/);
 
-  assert.deepEqual(localLaunch("claude -p", "darwin", "/bin/zsh"), { file: "/bin/zsh", args: ["-lic", "claude -p"], shell: false });
-  assert.deepEqual(localLaunch("claude -p", "linux", ""), { file: "/bin/sh", args: ["-lic", "claude -p"], shell: false }, "no SHELL falls back to sh");
+  // Where the installers put the agents goes on PATH, so what the check finds the launch finds too.
+  assert.equal(inLoginShell("true"), `"$SHELL" -lic ${posixQuote(`${agentPath}; true`)} < /dev/null 2>/dev/null`);
+  assert.deepEqual(localLaunch("claude -p", "darwin", "/bin/zsh"), { file: "/bin/zsh", args: ["-lic", `${agentPath}; claude -p`], shell: false });
+  assert.deepEqual(localLaunch("claude -p", "linux", ""), { file: "/bin/sh", args: ["-lic", `${agentPath}; claude -p`], shell: false }, "no SHELL falls back to sh");
   assert.deepEqual(localLaunch("claude -p", "win32", "/bin/zsh"), { file: "claude -p", args: [], shell: true });
 });

@@ -21,6 +21,19 @@ export type Mood = (typeof moods)[number];
 /** What a session's lamp and word show: its mood, or a terminal its AI has left. */
 export const lampState = (session: { mood: Mood; agentGone?: boolean }): Mood | "shellOnly" => session.agentGone ? "shellOnly" : session.mood;
 
+/** What a session's lamp draws. Copied from lampGlyph in cockpit/src/shared/lamp-glyph.ts (the phone cannot import it): change both together. */
+export type LampGlyph = "spinner" | "check" | "ask" | "cross" | "dot" | "ring" | "fresh";
+export function sessionGlyph(session: { mood: Mood; agentGone?: boolean; fresh?: true }): LampGlyph {
+  switch (lampState(session)) {
+    case "working": return "spinner";
+    case "waiting": return "ask";
+    case "failed": return "cross";
+    case "idle": return "dot";
+    case "shellOnly": return "ring";
+    case "done": return session.fresh ? "fresh" : "check";
+  }
+}
+
 /** The sessions list: what needs the reader, then what is moving, then what stopped. */
 const listRank: Record<Mood, number> = { waiting: 0, working: 1, failed: 2, done: 3, idle: 4 };
 export const byUrgency = <S extends { mood: Mood; agentGone?: boolean }>(sessions: readonly S[]): S[] =>

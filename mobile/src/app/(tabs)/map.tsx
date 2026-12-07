@@ -15,7 +15,7 @@ import { lampLook } from "@/phone/motion";
 import { folderName, lampState, type PhoneBot, type PhoneSessionView } from "@/phone/types";
 import { loadMapSpots, saveMapSpot } from "@/store";
 import type { MapInput } from "../../../../cockpit/src/renderer/workflowmap/model.ts";
-import { Button, font, Lamp, radius, SelectableText, size, space, useTheme, Waiting } from "@/ui";
+import { Button, font, Lamp, radius, SelectableText, SessionLamp, size, space, useTheme, Waiting } from "@/ui";
 import WorkflowMapView, { type MapPalette, type MapWords } from "@/workflowmap/map-dom";
 import { clock, phoneMap, progressLine } from "@/workflowmap/phone-graph";
 
@@ -212,7 +212,7 @@ function SessionSheet({ session, onChat, onClose }: { session: PhoneSessionView;
   return (
     <ScrollView style={{ flex: 1 }} nestedScrollEnabled contentContainerStyle={{ gap: space.md, paddingVertical: space.md }}>
       <View style={s.row}>
-        <Lamp state={lampState(session)} />
+        <SessionLamp session={session} />
         <View style={{ flex: 1 }}>
           <Text style={[s.text, font.semibold]} numberOfLines={1}>{folderName(session)}</Text>
           <Text style={[s.dim, { fontSize: size.footnote }]} numberOfLines={1}>{`${session.pc} · ${t[`mood_${lampState(session)}`]}`}</Text>

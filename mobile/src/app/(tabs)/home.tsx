@@ -10,7 +10,7 @@ import { fmt, t, type StringKey } from "@/i18n";
 import { Level, Press, Spin, SwapText, Tally } from "@/motion";
 import { folderName, lampState, type AgentUsage, type PhoneSessionView, type UsageWindow } from "@/phone/types";
 import { modelLabel, modelStacks, tokenDates, tokenStatsOf, tokenStatsTimer, usdByAgent, usdCeiling, usdDays, usdText, usdTick, type TokenStats } from "@/phone/token-stats";
-import { font, Group, Lamp, radius, Screen, Section, SessionRow, size, Skeleton, space, useTheme } from "@/ui";
+import { font, Group, Lamp, radius, Screen, Section, SessionLamp, SessionRow, size, Skeleton, space, useTheme } from "@/ui";
 
 const openSession = (session: PhoneSessionView) =>
   router.push({ pathname: "/session/[id]", params: { id: session.id } });
@@ -116,7 +116,7 @@ export default function Dashboard() {
             {active ? (
               <Press accessibilityRole="button" onPress={() => openSession(active)} style={s.card}>
                 <View style={s.row}>
-                  <Lamp state="working" />
+                  <SessionLamp session={active} decorative />
                   <SwapText text={folderName(active)} numberOfLines={1} style={[s.text, font.semibold]} box={{ flex: 1 }} />
                   <Text style={s.dim}>{active.agentName || t.chat} {"\u203a"}</Text>
                 </View>

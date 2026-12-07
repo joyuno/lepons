@@ -1,0 +1,39 @@
+import { t } from "../i18n/i18n.ts";
+import type { KeepAwake, PcResources } from "../shared/ipc.ts";
+
+export type { KeepAwake };
+
+const MB = 1024 ** 2;
+const GB = 1024 ** 3;
+
+/** 312 MB, 6.1 GB, 112 GB: whole MB under 1 GB, one decimal under 10 GB, whole GB above. */
+export function bytesText(n: number): string {
+  if (n < GB) return `${Math.round(n / MB)} MB`;
+  return n < 10 * GB ? `${(n / GB).toFixed(1)} GB` : `${Math.round(n / GB)} GB`;
+}
+
+/** A size inside a pair: one decimal up to 100 GB (a 15.6 GB machine is not "16"), ".0" dropped. */
+function pairSide(n: number): string {
+  return n < GB || n >= 100 * GB ? bytesText(n) : `${(n / GB).toFixed(1).replace(/\.0$/, "")} GB`;
+}
+
+/** "6.1/15.6 GB": the unit said once when both sides share it. */
+function pairText(used: number, total: number): string {
+  const [number, unit] = pairSide(used).split(" ") as [string, string];
+  const whole = pairSide(total);
+  return whole.endsWith(unit) ? `${number}/${whole}` : `${number} ${unit}/${whole}`;
+}
+
+/**
+ * A PC's load in one line; a part that could not be read is left out, and nothing read is "—".
+ * CPU is a percent since the last read, so with the rest read and no CPU yet its place shows "CPU —".
+ */
+export function resourceLine(r: PcResources | null): string {
+  if (!r || (!r.memory && r.cpu === undefined && r.diskFree === undefined && !r.gpu)) return "—";
+  const parts: string[] = [];
+  if (r.memory) parts.push(t("footer.mem", { n: pairText(r.memory.used, r.memory.total) }));
+  parts.push(r.cpu === undefined ? t("footer.cpuNone") : t("footer.cpu", { n: Math.round(r.cpu) }));
+  if (r.diskFree !== undefined) parts.push(t("footer.disk", { n: bytesText(r.diskFree) }));
+  if (r.gpu) parts.push(t("footer.gpu", { n: pairText(r.gpu.used, r.gpu.total) }));
+  return parts.join(" · ");
+}

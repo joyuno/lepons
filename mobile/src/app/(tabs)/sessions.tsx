@@ -14,7 +14,7 @@ import { sessionList, type ListGroup, type ListRow } from "@/phone/session-list"
 import { folderName, lampState, type PhoneSessionView, type PhoneState } from "@/phone/types";
 import { loadPcOrder, savePcOrder } from "@/store";
 import { SwipeRow, type RowAction } from "@/swipe-row";
-import { font, groupRow, Lamp, radius, SessionRow, size, space, useTheme, Waiting } from "@/ui";
+import { font, groupRow, Lamp, radius, SessionLamp, SessionRow, size, space, useTheme, Waiting } from "@/ui";
 
 type Folder = NonNullable<PhoneState["folders"]>[number];
 type Row = ListRow<PhoneSessionView, Folder>;
@@ -176,7 +176,7 @@ export default function Sessions() {
         <SymbolView name={{ ios: "arrow.triangle.branch", android: "fork_right" }} tintColor={p.muted} size={12} />
         <Text style={[font.semibold, { fontSize: size.caption, color: p.muted }]}>{item.kids.length}</Text>
         {/* Folded, each worktree's state still shows: one of them may be the one working. */}
-        {folded ? item.kids.map((kid) => <Lamp key={rowKey(kid)} state={kid.kind === "session" ? lampState(kid.session) : "off"} size={6} />) : null}
+        {folded ? item.kids.map((kid) => kid.kind === "session" ? <SessionLamp key={rowKey(kid)} session={kid.session} size={6} decorative /> : <Lamp key={rowKey(kid)} state="off" size={6} />) : null}
       </View>
     ) : null;
     const fold = item.kids.length > 0 ? (

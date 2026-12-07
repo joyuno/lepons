@@ -9,6 +9,7 @@ import type {
   CockpitApi,
   DialogRequest,
   EditedText,
+  KeepAwake,
   NodeConfig,
   OpenWith,
   PassphraseRequest,
@@ -226,6 +227,10 @@ const api: CockpitApi = {
   dropFiles: (nodeId: string, paths: string[]) => ipcRenderer.invoke(channels.dropFiles, nodeId, paths),
   usage: (only?: string) => ipcRenderer.invoke(channels.usage, only),
   tokenStats: () => ipcRenderer.invoke(channels.tokenStats),
+  pcResources: (nodeId: string) => ipcRenderer.invoke(channels.pcResources, nodeId),
+  appMetrics: () => ipcRenderer.invoke(channels.appMetrics),
+  keepAwake: () => ipcRenderer.invoke(channels.keepAwake),
+  setKeepAwake: (mode: KeepAwake, busy: boolean) => ipcRenderer.invoke(channels.setKeepAwake, mode, busy),
   onUsage: (handler: (usage: import("../agent/usage.ts").Usage) => void) => {
     ipcRenderer.on(channels.usageChanged, (_event, usage: import("../agent/usage.ts").Usage) => handler(usage));
   },

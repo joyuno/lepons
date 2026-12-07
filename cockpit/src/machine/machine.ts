@@ -664,9 +664,11 @@ export function sshMachine(node: SshNode, reach: MachineReach): Machine {
       if (askHookName.test(name)) await reach.runRemote(options(), `rm -f ~/${askHookDir}/${name}`);
     },
     past: async (folder, label) => {
+      // Over the open link first: the search window asks every folder of a PC each time it opens.
+      const read = async (script: string) => (await pooled(script)) ?? (await reach.runRemote(options(), script));
       const [claude, codex] = await Promise.all([
-        node.home === "" ? "" : reach.runRemote(options(), remoteClaudePastScript(`${node.home}/.claude/projects/${projectSlug(folder)}`)),
-        reach.runRemote(options(), remoteCodexPastScript(rolloutCwd(folder))),
+        node.home === "" ? "" : read(remoteClaudePastScript(`${node.home}/.claude/projects/${projectSlug(folder)}`)),
+        read(remoteCodexPastScript(rolloutCwd(folder))),
       ]);
       if (claude === undefined || codex === undefined) return null;
       return [...parsePastListing("claude", claude, label), ...parsePastListing("codex", codex, label)].sort((a, b) => b.at - a.at);
