@@ -1,4 +1,4 @@
-import { execFile } from "node:child_process";
+import { execFile, spawn } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
 import { existsSync } from "node:fs";
 import { cp } from "node:fs/promises";
@@ -35,6 +35,8 @@ function envOf(env: Record<string, string> = {}): Array<[string, string]> {
 
 /** Every process a local git call starts inherits this, set to that call's own id. */
 const MARK = "LEPONS_GIT_CALL";
+/** What one call may print, stdout and stderr together. */
+const MAX_OUTPUT = 32 * 1024 * 1024;
 
 /**
  * Git and all it started: a hook, ssh, a credential helper. On Windows a
@@ -71,27 +73,44 @@ export const noDevTools = (code: number, text: string): number =>
  */
 export const localHost: WorktreeHost = {
   git: (cwd, args, { env, timeoutMs, paths } = {}) => new Promise((resolve) => {
-    let timedOut = false;
     const mark = randomUUID();
     // detached on POSIX: git leads its own process group, so the timer can kill it whole.
-    // execFile passes it on to spawn; its type just does not list it.
-    const options = { cwd, env: { ...process.env, ...Object.fromEntries(envOf(env)), [MARK]: mark }, detached: process.platform !== "win32", windowsHide: true, maxBuffer: 32 * 1024 * 1024 };
-    const child = execFile("git", args, options, (error, stdout, stderr) => {
+    // spawn, not execFile: execFile drops detached, which left the group kill reaching nothing.
+    const child = spawn("git", args, { cwd, env: { ...process.env, ...Object.fromEntries(envOf(env)), [MARK]: mark }, detached: process.platform !== "win32", windowsHide: true });
+    const out: Buffer[] = [];
+    const err: Buffer[] = [];
+    let size = 0;
+    let ended = false;
+    const end = (result: { code: number; out: string; timedOut?: true }) => {
+      if (ended) return;
+      ended = true;
       clearTimeout(timer);
-      if (timedOut) return; // already answered
-      if (!error) return resolve({ code: 0, out: stdout });
-      // A missing folder is ENOENT too; only a folder that is there means git is not.
-      const missing = (error as NodeJS.ErrnoException).code === "ENOENT";
-      resolve({ code: missing ? (existsSync(cwd) ? 127 : 128) : noDevTools(typeof error.code === "number" ? error.code : 1, stderr), out: `${stdout}${stderr}` });
+      resolve(result);
+    };
+    const text = (chunks: Buffer[]) => Buffer.concat(chunks).toString("utf8");
+    const take = (into: Buffer[]) => (chunk: Buffer) => {
+      size += chunk.length;
+      if (size <= MAX_OUTPUT) return void into.push(chunk);
+      // Past the buffer is a failure, as execFile's maxBuffer made it.
+      child.kill();
+      end({ code: 1, out: `${text(out)}${text(err)}` });
+    };
+    child.stdout?.on("data", take(out));
+    child.stderr?.on("data", take(err));
+    // A missing folder is ENOENT too; only a folder that is there means git is not.
+    child.on("error", (error: NodeJS.ErrnoException) =>
+      end({ code: error.code === "ENOENT" ? (existsSync(cwd) ? 127 : 128) : 1, out: `${text(out)}${text(err)}` }));
+    child.on("close", (code) => {
+      if (code === 0) return end({ code: 0, out: text(out) });
+      end({ code: noDevTools(code ?? 1, text(err)), out: `${text(out)}${text(err)}` });
     });
     // The call ends now, whatever the kills do. Git may have exited already,
     // with something it started holding its pipes.
     const timer = timeoutMs === undefined ? undefined : setTimeout(() => {
-      timedOut = true;
       killTree(child.pid, child.exitCode !== null || child.signalCode !== null, mark);
       child.stdout?.destroy();
       child.stderr?.destroy();
-      resolve({ code: 1, out: "", timedOut: true });
+      end({ code: 1, out: "", timedOut: true });
     }, timeoutMs);
     // Always ended, so a git that reads stdin never waits on it. A git that
     // has already gone (no git there) breaks the pipe: that is not an error here.

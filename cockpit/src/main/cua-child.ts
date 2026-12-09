@@ -40,12 +40,13 @@ const KEEP = ["PATH", "SystemRoot", "TEMP", "TMP", "USERPROFILE", "LOCALAPPDATA"
  * no telemetry, standard permission mode. Nothing else from the app's env, which may hold tokens.
  */
 export function childEnv(base: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
-  const env: NodeJS.ProcessEnv = {};
+  const env: Record<string, string | undefined> = {};
   for (const name of KEEP) {
     const key = Object.keys(base).find((k) => k.toUpperCase() === name.toUpperCase());
     if (key !== undefined && base[key] !== undefined) env[name] = base[key];
   }
-  return { ...env, ...CUA_NO_UPDATE.env, CUA_DRIVER_PERMISSION_MODE: "standard" };
+  // A cast: the phone app's types make NODE_ENV required, a variable the child is meant not to get.
+  return { ...env, ...CUA_NO_UPDATE.env, CUA_DRIVER_PERMISSION_MODE: "standard" } as unknown as NodeJS.ProcessEnv;
 }
 
 /**
