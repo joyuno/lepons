@@ -8,7 +8,7 @@
 
 <p align="center"><b>One screen for the AI agents on all your PCs</b></p>
 
-<p align="center">Split the screen for AI sessions, terminals and files, and share code between computers. Manage remote PCs and several AI accounts in one place, hand scheduled work to bots, and check and answer sessions from your phone when away.</p>
+<p align="center">Split the screen for AI sessions, terminals, files, Git and a browser, and share code between computers. Manage remote PCs and several AI accounts in one place, hand scheduled work to bots, and check and answer sessions from your phone when away.</p>
 
 <!-- SCREENSHOT: hero
      File: added later by the screenshot job (e.g. screenshots/hero.png)
@@ -24,7 +24,7 @@
 | Windows 10/11 | the `.exe` installer on the [latest release](https://github.com/joyuno/lepons/releases/latest) |
 | macOS (Apple Silicon, M1 or later) | the `.dmg` on the [latest release](https://github.com/joyuno/lepons/releases/latest) |
 | iPhone | Get it on the [App Store](https://apps.apple.com/app/id6829282468). |
-| Android | download the `.apk` directly from the [latest release](https://github.com/joyuno/lepons/releases/latest). Google Play is coming too. |
+| Android | download the `.apk` directly from the [latest release](https://github.com/joyuno/lepons/releases/latest). The Google Play release is in review. |
 
 ### Install
 
@@ -49,6 +49,9 @@ The receiving AI cannot edit those files directly, but can delegate work to an A
 - Split right or down, up to eight panes. A pane gathers one project's (one machine and folder's) AI sessions, terminals and files as tabs; drag a tab to a pane's edge to split off a new pane.
 - **Chat UI (beta)**: turn it on in **⚙ Settings → Display** and Claude Code and Codex sessions show as message bubbles instead of a terminal, with code and tables laid out to read. Attach files and switch models right there.
 - Markdown, code, images, PDF and HTML open in a pane, and files on remote machines can be edited in place and saved with **Ctrl+S** (**⌘+S** on macOS).
+- **Git tab**: press **Git** at the top of a pane to see that folder's branches, worktrees and changed files on one screen. Check the changed lines, then commit, push and pull there. **AI draft** has the AI on that PC write the commit message, in the app's language. Secret files such as `.env` or key files start out left out of the commit. Without git you get **Install git**, and when GitHub wants you signed in, **Log in to GitHub**.
+- **Browser in a pane**: the 🌐 at the top of a pane opens a web tab. Ctrl+click a `localhost` address in the terminal and it opens in the pane; a dev server started on a remote PC opens at the same address. Sign-ins are kept separately for each PC. **Screenshot** or **Pick an element** puts what you see into the message box of the AI in the same folder.
+- **Let the AI use the browser**: AIs connected to Lepons can open, read, click and type in the pane's browser. Each session is asked the first time, and while the AI works, an **AI is using this tab** bar and a Stop button show. Click the tab yourself and the AI stops. On Windows, turn on **⚙ Settings → AI accounts → Desktop control** and the AI can pick one app window to see, click and type in (Cua Driver, MIT). One session at a time, and apps open only from the installed list.
 - Nothing is installed on remote machines; SSH is enough. Remote sessions run inside tmux, so closing the laptop or losing the network does not stop the agent, and reopening puts you back on the same screen.
 
 ### 3. Workflow map
@@ -75,10 +78,11 @@ An AI does the work on schedule. Say "run the tests every morning at 9" in a ses
 - Your phone gets a notification when a bot is done.
 - Tell the bot "from now on, do it this way" and it remembers it for next time.
 - A bot edits files and runs commands without asking, so however it is made, you confirm it first.
+- A bot uses the browser or the desktop only when **Allow using the browser** or **Allow controlling the desktop** is on in its settings. Both are off by default.
 
 ### 5. Carry on with another AI or account
 
-Add several accounts for one AI and set their order. When one hits its usage limit, Lepons asks whether to carry on with the next; turn on automatic switching and it moves on by itself. Manage them in **⚙ Settings → AI accounts**.
+Add several accounts for one AI and set their order. When one hits its usage limit, Lepons asks whether to carry on with the next; turn on automatic switching and it moves on by itself. The limit notice also has **Another account…**, which lets you pick any account you added and carry on the same conversation. If you switch accounts yourself with `/login` inside a session, the tab name and usage follow that account. Manage them in **⚙ Settings → AI accounts**.
 
 - **Adding**: Claude Code, Codex and Grok accounts by signing in as usual, Cursor ones with an API key. Claude also takes long-lived tokens (`claude setup-token`). History and settings are shared between accounts.
 - **Usage**: the 5-hour and 7-day limits show as a battery, for each Claude account and for the Codex account in use. A long-lived token warns you before it expires.
@@ -121,7 +125,7 @@ Add only your own accounts. Using someone else's account or token may break the 
 On the first launch a short guide walks through the main buttons. To see it again, use **⚙ Settings → Tutorial** (Settings is Ctrl+, / ⌘+,).
 
 1. **Add a machine**: at the bottom left, **＋ Add machine** offers **＋ Folder on this computer** and **＋ Remote machine** (`<user>@<IP or host name>`, e.g. `ubuntu@10.0.0.5`). The first time, **Import** is handy: it brings in remote SSH folders from editors such as VS Code, Cursor and Windsurf, Cursor's recent folders, the servers in `~/.ssh/config`, and the folders Claude Code and Codex have worked in.
-2. **First connection**: if the remote machine does not have Lepons's key yet, it asks for the password once and adds the key to `~/.ssh/authorized_keys` for you. The password is not saved.
+2. **First connection**: if the remote machine does not have Lepons's key yet, it asks for the password once and adds the key to `~/.ssh/authorized_keys` for you. From then on it connects with the key, and the password is not saved. If the server still refuses the key, Lepons finds the cause over the same connection and fixes it; anything that needs admin rights shows you the command first. When it can't connect, it tells you why: a wrong password, a server that takes keys only, a network problem, or an extra sign-in step. It never sends your password to a server that asks for two-factor sign-in.
 3. **Open a session**: click a folder and pick an agent. **Continue the last conversation** is on by default, and for Claude Code and Codex **Pick a past conversation…** lets you continue an older one. **Run without permission checks** is off by default; turn it on only in folders you trust.
 4. **Connect the phone**: install the Lepons app on the phone. On the PC, open the phone icon → **Phone setup guide**, set a phone sign-in password and an authenticator app (Google Authenticator or similar), and turn on **Allow phone access**. Scan the QR in **⚙ Settings → Phone app → Connect phone app** within two minutes, and if the digits match press **Yes, same** on the PC. Then sign in on the phone with the password and the authenticator code.
 
@@ -137,7 +141,7 @@ On the first launch a short guide walks through the main buttons. To see it agai
 - The machines you add: over SSH only.
 - The relay (`relay.lepons.app`): only when you connect the phone app. Content is end-to-end encrypted; the relay cannot read it.
 - Phone notifications: when turned on, sent through the Expo push service to Apple and Google push. They carry the folder, AI and PC names and one fixed line.
-- GitHub: to check for and download new versions.
+- GitHub: to check for and download new versions, and to download Cua Driver when you turn on desktop control.
 - Claude (Haiku model): only when you press **Translate** in a workflow step list, using Claude Code on this PC.
 - Lepons sends nothing else itself. Each agent connects to its own service.
 
@@ -147,7 +151,7 @@ On the first launch a short guide walks through the main buttons. To see it agai
 Not Lepons. SSH is enough, and tmux is recommended so work survives a dropped connection. The AI agents you use need to be on that machine.
 
 **Can a Windows PC be a remote machine?**
-Yes. Windows has its SSH server off, so press **⚙ Settings → Connections from other PCs → Allow…** once in that PC's Lepons. It turns on the OpenSSH server and opens the firewall only to SSH from the same network (LAN). On a work PC, ask your IT team first.
+Yes. Windows has its SSH server off, so in that PC's Lepons turn on the **Allow other PCs to connect** switch under **⚙ Settings → Remote PCs**. It turns on the OpenSSH server and opens the firewall only to SSH from the same network (LAN), on Private and Domain networks. It stays closed on Public networks such as a café's. Under the switch you see the current firewall and SSH state, and how to set it up yourself. On a work PC, ask your IT team first.
 
 **How do updates work?**
 Lepons checks for a new version when it starts and tells you. **Update now** downloads and installs it inside the app. For macOS releases that cannot update in place, it opens the download page. Your machines and settings stay.
