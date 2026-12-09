@@ -205,7 +205,7 @@ h2 { margin: 0; font-size: clamp(1.875rem, 3.2vw, 2.875rem); line-height: 1.2; f
 
 /* Tabs in a pane */
 .twin + .twin { margin-top: clamp(48px, 6vw, 88px); }
-.copy > .lead + h2 { margin-top: clamp(28px, 3vw, 40px); }
+.copy > .lead + h2, .copy > p:not(.lead) + h2 { margin-top: clamp(28px, 3vw, 40px); }
 .twin > .vis { align-self: center; }
 .panes { padding: 4px; border-radius: 14px; background: var(--line); }
 .pane { display: flex; flex-direction: column; min-width: 0; overflow: hidden; border-radius: 10px; background: var(--ground); font-size: .875rem; line-height: 1.55; }
@@ -303,6 +303,7 @@ label.ptab:hover { color: var(--ink); }
 /* Screenshots of the app: bots, accounts, chat */
 .shot { display: block; width: 100%; height: auto; border: 1px solid var(--line); border-radius: 14px; background: var(--sheet); }
 .leg > .shot { margin-top: clamp(24px, 3vw, 36px); }
+.copy > .shot { margin-top: 20px; }
 .shotnote { margin: 10px 0 0; font-size: .875rem; line-height: 1.5; color: var(--muted); }
 .leg > .shotnote + .twin { margin-top: clamp(48px, 6vw, 88px); }
 .leg.big { grid-template-columns: minmax(0, 3fr) minmax(0, 2fr); }
