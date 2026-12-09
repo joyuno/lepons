@@ -115,6 +115,19 @@ for (const adapter of adapters) {
       assert.notEqual(ran.code, 0);
     });
 
+    // Over SSH it goes on the exec channel, not the command line, whose length is capped.
+    test("stdin reaches the command and ends, even empty", async () => {
+      const node = process.execPath.replaceAll("\\", "/");
+      const echo = `"${node}" -e "process.stdin.pipe(process.stdout)"`;
+      const big = `${"a b/한글.txt\0".repeat(20_000)}`;
+      const ran = (await machine.run(echo, { stdin: big, timeoutMs: 15_000 }))!;
+      assert.equal(ran.timedOut, undefined);
+      assert.equal(ran.output, big);
+      const empty = (await machine.run(echo, { stdin: "", timeoutMs: 15_000 }))!;
+      assert.equal(empty.timedOut, undefined);
+      assert.equal(empty.output, "");
+    });
+
     test("a path reads as the machine's own tools spell it", () => {
       assert.equal(machine.nativePath("a/b"), isSsh || process.platform !== "win32" ? "a/b" : "a\\b");
     });

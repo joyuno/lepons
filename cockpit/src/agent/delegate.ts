@@ -5,6 +5,7 @@ import { agentPath } from "./install.ts";
 import type { ConnectOptions } from "../ssh/connect.ts";
 import { posixQuote } from "../session/state.ts";
 import { t } from "../i18n/i18n.ts";
+import { NO_SESSION_KEY, SESSION_VARIABLE } from "../mcp/caller.ts";
 
 /**
  * The installed-check for this machine. Off Windows it goes through the
@@ -78,6 +79,11 @@ export async function checkExecutor(kind: AgentKind, connect?: ConnectOptions): 
   if (code !== 0) throw new ExecutorCheckError(t("delegate.checkFailedCode", { code }), "unknown");
 }
 
+/** Another machine's delegated run: no session there either (sanitizedRunEnv), so its MCP header names none. */
+export function remoteDelegateLine(repoPath: string, instructions: string, command: string): string {
+  return `export ${SESSION_VARIABLE}=${NO_SESSION_KEY} && cd ${posixQuote(repoPath)} && printf '%s' ${posixQuote(instructions)} | ${command}`;
+}
+
 export async function runDelegatedTask(
   kind: AgentKind,
   repoPath: string,
@@ -88,9 +94,7 @@ export async function runDelegatedTask(
   const command = agents[kind].can.delegate;
   if (command === null) throw new Error(`not_delegatable: ${agents[kind].label} takes no delegated tasks`);
   if (connect) {
-    const result = await runRemoteStatus(connect, inLoginShell(
-      `cd ${posixQuote(repoPath)} && printf '%s' ${posixQuote(instructions)} | ${command}`,
-    ));
+    const result = await runRemoteStatus(connect, inLoginShell(remoteDelegateLine(repoPath, instructions, command)));
     if (!result) throw new Error(t("delegate.unreachableRun"));
     if (result.code !== 0) throw new Error(t("delegate.runFailed", { agent: agents[kind].label, code: result.code, output: result.output }));
     return result.output;

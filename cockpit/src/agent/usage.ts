@@ -30,6 +30,8 @@ export interface UsageWindow {
 export interface AgentUsage {
   /** Epoch seconds when the reading was taken, when known. */
   at?: number;
+  /** Claude's: the conversation whose status line saved it (`session_id`), for one a `/login` moved (movedReadings). */
+  session?: string;
   fiveHour?: UsageWindow;
   week?: UsageWindow;
 }
@@ -111,11 +113,13 @@ const window = (raw: unknown): UsageWindow | undefined => {
 /** A saved Claude status-line input, as JSON text. */
 export function parseClaudeUsage(text: string): AgentUsage | undefined {
   try {
-    const limits = (JSON.parse(text) as { rate_limits?: Record<string, unknown> }).rate_limits;
+    const input = JSON.parse(text) as { rate_limits?: Record<string, unknown>; session_id?: unknown };
+    const limits = input.rate_limits;
     if (!limits) return undefined;
     const fiveHour = window(limits["five_hour"]);
     const week = window(limits["seven_day"]);
-    return fiveHour || week ? { ...(fiveHour ? { fiveHour } : {}), ...(week ? { week } : {}) } : undefined;
+    const session = typeof input.session_id === "string" ? { session: input.session_id } : {};
+    return fiveHour || week ? { ...(fiveHour ? { fiveHour } : {}), ...(week ? { week } : {}), ...session } : undefined;
   } catch {
     return undefined;
   }
@@ -242,6 +246,23 @@ export async function localUsage(home = homedir()): Promise<Usage> {
   const agy = await saved(agyUsageFile, parseAgyUsage);
   const codex = await newestCodexRolloutTail(home).then((tail) => (tail ? parseCodexUsage(tail) : undefined));
   return { ...claudeOf(byAccount), ...(codex ? { codex } : {}), ...(agy ? { agy } : {}) };
+}
+
+/**
+ * Claude's readings per account, with those a `/login` moved: a conversation's (`session`) saved under the account its
+ * session was started on (`from`, the tag its file is named by) since that login (`since`, epoch ms by the clock of the
+ * PC that saved it) goes to the account it is on now (`to`), or nowhere for a login set up as no account. One saved
+ * before stays: the account it was started on said it. The newer reading of an account wins.
+ */
+export function movedReadings(byAccount: Record<string, AgentUsage>, moves: ReadonlyArray<{ session: string; from: string; since: number; to: string | null }>): Record<string, AgentUsage> {
+  if (moves.length === 0) return byAccount;
+  const out: Record<string, AgentUsage> = {};
+  for (const [account, one] of Object.entries(byAccount)) {
+    const move = moves.find((each) => each.from === account && each.session === one.session && (one.at ?? 0) * 1000 >= each.since);
+    const to = move ? move.to : account;
+    if (to !== null) out[to] = newerReading(out[to], one);
+  }
+  return out;
 }
 
 /** `claude`, the newest account's reading, beside every account's own; nothing when no account has one. */

@@ -138,15 +138,23 @@ function otherPc(info: SetupInfo): HTMLElement {
     // comment, and an apostrophe in it would hand the rest of the line to
     // the operator's shell.
     const value = posixQuote(key.value);
-    element.append(command([
+    // The password on adding a PC does this; the paste is for when it cannot (a server that takes keys only).
+    element.append(hint(t("guide.passwordInstead")));
+    const manual = document.createElement("details");
+    manual.className = "moreAddr";
+    const summary = document.createElement("summary");
+    summary.textContent = t("guide.manual");
+    manual.append(summary, command([
       "mkdir -p ~/.ssh && chmod 700 ~/.ssh",
+      // Ends a last line that has no newline, or the key would join it. A line of its own: each runs even where one fails.
+      '[ -z "$(tail -c1 ~/.ssh/authorized_keys 2>/dev/null)" ] || echo >> ~/.ssh/authorized_keys',
       `grep -qxF ${value} ~/.ssh/authorized_keys 2>/dev/null || echo ${value} >> ~/.ssh/authorized_keys`,
       "chmod 600 ~/.ssh/authorized_keys",
       'command -v tmux >/dev/null && echo "tmux: ok" || echo "tmux: missing"',
       ...kinds.map((kind) =>
         `command -v ${programOf(kind)} >/dev/null && echo "${kind}: $(${agents[kind].versionCommand} 2>/dev/null | head -1)" || echo "${kind}: missing"`),
     ].join("\n"), t("guide.pasteThere")));
-    element.append(hint(t("guide.passwordInstead")));
+    element.append(manual);
   }
 
   element.append(sshServer());
@@ -162,6 +170,30 @@ function otherPc(info: SetupInfo): HTMLElement {
   return element;
 }
 
+/**
+ * What "allow connections" does, for a Windows PC set up by hand (here and
+ * settings' 직접 설정하는 법): the same Git Bash shell, the default
+ * allow-from-anywhere rule off, and the same rule -- local subnet, Private
+ * and Domain networks only, same name, so that PC's Lepons can turn it off.
+ * Never wider than the switch.
+ */
+export const WINDOWS_SSH_SERVER = [
+  "Add-WindowsCapability -Online -Name OpenSSH.Server~~~~0.0.1.0",
+  // Before sshd starts: the capability's own rule opens 22 on every network.
+  "Get-NetFirewallRule -Name OpenSSH-Server-In-TCP -ErrorAction SilentlyContinue | Disable-NetFirewallRule",
+  "Set-Service sshd -StartupType Automatic; Start-Service sshd",
+  String.raw`New-ItemProperty -Path HKLM:\SOFTWARE\OpenSSH -Name DefaultShell -Value "$env:ProgramFiles\Git\bin\bash.exe" -PropertyType String -Force`,
+  "New-NetFirewallRule -Name Lepons-SSH-LAN -DisplayName 'Lepons SSH (local network)' -Direction Inbound -Protocol TCP -LocalPort 22 -RemoteAddress LocalSubnet -Action Allow -Profile Private,Domain",
+];
+
+/** ufw has no "local subnet": the private address ranges stand for it. */
+export const UFW_LAN = "for net in 192.168.0.0/16 172.16.0.0/12 10.0.0.0/8; do sudo ufw allow from $net to any port 22 proto tcp; done; sudo ufw delete allow ssh; sudo ufw delete allow OpenSSH";
+
+/** firewalld: ssh from the private ranges, then out of the zone that takes every address. */
+export const FIREWALLD_LAN =
+  "for net in 192.168.0.0/16 172.16.0.0/12 10.0.0.0/8; do sudo firewall-cmd --permanent --add-rich-rule=\"rule family=ipv4 source address=$net service name=ssh accept\"; done; " +
+  "sudo firewall-cmd --permanent --remove-service=ssh; sudo firewall-cmd --reload";
+
 /** Turning on the SSH server, per OS -- the step every new remote PC needs. */
 function sshServer(): HTMLElement {
   const box = document.createElement("div");
@@ -175,20 +207,8 @@ function sshServer(): HTMLElement {
     head,
     mac,
     command("sudo systemctl enable --now ssh", t("guide.sshServer.linux")),
-    // What "allow connections" does, for a Windows PC without Lepons: the
-    // same Git Bash shell, local-network-only rule, rule name and #lepons#
-    // marker, so that PC's Lepons can still turn it off later.
-    command(
-      [
-        "Add-WindowsCapability -Online -Name OpenSSH.Server~~~~0.0.1.0",
-        "Set-Service sshd -StartupType Automatic; Start-Service sshd",
-        String.raw`New-ItemProperty -Path HKLM:\SOFTWARE\OpenSSH -Name DefaultShell -Value "$env:ProgramFiles\Git\bin\bash.exe" -PropertyType String -Force`,
-        String.raw`$c = "$env:ProgramData\ssh\sshd_config"; (Get-Content $c) -replace '^(\s*(Match Group administrators|AuthorizedKeysFile __PROGRAMDATA__))', '#lepons# $1' | Set-Content $c`,
-        "Restart-Service sshd",
-        "New-NetFirewallRule -Name Lepons-SSH-LAN -DisplayName 'Lepons SSH (local network)' -Direction Inbound -Protocol TCP -LocalPort 22 -RemoteAddress LocalSubnet -Action Allow -Profile Any",
-      ].join("\n"),
-      t("guide.sshServer.windows"),
-    ),
+    command(UFW_LAN, t("guide.sshServer.linuxUfw")),
+    command(WINDOWS_SSH_SERVER.join("\n"), t("guide.sshServer.windows")),
   );
   return box;
 }

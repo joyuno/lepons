@@ -22,7 +22,14 @@ export interface PaneFile {
   /** Made by mountFileTab; follows the file from pane to pane. */
   overlay?: HTMLElement;
 }
-export type PaneTab = { kind: "session"; key: string } | { kind: "file"; file: PaneFile };
+/** `dial`: the read may open a connection to another PC (the operator asked for it); without, only a link already open. */
+export interface ChangesView { element: HTMLElement; shown(dial?: boolean): void; refresh(dial?: boolean): Promise<void>; destroy(): void }
+/** A folder's changes tab; its overlay lives outside the pane tree like a file's. The checks live in `view`, never saved. */
+export interface PaneChanges { nodeId: string; repoId: string; overlay?: HTMLElement; view?: ChangesView }
+/** A web page in a tab. `nodeId` (whose network it browses) never changes; `title` and `overlay` are runtime only, never saved. */
+export interface PaneWeb { nodeId: string; url: string; title?: string; overlay?: HTMLElement }
+export type PaneTab = { kind: "session"; key: string } | { kind: "file"; file: PaneFile } | { kind: "changes"; changes: PaneChanges }
+  | { kind: "web"; web: PaneWeb };
 /** One project's pane: `project` is null exactly when it has no tabs. */
 export type PaneLeaf = { kind: "leaf"; id: string; project: string | null; tabs: PaneTab[]; active: number };
 export type PaneSplit = { kind: "split"; id: string; direction: Direction; children: PaneNode[]; sizes: number[] };
@@ -40,10 +47,17 @@ export function shownFile(leaf: PaneLeaf): PaneFile | undefined {
   const tab = shownTab(leaf);
   return tab?.kind === "file" ? tab.file : undefined;
 }
+export function shownWeb(leaf: PaneLeaf): PaneWeb | undefined {
+  const tab = shownTab(leaf);
+  return tab?.kind === "web" ? tab.web : undefined;
+}
 export const leafView = (leaf: PaneLeaf): LeafView => ({ id: leaf.id, project: leaf.project, tabs: leaf.tabs.length });
 const sameTab = (a: PaneTab, b: PaneTab) =>
   a.kind === "session" ? b.kind === "session" && b.key === a.key
-    : b.kind === "file" && b.file.nodeId === a.file.nodeId && b.file.path === a.file.path;
+    : a.kind === "file" ? b.kind === "file" && b.file.nodeId === a.file.nodeId && b.file.path === a.file.path
+    : a.kind === "changes" ? b.kind === "changes" && b.changes.nodeId === a.changes.nodeId && b.changes.repoId === a.changes.repoId
+    // Two tabs may show the same address; only the tab itself is the same tab.
+    : b.kind === "web" && b.web === a.web;
 
 export type Side = "left" | "right" | "top" | "bottom";
 export type ProjectZone = "center" | Side;
@@ -94,9 +108,21 @@ export class Workspace {
   files(): PaneFile[] {
     return this.leaves().flatMap((leaf) => leaf.tabs.flatMap((tab) => (tab.kind === "file" ? [tab.file] : [])));
   }
-  /** The pane a file's tab is in now; undefined once it is closed. */
-  ownerOf(file: PaneFile): PaneLeaf | undefined {
-    return this.leaves().find((leaf) => leaf.tabs.some((tab) => tab.kind === "file" && tab.file === file));
+  /** Every folder's changes tab, shown or not. */
+  changes(): PaneChanges[] {
+    return this.leaves().flatMap((leaf) => leaf.tabs.flatMap((tab) => (tab.kind === "changes" ? [tab.changes] : [])));
+  }
+  /** The pane a file's or changes tab is in now; undefined once it is closed. */
+  ownerOf(item: PaneFile | PaneChanges): PaneLeaf | undefined {
+    return this.leaves().find((leaf) => leaf.tabs.some((tab) => (tab.kind === "file" && tab.file === item) || (tab.kind === "changes" && tab.changes === item)));
+  }
+  /** Every web tab, shown or not. */
+  webs(): PaneWeb[] {
+    return this.leaves().flatMap((leaf) => leaf.tabs.flatMap((tab) => (tab.kind === "web" ? [tab.web] : [])));
+  }
+  /** The pane a web tab is in now; undefined once it is closed. */
+  ownerOfWeb(web: PaneWeb): PaneLeaf | undefined {
+    return this.leaves().find((leaf) => leaf.tabs.some((tab) => tab.kind === "web" && tab.web === web));
   }
   /**
    * The sessions on screen: each pane's shown session tab. Unread tracking,

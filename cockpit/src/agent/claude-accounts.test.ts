@@ -1,7 +1,12 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import { execFileSync } from "node:child_process";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 
-import { accountBack, accountTrouble, ownScreenLine, claudeOrder, claudeReadings, usageWindows, DEFAULT_LOGIN, firstReady, isLoginAccount, limitUntil, loginDir, loginDirScript, moveAccount, nextAccount, spentNow, tokenDaysLeft } from "./claude-accounts.ts";
+import { accountAfterLogin, accountBack, accountLines, accountTrouble, pastDrop, lastLogin, limitMark, loginEmail, loginEmailScript, ownScreenLine, claudeOrder, claudeReadings, usageWindows, DEFAULT_LOGIN, firstReady, isLoginAccount, limitUntil, loginDir, loginDirScript, moveAccount, nextAccount, spentNow, tokenDaysLeft } from "./claude-accounts.ts";
+import { limitOnScreen } from "../phone/push.ts";
 
 test("the order keeps what was set, drops removed tokens and adds new ones last, the PC's login always in it", () => {
   assert.deepEqual(claudeOrder(undefined, []), [DEFAULT_LOGIN]);
@@ -129,6 +134,23 @@ test("after a move, the resumed screen's limit line is the last account's until 
   assert.equal(ownScreenLine(moved, idle, moved + 30_000), true, "a refusal too short to read as a turn");
 });
 
+test("back after a drop, the limit and sign-in lines it showed when cut off are not read again; new ones are", () => {
+  const before = ["⏺ Done.", "  5-hour limit reached ∙ resets 3pm  ", "Invalid API key · Please run /login", "5-hour limit 40%", "> "];
+  const stale = accountLines(before);
+  assert.deepEqual(stale, ["5-hour limit reached ∙ resets 3pm", "Invalid API key · Please run /login"], "the account's lines, trimmed; a usage readout is none");
+  assert.deepEqual(accountLines(["⏺ Done.", "> "]), [], "nothing to keep out");
+  // The same screen redrawn by tmux: nothing new to read, the old lines still there.
+  const redrawn = pastDrop([...before.slice(0, 4), "> hi"], stale);
+  assert.equal(limitOnScreen(redrawn.lines), false);
+  assert.equal(accountTrouble(redrawn.lines), undefined);
+  assert.equal(redrawn.still, true);
+  // A limit the AI hit while the link was down, in words it had not shown before: read.
+  const meanwhile = pastDrop([...before, "5-hour limit reached ∙ resets 8pm"], stale);
+  assert.equal(limitOnScreen(meanwhile.lines), true);
+  // The old lines scrolled away: the screen is read whole again.
+  assert.deepEqual(pastDrop(["⏺ Sure.", "> "], stale), { lines: ["⏺ Sure.", "> "], still: false });
+});
+
 test("an account a limit moved a session off waits while marked, is back once the mark is gone, and is no news once the session is up there again", () => {
   const order = ["personal", "company"];
   assert.equal(accountBack(order, { personal: 1000 }, "personal", "company", 500), "waiting");
@@ -137,4 +159,62 @@ test("an account a limit moved a session off waits while marked, is back once th
   assert.equal(accountBack(order, {}, "personal", "personal", 1500), undefined, "already back on it");
   assert.equal(accountBack(order, {}, "company", "personal", 1500), undefined, "above it: nothing to go back to");
   assert.equal(accountBack(order, {}, "gone", "company", 1500), undefined, "an account no longer in the order");
+});
+
+test("a limit mark says when it ends, and whether that is only a guess: no window of its own reading resets then", () => {
+  const now = 1_000_000_000;
+  const until = now + 3_600_000;
+  assert.equal(limitMark(undefined, [], now), undefined, "no mark");
+  assert.equal(limitMark(now - 1, [], now), undefined, "a mark past its end");
+  assert.deepEqual(limitMark(until, [{ resetsAt: until / 1000 }, undefined], now), { until, guessed: false }, "its own window resets then");
+  assert.deepEqual(limitMark(until, [{ resetsAt: until / 1000 + 60 }], now), { until, guessed: true }, "another time: limitUntil's five hours");
+  assert.deepEqual(limitMark(until, [], now), { until, guessed: true }, "no reading at all");
+});
+
+// As Claude Code 2.1.333 wrote them (2026-12-01), the env-token note cut short.
+const entry = (content: unknown, extra: Record<string, unknown> = {}) =>
+  JSON.stringify({ type: "user", isSidechain: false, message: { role: "user", content }, timestamp: "2026-12-01T01:02:55.521Z", sessionId: "s-1", ...extra });
+const loginAsked = entry("<command-name>/login</command-name>\n            <command-message>login</command-message>\n            <command-args></command-args>");
+const loginDone = entry("<local-command-stdout>Login successful\n\nCLAUDE_CODE_OAUTH_TOKEN was set in your environment when /login started.</local-command-stdout>");
+
+test("a /login that went through is found in a Claude record: when, and in which conversation", () => {
+  assert.deepEqual(lastLogin([entry("hi"), loginAsked, loginDone, entry("go on")].join("\n")), { at: Date.parse("2026-12-01T01:02:55.521Z"), session: "s-1" });
+  const later = entry("<command-name>/login</command-name>", { timestamp: "2026-12-01T02:00:00.000Z" });
+  const laterDone = entry("<local-command-stdout>Login successful</local-command-stdout>", { timestamp: "2026-12-01T02:00:01.000Z" });
+  assert.equal(lastLogin([loginAsked, loginDone, later, laterDone].join("\n"))?.at, Date.parse("2026-12-01T02:00:01.000Z"), "the newest");
+  assert.equal(lastLogin([loginAsked, entry("<local-command-stdout>Login interrupted</local-command-stdout>")].join("\n")), undefined, "given up");
+  assert.equal(lastLogin(loginDone), undefined, "no /login before it");
+  // Words about /login in the talk or a tool's output are not one.
+  assert.equal(lastLogin([entry([{ type: "tool_result", content: "<command-name>/login</command-name>" }]), loginDone].join("\n")), undefined);
+  assert.equal(lastLogin([loginAsked.replace('"isSidechain":false', '"isSidechain":true'), loginDone].join("\n")), undefined, "a subagent's");
+  assert.equal(lastLogin(`{"cut`), undefined);
+});
+
+test("the e-mail a Claude config folder is signed in with, and nothing else", () => {
+  assert.equal(loginEmail(JSON.stringify({ oauthAccount: { emailAddress: "me@corp.com", organizationName: "Corp" }, mcpServers: {} })), "me@corp.com");
+  assert.equal(loginEmail(JSON.stringify({ oauthAccount: {} })), undefined);
+  assert.equal(loginEmail("{not json"), undefined);
+});
+
+test("after a /login a session is on the account its e-mail names, else the one its config folder now holds", () => {
+  const login = "login-11111111-2222-3333-4444-555555555555";
+  const labels = { [DEFAULT_LOGIN]: "개인", "tok-1": "Me@Corp.com " };
+  assert.deepEqual(accountAfterLogin("tok-2", "me@corp.com", labels, {}), { id: "tok-1" }, "a name that is the e-mail");
+  assert.deepEqual(accountAfterLogin("tok-2", "boss@corp.com", labels, { [login]: "boss@corp.com" }), { id: login }, "an e-mail known");
+  // Unknown: a token's session now runs on the PC's own login; a login's own folder keeps its id.
+  assert.deepEqual(accountAfterLogin("tok-2", "new@corp.com", labels, {}), { id: DEFAULT_LOGIN, direct: "new@corp.com" });
+  assert.deepEqual(accountAfterLogin(login, "new@corp.com", labels, {}), { id: login, direct: "new@corp.com" });
+  assert.deepEqual(accountAfterLogin(DEFAULT_LOGIN, undefined, labels, {}), { id: DEFAULT_LOGIN, direct: "" }, "its e-mail unread");
+});
+
+test("a PC prints a config folder's sign-in e-mail and nothing else of the file", () => {
+  const dir = mkdtempSync(join(tmpdir(), "lepons-email-"));
+  try {
+    const file = join(dir, "it's .claude.json").replace(/\\/g, "/");
+    writeFileSync(file, JSON.stringify({ mcpServers: { x: { env: { TOKEN: "secret-123" } } }, oauthAccount: { emailAddress: "me@corp.com" } }, null, 2));
+    assert.equal(execFileSync("sh", ["-c", loginEmailScript(file)]).toString().trim(), "me@corp.com");
+    assert.equal(execFileSync("sh", ["-c", loginEmailScript(`${file}.gone`)]).toString(), "", "no file: nothing");
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 });

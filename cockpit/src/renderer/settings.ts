@@ -1,21 +1,23 @@
 import type { t as translate } from "../i18n/i18n.ts";
 import { formatDate } from "../i18n/i18n.ts";
 import type { PcState } from "../shared/status.ts";
-import type { AgentAccount, LlmSaved, PhoneSettingsView, SettingsAction, SettingsInfo } from "../shared/ipc.ts";
+import type { AgentAccount, DesktopState, LlmSaved, PhoneSettingsView, SettingsAction, SettingsInfo } from "../shared/ipc.ts";
 import type { TokenStats } from "../agent/token-stats.ts";
 import { compactTokens, modelLabel, modelStacks, modelTotals, NAMED_MODELS, tokenDates, tokenTotals, usdCeiling, usdDays, usdText, usdTick } from "./token-totals.ts";
 import { agentKinds, agents, type AgentKind } from "../agent/agents.ts";
 import { accountAction } from "../agent/install.ts";
 import { AUTO_MINUTES, autoAnswerWait, autoMinutes } from "../phone/auto-answer.ts";
+import { AWAY_CLOSE } from "../main/away-close.ts";
 import type { SetupStep } from "./phone-setup.ts";
 import { relayRow, relayStopped } from "./relay-state.ts";
-import { FONT_FAMILIES, FONT_SIZE, SETTINGS_GROUPS, settingsTabs, tabSections, type SettingsSection, type SettingsTab, type ThemeChoice } from "./settings-tabs.ts";
+import { desktopSwitch, FONT_FAMILIES, FONT_SIZE, SETTINGS_GROUPS, settingsTabs, tabSections, type SettingsSection, type SettingsTab, type ThemeChoice } from "./settings-tabs.ts";
 import { isLlmPlatform, LLM_PLATFORMS, type LlmPlatform } from "../agent/local-llm.ts";
 import type { LlmKey } from "../main/llm-keys.ts";
 import { agentLogos, platformLogos } from "./agent-logos.ts";
 import { DEFAULT_LOGIN, firstReady, isLoginAccount, LOGIN_AGENTS, moveAccount, spentNow, TOKEN_KIND, tokenDaysLeft, type AccountAgent, type ClaudeAccounts } from "../agent/claude-accounts.ts";
 import { buttons, line } from "./automation.ts";
 import { lucideIcon } from "./lucide.ts";
+import { FIREWALLD_LAN, UFW_LAN, WINDOWS_SSH_SERVER } from "./guide.ts";
 
 /**
  * The settings window: one tab per setting down the left, that setting on
@@ -72,6 +74,8 @@ interface SettingsDeps {
   phoneSetup(what: "walk" | "password" | "key" | "renew"): void;
   /** The Authenticator step alone, waited out: true once it is set up. */
   setupTwoFactor(): Promise<boolean>;
+  /** Phone access on or off, as the phone window's checkbox does. */
+  setPhoneAllowed(on: boolean): void;
 }
 
 const cockpit = window.cockpit;
@@ -106,6 +110,41 @@ let tokensLoading = false;
 let tokensFailed = false;
 let tokenRequest = 0;
 let tokenProject = "";
+/** 데스크톱 조작's state as main last told it; asked when first drawn. */
+let desktopNow: DesktopState | undefined;
+/**
+ * Its row: the state and a switch, made once and changed in place on each state, so a download's progress redraws
+ * neither the tab nor the switch (which keeps the focus and the panel its scroll).
+ */
+const desktopText = document.createElement("span");
+const desktopToggle = document.createElement("button");
+desktopToggle.type = "button";
+desktopToggle.className = "setSwitch";
+desktopToggle.setAttribute("role", "switch");
+desktopToggle.dataset.focus = "desktopSwitch";
+desktopToggle.addEventListener("click", () => void cockpit.desktopSet(desktopNow?.kind !== "on").catch(() => undefined));
+const desktopBox = document.createElement("div");
+desktopBox.className = "setAccount";
+desktopBox.append(desktopText, desktopToggle);
+function drawDesktop(): void {
+  if (!deps) return;
+  const { t } = deps;
+  const state = desktopNow;
+  const text = !state ? "" : state.kind === "installing" ? t("desktop.installing", { percent: Math.floor(state.fraction * 100) })
+    // A download that failed checked nothing: said as such, not as a failed check.
+    // ponytail: borrows the file view's words until desktop.* gets its own download line.
+    : state.kind === "failed" ? (state.error === "download" ? t("files.downloadFailed", { detail: "Cua Driver" }) : t("desktop.failed", { reason: state.error }))
+    : t(`desktop.${state.kind}`);
+  const { checked, disabled } = desktopSwitch(state);
+  desktopText.textContent = text;
+  desktopToggle.setAttribute("aria-checked", String(checked));
+  desktopToggle.setAttribute("aria-label", t("settings.tab.desktop"));
+  desktopToggle.disabled = disabled;
+}
+cockpit.onDesktopState((state) => {
+  desktopNow = state;
+  drawDesktop();
+});
 /** Closes the ⋯ menu that is open, if one is. */
 let closeMenu: (() => void) | undefined;
 // A click anywhere but the menu and its own button closes it.
@@ -214,7 +253,8 @@ function render(): void {
   }));
   const title = document.createElement("h3");
   title.textContent = t(`settings.tab.${shown}`);
-  // Lamps redraw the panel often; a control keyboard focus was on keeps it.
+  // Lamps redraw the panel often; a control the focus was on keeps it. It is not scrolled to, or a lamp's
+  // redraw would jump the panel to it while the person works further down.
   const focused = (document.activeElement as HTMLElement | null)?.dataset.focus;
   const sections = tabSections(shown, info.platform);
   // One setting reads as before; several each get a heading and what they are for.
@@ -226,7 +266,7 @@ function render(): void {
       if (section !== shown) {
         const heading = document.createElement("h4");
         heading.textContent = t(`settings.tab.${section}`);
-        box.append(heading);
+        box.append(withIcon(heading, section));
       }
       box.append(subLine(t(`settings.${section}.sub`)), ...panels[section](deps!, info!));
       return box;
@@ -234,9 +274,50 @@ function render(): void {
   // Drawn again in place (a click's change), it stays scrolled where it was; another tab starts at the top.
   const top = shown === lastShown ? panel.scrollTop : 0;
   lastShown = shown;
-  panel.replaceChildren(title, ...body);
+  panel.replaceChildren(withIcon(title, shown), ...body);
+  if (focused) panel.querySelector<HTMLElement>(`[data-focus="${CSS.escape(focused)}"]`)?.focus({ preventScroll: true });
   panel.scrollTop = top;
-  if (focused) panel.querySelector<HTMLElement>(`[data-focus="${CSS.escape(focused)}"]`)?.focus();
+}
+
+/** A heading, and its section's refresh at the line's right end if it has one. The tab's own section's is on the title. */
+function withIcon(heading: HTMLElement, section: SettingsSection | SettingsTab): HTMLElement {
+  const icon = headIcons[section]?.(deps!);
+  if (!icon) return heading;
+  const row = document.createElement("div");
+  row.className = "setHead";
+  row.append(heading, icon);
+  return row;
+}
+
+/** 다시 확인 as a borderless icon button; its words are its name and tip. */
+function refreshButton(label: string, focus: string, click: () => void): HTMLButtonElement {
+  const button = document.createElement("button");
+  button.type = "button";
+  button.className = "setRefresh";
+  button.title = label;
+  button.setAttribute("aria-label", label);
+  button.dataset.focus = focus;
+  button.append(lucideIcon("rotateCw"));
+  button.addEventListener("click", click);
+  return button;
+}
+
+/** An on/off setting as a card: its words, then the remote PC rows' switch at the right end. */
+function switchRow(label: string, on: boolean, focus: string, flip: () => void): HTMLElement {
+  const row = document.createElement("div");
+  row.className = "setAccount";
+  const name = document.createElement("span");
+  name.textContent = label;
+  const toggle = document.createElement("button");
+  toggle.type = "button";
+  toggle.className = "setSwitch";
+  toggle.dataset.focus = focus;
+  toggle.setAttribute("role", "switch");
+  toggle.setAttribute("aria-checked", String(on));
+  toggle.setAttribute("aria-label", label);
+  toggle.addEventListener("click", flip);
+  row.append(name, toggle);
+  return row;
 }
 
 /** What a setting is for, under its heading. */
@@ -688,7 +769,7 @@ function accountsPanel(deps: SettingsDeps, agent: AccountAgent): HTMLElement[] {
         b.className = "setEye";
         b.append(glyph);
         b.title = label;
-        b.dataset.focus = `${focus}:${id}`;
+        b.dataset.focus = `${agent}:${focus}:${id}`;   // unique in the panel: two AIs can hold the same key's id
         b.setAttribute("aria-label", `${name.textContent} ${label}`);
         b.disabled = off;
         b.addEventListener("click", act);
@@ -822,7 +903,7 @@ function accountsPanel(deps: SettingsDeps, agent: AccountAgent): HTMLElement[] {
       ? [buttons([t("accounts.useDefault", { agent: short }), () => save({ noDefault: false })])]
       : [];
     list.replaceChildren(...rows, ...pending, ...moveOpen, note, ...back, auto, ...ways, own);
-    if (focus) list.querySelector<HTMLElement>(`[data-focus="${CSS.escape(focus)}"]`)?.focus();
+    if (focus) list.querySelector<HTMLElement>(`[data-focus="${CSS.escape(focus)}"]`)?.focus({ preventScroll: true });
     dragToOrder(list, order, setDraft, () => fill(accounts, saved));
     // Open until there is a second account; after the first draw, left as the person left it.
     if (guide && fresh && !drawn) {
@@ -1254,13 +1335,122 @@ function loadTokens(): void {
   });
 }
 
+/**
+ * Setting a PC up by hand to be connected to, for when the switch cannot: each OS's steps, words by key and commands
+ * ("$ ...") as they are typed. This PC's OS comes first and open.
+ */
+const MANUAL_SSH: Array<[os: string, name: string, steps: string[]]> = [
+  ["win32", "Windows", [
+    "settings.allow.manualWin",
+    ...WINDOWS_SSH_SERVER.map((command) => `$${command}`),
+    "settings.allow.manualWinFirewall",
+    "settings.allow.manualWinPassword",
+  ]],
+  ["linux", "Linux", [
+    "settings.allow.manualLinux",
+    "$sudo apt install openssh-server",
+    "$sudo systemctl enable --now ssh",
+    "settings.allow.manualLinuxUfw",
+    `$${UFW_LAN}`,
+    "settings.allow.manualLinuxFirewalld",
+    `$${FIREWALLD_LAN}`,
+  ]],
+  ["darwin", "Mac", ["settings.allow.manualMac"]],
+];
+/** Kept across the panel's redraws (a lamp redraws 원격 PC 관리): what was opened stays open. */
+let manualOpen = false;
+let manualOs: Set<string> | undefined;
+/** Set by a failed allow's 직접 설정하는 법: the guide is opened and scrolled to once. */
+let revealManual = false;
+
+/** Under the allow switch: a Public network it does not open on, a wider SSH rule that is not Lepons', and this PC's fingerprint. */
+function allowNotes({ t }: SettingsDeps, info: SettingsInfo): HTMLElement[] {
+  const notes = [
+    ...(info.publicNets?.length ? [t("settings.allow.public", { name: info.publicNets.join(", ") })] : []),
+    ...(info.oldRule ? [t("settings.allow.oldRule")] : []),
+    ...(info.wideRule ? [t("settings.allow.wideRule")] : []),
+    ...(info.allowed && info.fingerprint ? [t("settings.allow.fingerprint", { fingerprint: info.fingerprint })] : []),
+  ];
+  return notes.map((text) => {
+    const note = line(text);
+    note.className = "setNote";
+    return note;
+  });
+}
+
+/** Opens 원격 PC 관리 at 직접 설정하는 법. */
+export function showManualSsh(): void {
+  manualOpen = revealManual = true;
+  openSettings("remotes");
+}
+
+function manualSsh({ t }: SettingsDeps, platform: string): HTMLElement {
+  const open = manualOs ??= new Set([platform]);
+  const guide = document.createElement("details");
+  guide.className = "setAdvanced setGuide setManual";
+  guide.open = manualOpen;
+  guide.addEventListener("toggle", () => (manualOpen = guide.open));
+  const summary = document.createElement("summary");
+  summary.textContent = t("settings.allow.manual");
+  guide.append(summary, line(t("settings.allow.manualIntro")), ...manualSshParts(t, [platform, ...MANUAL_SSH.map(([os]) => os).filter((os) => os !== platform)], open));
+  if (revealManual) {
+    revealManual = false;
+    requestAnimationFrame(() => guide.scrollIntoView({ block: "nearest" }));
+  }
+  return guide;
+}
+
+/**
+ * Each of `oses`' steps in its own fold, in that order; those in `open` open, and kept so as they are toggled.
+ * Also under a failed connection in the add-PC dialog (main.ts).
+ */
+export function manualSshParts(t: typeof translate, oses: string[], open: Set<string>): HTMLElement[] {
+  return oses.flatMap((os) => MANUAL_SSH.filter(([id]) => id === os)).map(([os, name, steps]) => {
+    const part = document.createElement("details");
+    part.open = open.has(os);
+    part.addEventListener("toggle", () => void (part.open ? open.add(os) : open.delete(os)));
+    const head = document.createElement("summary");
+    head.textContent = name;
+    part.append(head, ...steps.map((step) => {
+      if (!step.startsWith("$")) return line(t(step));
+      const command = step.slice(1);
+      const row = document.createElement("div");
+      row.className = "setCmd";
+      const code = document.createElement("code");
+      code.textContent = command;
+      const copy = refreshButton(t("keys.copy"), `copy:${command}`, () => {
+        cockpit.writeClipboard(command);
+        copy.title = t("keys.copied");
+      });
+      copy.replaceChildren(lucideIcon("copy"));
+      row.append(code, copy);
+      return row;
+    }));
+    return part;
+  });
+}
+
+/** The PC the AI 계정 tab shows. */
+const accountsPcOf = (all: ReturnType<SettingsDeps["pcs"]>) => all.find((candidate) => candidate.id === accountsPc) ?? all[0];
+
+const headIcons: Partial<Record<SettingsSection | SettingsTab, (deps: SettingsDeps) => HTMLButtonElement>> = {
+  agents: ({ t, pcs }) => refreshButton(t("settings.agents.recheck"), "agentsRecheck", () => {
+    const pc = accountsPcOf(pcs());
+    if (pc) checked.delete(pc.id);
+    render();
+  }),
+  tokens: ({ t }) => {
+    const refresh = refreshButton(t("settings.tokens.refresh"), "tokensRefresh", () => { loadTokens(); render(); });
+    refresh.disabled = tokensLoading;
+    return refresh;
+  },
+  update: ({ t }) => refreshButton(t("settings.update.check"), "checkUpdate", act("checkUpdate")),
+};
+
 const panels: Record<SettingsSection, (deps: SettingsDeps, info: SettingsInfo) => HTMLElement[]> = {
   tokens: ({ t }) => {
     if (!tokens && !tokensLoading && !tokensFailed) loadTokens();
     const nodes: HTMLElement[] = [line(t("settings.tokens.coverage"))];
-    const refresh = buttons([t("settings.tokens.refresh"), () => { loadTokens(); render(); }]);
-    refresh.querySelector("button")!.disabled = tokensLoading;
-    nodes.push(refresh);
     if (tokensLoading) nodes.push(line(t("settings.tokens.loading")));
     else if (tokensFailed) nodes.push(line(t("settings.tokens.error")));
     if (!tokens) return nodes;
@@ -1321,7 +1511,7 @@ const panels: Record<SettingsSection, (deps: SettingsDeps, info: SettingsInfo) =
         render();
       })),
   // 일반: what Lepons does on its own -- at start, and while the operator is away.
-  startup: ({ t, restoreAlways, setRestoreAlways }) => {
+  startup: ({ t, restoreAlways, setRestoreAlways }, info) => {
     const row = document.createElement("label");
     const box = document.createElement("input");
     box.type = "checkbox";
@@ -1355,7 +1545,15 @@ const panels: Record<SettingsSection, (deps: SettingsDeps, info: SettingsInfo) =
     const autoHint = document.createElement("p");
     autoHint.className = "setNote";
     autoHint.textContent = t("settings.startup.autoHint");
-    return [row, autoRow, waitRow, autoHint];
+    // Kept by main, which reads it when the screen locks or the PC sleeps.
+    const away = AWAY_CLOSE.map((value) => radio("setAwayClose", t(`settings.startup.away.${value}`), info.awayClose === value, () => {
+      info.awayClose = value;
+      cockpit.settingsAction("awayClose", value);
+    }));
+    const awayHint = document.createElement("p");
+    awayHint.className = "setNote";
+    awayHint.textContent = t("settings.startup.awayHint");
+    return [row, autoRow, waitRow, autoHint, line(t("settings.startup.away")), ...away, awayHint];
   },
   claudeAccounts: (deps) => accountsPanel(deps, "claude"),
   codexAccounts: (deps) => accountsPanel(deps, "codex"),
@@ -1364,7 +1562,7 @@ const panels: Record<SettingsSection, (deps: SettingsDeps, info: SettingsInfo) =
   agents: (deps, info) => {
     const { t, pcs, reconnectPc } = deps;
     const all = pcs();
-    const pc = all.find((candidate) => candidate.id === accountsPc) ?? all[0];
+    const pc = accountsPcOf(all);
     if (!pc) return [];
     const chips = document.createElement("div");
     chips.className = "setChips";
@@ -1398,12 +1596,9 @@ const panels: Record<SettingsSection, (deps: SettingsDeps, info: SettingsInfo) =
     }
     const draw = (accounts: AgentAccount[]) => list.replaceChildren(
       ...accounts.map((account) => accountRow(deps, info, pc, account)),
-      buttons([t("settings.agents.recheck"), () => {
-        checked.delete(pc.id);
-        render();
-      }], ...(pc.kind === "ssh" && accounts.every((account) => "unknown" in account && account.unknown)
-        ? [[t("settings.agents.connect"), () => reconnectPc(pc.id)] as [string, () => void]]
-        : [])),
+      ...(pc.kind === "ssh" && accounts.every((account) => "unknown" in account && account.unknown)
+        ? [buttons([t("settings.agents.connect"), () => reconnectPc(pc.id)])]
+        : []),
     );
     const seen = checkedSeen.get(pc.id);
     if (seen) draw(seen);
@@ -1433,7 +1628,22 @@ const panels: Record<SettingsSection, (deps: SettingsDeps, info: SettingsInfo) =
     });
     return [guard, list, keyForm(deps)];
   },
-  allow: ({ t }) => [buttons([t("settings.allow.on"), act("allowOn")], [t("settings.allow.off"), act("allowOff")])],
+  desktop: ({ t }) => {
+    if (!desktopNow) {
+      void cockpit.desktopState().then((state) => {
+        desktopNow ??= state;
+        drawDesktop();
+      });
+    }
+    drawDesktop();
+    return [line(t("desktop.help2")), line(t("desktop.help3")), desktopBox];
+  },
+  // Main asks first either way, then the Windows admin prompt; the window is drawn again once that is over.
+  allow: (deps, info) => [
+    switchRow(deps.t("settings.allow.switch"), info.allowed === true, "allowSwitch", act(info.allowed ? "allowOff" : "allowOn")),
+    ...allowNotes(deps, info),
+    manualSsh(deps, info.platform),
+  ],
   key: ({ t }) => [buttons([t("settings.key.copy"), act("copyKey")])],
   remotes: (deps) => {
     const { t, remotes, addPc } = deps;
@@ -1458,7 +1668,7 @@ const panels: Record<SettingsSection, (deps: SettingsDeps, info: SettingsInfo) =
     }
     return [head, ...list.map((pc) => remoteRow(deps, pc))];
   },
-  phone: ({ t, phone, pairPhone, unpairPhone, phoneSetupStep, phoneSetup }) => {
+  phone: ({ t, phone, pairPhone, unpairPhone, phoneSetupStep, phoneSetup, setPhoneAllowed }) => {
     const view = phone();
     if (!view) return [];
     const relay = view.relay;
@@ -1484,7 +1694,7 @@ const panels: Record<SettingsSection, (deps: SettingsDeps, info: SettingsInfo) =
         row.append(note);
       }
       out.push(row);
-      if (!view.allowed) out.push(buttons([t("settings.phone.turnOn"), () => void cockpit.setPhoneAllowed(true)]));
+      out.push(switchRow(t("phone.allowed"), view.allowed, "phoneAllowed", () => setPhoneAllowed(!view.allowed)));
     } else out.push(line(t("settings.phone.none")));
     // A sign-in that exists can change with no phone paired: a lost phone is let go first.
     const changes: Array<[string, () => void]> = view.hasPassword && view.totpReady ? [
@@ -1572,7 +1782,7 @@ const panels: Record<SettingsSection, (deps: SettingsDeps, info: SettingsInfo) =
       }]),
     ];
   },
-  update: ({ t }, info) => [line(t("settings.update.version", { version: info.version })), buttons([t("settings.update.check"), act("checkUpdate")])],
+  update: ({ t }, info) => [line(t("settings.update.version", { version: info.version }))],
   tour: ({ t, startTour }) => [buttons([t("settings.tour.start"), () => {
     dialog.close();
     startTour();

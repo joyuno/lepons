@@ -7,9 +7,27 @@ export interface Outage {
   told: boolean;
 }
 
-// Retrying these only repeats the refusal -- and a failed login every
-// minute is what gets an address banned by fail2ban.
-const hopeless = new Set(["auth_failed", "host_key_unknown", "host_key_changed", "forward_denied"]);
+// The network's own failures (ConnectFailure), which waiting can fix. Anything else -- auth_failed, a host key,
+// forward_denied, or a key problem worded as a sentence by ensureKeyReady -- only repeats the refusal, and a failed
+// login every minute is what gets an address banned by fail2ban.
+const transient = new Set(["refused", "no_route", "dns_failed", "connect_timeout", "unreachable", "connection_lost", "other_pc"]);
+/** Whether trying again can help: only after a network failure, or one that gave no reason. */
+export const retryable = (reason: string | undefined): boolean => reason === undefined || transient.has(reason);
+
+/**
+ * Whether to try again for a PC with no outage (no lines drawn): only while a session there is up -- one coming up
+ * tries again anyway (onSessionState) -- so a PC that went off is not dialled every minute for as long as Lepons runs.
+ */
+export const quietRetry = (reason: string | undefined, sessionUp: boolean): boolean => sessionUp && retryable(reason);
+
+/**
+ * An endpoint down, or not up yet. Only a PC with lines drawn (`shared`) has an outage to show and tell about; one
+ * with none has an endpoint for the browser tools all the same, but nobody asked it to share, so it is retried quietly.
+ */
+export function beginOutage(outages: Map<string, Outage>, nodeId: string, shared: boolean, now: number): boolean {
+  if (shared) outages.set(nodeId, { since: now, attempts: 0, told: false });
+  return shared;
+}
 
 /** Past a network hiccup: worth a popup, not before. */
 export const tellAfterMs = 90_000;
@@ -29,7 +47,7 @@ export function failedTry(
 ): { retry: boolean; tell: boolean } {
   outage.attempts += 1;
   if (reason) outage.reason = reason;
-  const retry = reason === undefined || !hopeless.has(reason);
+  const retry = retryable(reason);
   const tell = visible && !outage.told && (!retry || now - outage.since >= tellAfterMs);
   if (tell) outage.told = true;
   return { retry, tell };

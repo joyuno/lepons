@@ -1,6 +1,7 @@
 import { posixQuote, type Session, type SessionState } from "../session/state.ts";
 import type { CommandDir } from "../phone/suggest.ts";
 import type { RecordFormat } from "../workflow/turn.ts";
+import { SESSION_HEADER, SESSION_VARIABLE } from "../mcp/caller.ts";
 
 export type AgentKind = "claude" | "codex" | "grok" | "agy" | "agent" | "opencode";
 
@@ -18,6 +19,14 @@ export type Executor = AgentKind | "shell";
  */
 export const codexTokenVariable = "LEPONS_TOKEN";
 
+/**
+ * The session header as a CLI that expands `${VAR}` in its MCP headers takes it (Claude, Grok: task-0 spike, Outcome C).
+ * Stored and printed back by `mcp get` as is, so it is also what an agreeing registration shows.
+ */
+const sessionHeaderLine = `${SESSION_HEADER}: \${${SESSION_VARIABLE}}`;
+/** What a `get` prints for a registration that agrees: its URL, its token and the session header. */
+const registrationMarks = (url: string, token: string): string[] => [`URL: ${url}`, `Bearer ${token}`, sessionHeaderLine];
+
 /** How an agent is told about an MCP server: a command of its own, or a file it reads. */
 export type McpCommand = {
   /** Registers the cockpit's endpoint with this agent, on that machine. */
@@ -27,6 +36,8 @@ export type McpCommand = {
   get?(name: string): string;
   /** No way to compare, and add does not replace: taken off first. */
   removeFirst?: true;
+  /** A file the session header goes into after `add`, which has no flag for it (edit: undefined writes nothing). */
+  sessionFile?: { file: string; edit(existing: string | undefined): string | undefined };
   /**
    * Holds a server with a token of its own, which the tools bridge needs. The
    * others read LEPONS_TOKEN, which only the share sets.
@@ -40,6 +51,8 @@ export type McpFile = {
   urlKey: "serverUrl" | "url";
   /** OpenCode's own layout: servers under "mcp", each { type: "remote", url, headers }. */
   opencode?: true;
+  /** The session header's value, in the variable syntax this agent expands; null where it sends any form literally. */
+  session: string | null;
 };
 
 /**
@@ -208,7 +221,7 @@ export const agents: Record<AgentKind, AgentSpec> = {
         // rather than only in whichever directory it happened to run in.
         add: (url, token) =>
           `claude mcp add --scope user --transport http lepons ${posixQuote(url)} ` +
-          `--header ${posixQuote(`Authorization: Bearer ${token}`)}`,
+          `--header ${posixQuote(`Authorization: Bearer ${token}`)} --header ${posixQuote(sessionHeaderLine)}`,
         remove: (name) => `claude mcp remove ${name} -s user`,
         get: (name) => `claude mcp get ${name}`,
         toolsBridge: true,
@@ -270,6 +283,9 @@ export const agents: Record<AgentKind, AgentSpec> = {
           `codex mcp add lepons --url ${posixQuote(url)} ` +
           `--bearer-token-env-var ${codexTokenVariable}`,
         remove: (name) => `codex mcp remove ${name}`,
+        // Its http_headers sends `${VAR}` literally; env_http_headers names the variable (Outcome C). `mcp add` rewrites
+        // the table without it, so it goes back in after every add.
+        sessionFile: { file: ".codex/config.toml", edit: codexSessionHeaderWith },
         toolsBridge: false,
       },
       commands: {
@@ -313,7 +329,7 @@ export const agents: Record<AgentKind, AgentSpec> = {
         // quotes keep the shell from expanding it first.
         add: (url) =>
           `grok mcp add --transport http lepons ${posixQuote(url)} ` +
-          `--header ${posixQuote(`Authorization: Bearer \${${codexTokenVariable}}`)}`,
+          `--header ${posixQuote(`Authorization: Bearer \${${codexTokenVariable}}`)} --header ${posixQuote(sessionHeaderLine)}`,
         remove: (name) => `grok mcp remove ${name}`,
         removeFirst: true,
         toolsBridge: false,
@@ -359,7 +375,8 @@ export const agents: Record<AgentKind, AgentSpec> = {
       transcript: null,
       status: "rhythm",
       // No mcp add: lepons is written into its MCP file (mcpFileWith).
-      mcp: { file: ".gemini/config/mcp_config.json", urlKey: "serverUrl" },
+      // It sends ${VAR}, $VAR and ${env:VAR} alike literally (Outcome C): no session header, the one-session rule instead.
+      mcp: { file: ".gemini/config/mcp_config.json", urlKey: "serverUrl", session: null },
       // ponytail: its own commands are not listed; add when its command folder is read.
       commands: null,
       delegate: null,
@@ -395,7 +412,7 @@ export const agents: Record<AgentKind, AgentSpec> = {
       transcript: null,
       status: "rhythm",
       // No mcp add: lepons is written into its MCP file (mcpFileWith).
-      mcp: { file: ".cursor/mcp.json", urlKey: "url" },
+      mcp: { file: ".cursor/mcp.json", urlKey: "url", session: `\${env:${SESSION_VARIABLE}}` },
       // ponytail: its own commands are not listed; add when its command folder is read.
       commands: null,
       delegate: null,
@@ -430,7 +447,8 @@ export const agents: Record<AgentKind, AgentSpec> = {
       transcript: "opencode",
       status: "record",
       // `opencode mcp add` has no remove, so lepons is written into its global config.
-      mcp: { file: ".config/opencode/opencode.json", urlKey: "url", opencode: true },
+      // ponytail: {env:VAR} is its documented form, untested (not installed for the spike); check when it is.
+      mcp: { file: ".config/opencode/opencode.json", urlKey: "url", opencode: true, session: `{env:${SESSION_VARIABLE}}` },
       commands: {
         builtins: "opencode",
         // It reads command/ and commands/ alike (`{command,commands}/**/*.md`, 1.19.5).
@@ -487,7 +505,7 @@ export function mcpRegisterScript(name: string, url: string, token: string, chos
     // registration as the port, and one that still points at the right place
     // with last launch's token answers 401 rather than failing to connect.
     const write = get
-      ? `${get} | grep -qF ${posixQuote(`URL: ${url}`)} && ${get} | grep -qF ${posixQuote(`Bearer ${token}`)} || { ${remove}; ${add}; }`
+      ? `${registrationMarks(url, token).map((mark) => `${get} | grep -qF ${posixQuote(mark)}`).join(" && ")} || { ${remove}; ${add}; }`
       : mcp.removeFirst ? `${remove}; ${add}` : add;
     return `if ${present}; then { out=$( ${write} ) || { echo "${label}: $out"; rc=1; }; }; fi`;
   });
@@ -546,7 +564,7 @@ export function signedInFrom(code: number, output: string): boolean {
  * write nothing: already so, or a file this did not understand, which
  * rewriting would destroy (and which the agent cannot read either).
  */
-export function mcpFileWith(existing: string | undefined, entry: { url: string; token: string } | undefined, urlKey: "serverUrl" | "url", opencode = false): string | undefined {
+export function mcpFileWith(existing: string | undefined, entry: { url: string; token: string } | undefined, urlKey: "serverUrl" | "url", opencode = false, session: string | null = null): string | undefined {
   let config: unknown = {};
   if (existing !== undefined && existing.trim() !== "") {
     try { config = JSON.parse(existing); } catch { return undefined; }
@@ -557,11 +575,33 @@ export function mcpFileWith(existing: string | undefined, entry: { url: string; 
   const servers = file[key] ?? {};
   if (typeof servers !== "object" || servers === null || Array.isArray(servers)) return undefined;
   const { lepons, ...others } = servers as Record<string, unknown>;
-  const headers = entry && { Authorization: `Bearer ${entry.token}` };
+  const headers = entry && { Authorization: `Bearer ${entry.token}`, ...(session !== null ? { [SESSION_HEADER]: session } : {}) };
   const next = entry && (opencode ? { type: "remote", url: entry.url, headers, enabled: true } : { [urlKey]: entry.url, headers });
   if (JSON.stringify(lepons) === JSON.stringify(next)) return undefined;
   file[key] = next ? { ...others, lepons: next } : others;
   return JSON.stringify(file, null, 2) + "\n";
+}
+
+/** Whether a local `get` printed a registration that agrees (registrationMarks). */
+export const registrationAgrees = (output: string, url: string, token: string): boolean =>
+  registrationMarks(url, token).every((mark) => output.includes(mark));
+
+/**
+ * Codex's config.toml with the session header in the `[mcp_servers.lepons]` table `codex mcp add` wrote. Undefined
+ * means write nothing: no such table (not registered), or env_http_headers already there in any form -- a second one
+ * is invalid TOML, and Codex would not start.
+ */
+function codexSessionHeaderWith(existing: string | undefined): string | undefined {
+  const lines = existing?.split("\n") ?? [];
+  const name = (key: string) => `\\s*["']?${key}["']?\\s*`;
+  const table = (rest: string) => new RegExp(`^\\s*\\[${name("mcp_servers")}\\.${name("lepons")}${rest}\\]`);
+  const at = lines.findIndex((line) => table("").test(line));
+  if (at < 0 || lines.some((line) => table(`\\.${name("env_http_headers")}`).test(line))) return undefined;
+  const next = lines.findIndex((line, index) => index > at && line.trim().startsWith("["));
+  const there = new RegExp(`^${name("env_http_headers")}[.=]`, "i");
+  if (lines.slice(at + 1, next < 0 ? undefined : next).some((line) => there.test(line))) return undefined;
+  lines.splice(at + 1, 0, `env_http_headers = { "${SESSION_HEADER}" = "${SESSION_VARIABLE}" }`);
+  return lines.join("\n");
 }
 
 /** `KEY=value` prefixes for a remote shell line, quoted for the shell. */

@@ -5,6 +5,14 @@ import { sharedReads } from "../machine/machine.ts";
 import type { RepoCatalog } from "./catalog.ts";
 import { delegateAgents, type AgentKind } from "../agent/agents.ts";
 import { MAX_SCHEDULE_TEXT, parseWhen, type When } from "../agent/schedule.ts";
+import type { BrowserHub } from "../main/browser-drive.ts";
+import { DRIVE_RULES, registerBrowserTools } from "./browser-tools.ts";
+import { registerDesktopTools, type DesktopHub } from "./desktop-tools.ts";
+
+/** The desktop tools' rules, in the instructions of this PC's endpoint only. */
+export const DESKTOP_RULES =
+  "desktop_* tools act on one window you name, on the user's screen, and the user can stop them at any time. " +
+  "Before paying, deleting, sending or signing in, stop and ask in the chat. Typed text is not kept; never type passwords.";
 
 /**
  * Cross-machine delegation, mediated by the cockpit.
@@ -71,6 +79,15 @@ function badTimetable(jobs: Array<{ when: string }>): string | undefined {
   return undefined;
 }
 
+/** What the tools that drive this PC's screen need: the endpoint's PC, its open AI sessions, and the hubs. */
+export interface DriveTools {
+  nodeId: string;
+  aiSessions(): string[];
+  browser?: BrowserHub;
+  /** Only on this PC's endpoint. */
+  desktop?: DesktopHub;
+}
+
 /** A schedule_task call, its `when` already checked by parseWhen. */
 export interface ScheduleRequest {
   repo: string;
@@ -90,7 +107,7 @@ export interface ScheduleRequest {
  * always labelled -- an agent must never mistake masked or partial content for
  * the whole file.
  */
-export function createMcpServer(catalog: RepoCatalog, hub: DelegationHub): McpServer {
+export function createMcpServer(catalog: RepoCatalog, hub: DelegationHub, drive?: DriveTools): McpServer {
   // Naming the machines, not just the mechanism. An agent asked "is the
   // MacBook still connected" matches on the word it was given, and nothing in
   // a description about "shared repositories" contains it -- which is how a
@@ -118,7 +135,9 @@ export function createMcpServer(catalog: RepoCatalog, hub: DelegationHub): McpSe
         "first, never by inspecting this machine's network.\n\n" +
         "read_file and search_repo read; they cannot change anything. To have " +
         "a file edited on the machine that owns it, use delegate_task. To run a " +
-        "task on a timetable -- one that goes on while this PC is off -- use schedule_task.",
+        "task on a timetable -- one that goes on while this PC is off -- use schedule_task." +
+        (drive?.browser ? `\n\n${DRIVE_RULES}` : "") +
+        (drive?.desktop ? `\n\n${DESKTOP_RULES}` : ""),
     },
   );
 
@@ -458,6 +477,9 @@ export function createMcpServer(catalog: RepoCatalog, hub: DelegationHub): McpSe
       return outcome.ok ? { content: text(outcome.report) } : { isError: true, content: text(outcome.error) };
     },
   );
+
+  if (drive?.browser) registerBrowserTools(server, { ...drive, browser: drive.browser });
+  if (drive?.desktop) registerDesktopTools(server, { ...drive, desktop: drive.desktop });
 
   return server;
 }

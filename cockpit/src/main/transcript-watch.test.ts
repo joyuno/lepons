@@ -116,18 +116,21 @@ const shell = process.platform === "win32" ? findGitBash() : "sh";
 test("a record on another PC is told within a moment of its write, and read every second while the loop is not heard", { skip: !shell }, async (t) => {
   const dir = (await mkdtemp(join(tmpdir(), "remote-watch-"))).replaceAll("\\", "/");
   const runs: ChildProcess[] = [];
+  // Git's bin/bash.exe is a launcher: kill() ends it, not the usr/bin/bash running the loop, which holds the pipe open
+  // (and the test file with it). Closing our end makes the loop's next write fail, so it ends by itself.
+  const end = (run: ChildProcess) => { run.kill(); run.stdout!.destroy(); };
   t.after(async () => {
-    for (const run of runs) run.kill();
+    for (const run of runs) end(run);
     await rm(dir, { recursive: true, force: true });
   });
   await writeFile(`${dir}/a.jsonl`, "{}\n");
   let told = 0;
   const follow = (script: string, data: (chunk: string) => void, ended: () => void) => {
-    const run = spawn(shell!, ["-c", script]);
+    const run = spawn(shell!, ["-c", script], { stdio: ["ignore", "pipe", "ignore"] });
     runs.push(run);
     run.stdout.setEncoding("utf8").on("data", data);
     run.on("exit", ended);
-    return () => void run.kill();
+    return () => end(run);
   };
   const stop = watchRemoteRecord(`'${dir}'`, follow, () => told++);
   const settle = async (ms: number) => new Promise((done) => setTimeout(done, ms));

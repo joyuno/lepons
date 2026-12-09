@@ -168,16 +168,47 @@ export const tmuxInstallLine = [
   'if [ "$(uname -s)" = Darwin ]; then',
   'command -v brew >/dev/null || PATH="$PATH:/opt/homebrew/bin:/usr/local/bin"; if command -v brew >/dev/null; then brew install tmux;',
   'else echo "tmux: this Mac needs Homebrew first. Install it from https://brew.sh and try again."; false; fi;',
-  'else s=; [ "$(id -u)" = 0 ] || s=sudo;',
-  "if command -v apt-get >/dev/null; then $s apt-get update; $s apt-get install -y tmux;",
-  "elif command -v dnf >/dev/null; then $s dnf install -y tmux;",
-  "elif command -v yum >/dev/null; then $s yum install -y tmux;",
-  "elif command -v pacman >/dev/null; then $s pacman -Syu --needed --noconfirm tmux;",
-  "elif command -v zypper >/dev/null; then $s zypper -n install tmux;",
-  "elif command -v apk >/dev/null; then $s apk add tmux;",
-  'else echo "tmux: no apt-get, dnf, yum, pacman, zypper or apk here to install it with."; false; fi;',
+  `else ${linuxInstall("tmux")}`,
   "fi; }",
 ].join(" ");
+
+/**
+ * A Linux package from whichever package manager the PC has, without questions, through sudo only when not root.
+ * `named`: where Arch's or Alpine's package has another name.
+ */
+function linuxInstall(pkg: string, named: { pacman?: string; apk?: string } = {}): string {
+  return [
+    's=; [ "$(id -u)" = 0 ] || s=sudo;',
+    `if command -v apt-get >/dev/null; then $s apt-get update; $s apt-get install -y ${pkg};`,
+    `elif command -v dnf >/dev/null; then $s dnf install -y ${pkg};`,
+    `elif command -v yum >/dev/null; then $s yum install -y ${pkg};`,
+    `elif command -v pacman >/dev/null; then $s pacman -Syu --needed --noconfirm ${named.pacman ?? pkg};`,
+    `elif command -v zypper >/dev/null; then $s zypper -n install ${pkg};`,
+    `elif command -v apk >/dev/null; then $s apk add ${named.apk ?? pkg};`,
+    `else echo "${pkg}: no apt-get, dnf, yum, pacman, zypper or apk here to install it with."; false; fi;`,
+  ].join(" ");
+}
+
+/**
+ * git on a PC that has none, typed into its terminal for the operator to run (Enter is theirs): winget on Windows,
+ * Apple's command line tools on a Mac (they bring git; the Mac asks in a window of its own), else as tmuxInstallLine.
+ */
+export function gitInstallLine(shell: "cmd" | "posix"): string {
+  if (shell === "cmd") return "winget install --id Git.Git -e --source winget";
+  return `if [ "$(uname -s)" = Darwin ]; then xcode-select --install; else ${linuxInstall("git")} fi`;
+}
+
+/**
+ * GitHub's login for git, typed into the folder's terminal for the operator to run: gh's browser login, then gh as
+ * git's credential helper. A PC without gh gets it first -- winget (whose PATH this cmd.exe does not have yet, so the
+ * install folder is added), Homebrew on a Mac, else the Linux package manager (Arch and Alpine call it github-cli).
+ */
+export function ghLoginLine(shell: "cmd" | "posix"): string {
+  const login = "gh auth login --git-protocol https --web && gh auth setup-git";
+  if (shell === "cmd") return `where gh >nul 2>&1 || winget install --id GitHub.cli -e --source winget && set "PATH=%PATH%;%ProgramFiles%\\GitHub CLI" && ${login}`;
+  const install = `if [ "$(uname -s)" = Darwin ]; then brew install gh; else ${linuxInstall("gh", { pacman: "github-cli", apk: "github-cli" })} fi`;
+  return `command -v gh >/dev/null || { ${install}; }; command -v gh >/dev/null && ${login}`;
+}
 
 /**
  * Whether a hidden install's output now waits on sudo's password: its last

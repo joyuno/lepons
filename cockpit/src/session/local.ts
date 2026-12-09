@@ -6,6 +6,7 @@ import { join } from "node:path";
 import { spawn, type IPty } from "node-pty";
 
 import { defaultTerm, posixQuote, startupScript, TYPED_LINE_MAX, type Session, type SessionCloseReason, type SessionState } from "./state.ts";
+import { NO_SESSION_KEY, SESSION_VARIABLE } from "../mcp/caller.ts";
 
 export interface LocalSessionOptions {
   /** The shell to run. Defaults to the platform's interactive shell. */
@@ -67,17 +68,34 @@ export function defaultShellArgs(platform: NodeJS.Platform = process.platform): 
  * Code responds by disabling on-demand tool loading -- every MCP tool's full
  * schema then loads upfront on every turn, which fills the context window
  * (and triggers compaction) far faster than intended.
+ *
+ * `LEPONS_SESSION` names the session an MCP call comes from; one inherited
+ * would make this session's calls another's.
  */
 const SESSION_IDENTITY_VARS = [
   "CLAUDE_CODE_CHILD_SESSION",
   "CLAUDE_CODE_SESSION_ID",
   "CLAUDE_CODE_BRIDGE_SESSION_ID",
   "ANTHROPIC_BASE_URL",
+  SESSION_VARIABLE,
 ];
 
 export function sanitizedParentEnv(): Record<string, string> {
   const env = { ...process.env } as Record<string, string>;
   for (const key of SESSION_IDENTITY_VARS) delete env[key];
+  return env;
+}
+
+/**
+ * For a run that is no session: a delegated task, a probe. Lepons may itself have been started from an agent
+ * session; those markers would tell the delegated agent it is a nested child and silence its transcript -- which
+ * is exactly what check_delegation reads. Its session key names none: left unset, the MCP header would be
+ * missing and the PC's one open session would be taken as the caller, with that session's approvals.
+ */
+export function sanitizedRunEnv(): NodeJS.ProcessEnv {
+  const env = { ...process.env };
+  for (const name of ["CLAUDE_CODE_CHILD_SESSION", "CLAUDE_CODE_SESSION_ID", "CLAUDE_CODE_BRIDGE_SESSION_ID"]) delete env[name];
+  env[SESSION_VARIABLE] = NO_SESSION_KEY;
   return env;
 }
 

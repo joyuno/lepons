@@ -7,6 +7,7 @@ import type { Machine } from "../machine/machine.ts";
 import { inEnglish, t } from "../i18n/i18n.ts";
 import type { AgentKind } from "../agent/agents.ts";
 import { changeNote, changesOf, scheduleFromReply, type ApprovalReply, type ApprovalRequest } from "../shared/approval.ts";
+import { botOfKey, projectOf, sessionKey } from "../shared/ipc.ts";
 import type { BotStore } from "./stores.ts";
 
 /** What a bot is made or edited from: the form's or create_bot's fields, jobs still as typed; a kept job carries its id. */
@@ -33,6 +34,18 @@ export interface BotDeps {
   approve(bot: Bot, existing?: string): Promise<"allowed" | "refused" | "unanswered" | "schedules" | { edited: BotInput }>;
 }
 
+/** The lines the question adds for each switch that is on. */
+export const driveNotes = (bot: Pick<Bot, "browser" | "desktop">): string[] => [
+  ...(bot.browser ? [t("bot.askDrive", { what: t("bot.allowBrowser") })] : []),
+  ...(bot.desktop ? [t("bot.askDrive", { what: t("bot.allowDesktop") })] : []),
+];
+/** Whether the bot a session key belongs to has `kind` on; false when the key is no bot's or the bot is gone. */
+export function botAllowsKey(list: readonly Bot[], key: string, kind: "browser" | "desktop"): boolean {
+  const slug = botOfKey(key);
+  return slug !== undefined && list.some((bot) => sessionKey(bot.nodeId, bot.repoId) === projectOf(key) && botSlug(bot.name) === slug && bot[kind] === true);
+}
+const withDriveNotes = <T extends { notes: string[] }>(described: T, bot: Pick<Bot, "browser" | "desktop">): T => ({ ...described, notes: [...described.notes, ...driveNotes(bot)] });
+
 /**
  * BotDeps.approve as the app's approval dialog (an AI's create_bot or update_bot): the bot as saveBot made it is
  * shown, and what comes back allowed with changes is the input saveBot checks again. `note`: what the person
@@ -48,7 +61,7 @@ export function approveInDialog(
   let instead: Extract<ApprovalReply, { as: "schedules" }> | undefined;
   const approve: BotDeps["approve"] = async (bot, existing) => {
     const request: ApprovalRequest = {
-      kind: "bot", ...describe(bot, existing), folder: bot.folder, name: bot.name, executor: bot.executor, role: bot.role,
+      kind: "bot", ...withDriveNotes(describe(bot, existing), bot), folder: bot.folder, name: bot.name, executor: bot.executor, role: bot.role,
       jobs: bot.jobs.map((job) => ({ id: job.id, when: job.cron, instructions: job.instructions })),
     };
     first ??= request;
@@ -66,6 +79,7 @@ export function approveInDialog(
       edited: {
         nodeId: bot.nodeId, repoId: bot.repoId, folder: bot.folder, fresh: bot.fresh, ...(bot.linked ? { linked: bot.linked } : {}),
         name: reply.name, executor: reply.executor, role: reply.role, jobs: reply.jobs,
+        ...(bot.browser !== undefined ? { browser: bot.browser } : {}), ...(bot.desktop !== undefined ? { desktop: bot.desktop } : {}),
       },
     };
   };

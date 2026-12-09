@@ -4,7 +4,7 @@ import { mkdirSync, writeFileSync } from "node:fs";
 import { tmpdir, homedir } from "node:os";
 import { join } from "node:path";
 
-import { defaultShellArgs, LocalSession, sanitizedParentEnv } from "./local.ts";
+import { defaultShellArgs, LocalSession, sanitizedParentEnv, sanitizedRunEnv } from "./local.ts";
 import { startupLine, posixQuote } from "./state.ts";
 import { listLocalDirectory } from "../browse/local.ts";
 
@@ -64,6 +64,29 @@ test("a local session does not inherit the parent's proxy routing", () => {
   } finally {
     if (before === undefined) delete process.env.ANTHROPIC_BASE_URL;
     else process.env.ANTHROPIC_BASE_URL = before;
+  }
+});
+
+// A session's key is its own: a delegated run or a session started from inside another must not send its parent's.
+test("a local session does not inherit the parent's session key", () => {
+  const before = process.env.LEPONS_SESSION;
+  process.env.LEPONS_SESSION = "local::other";
+  try {
+    assert.equal(sanitizedParentEnv().LEPONS_SESSION, undefined);
+  } finally {
+    if (before === undefined) delete process.env.LEPONS_SESSION;
+    else process.env.LEPONS_SESSION = before;
+  }
+});
+
+test("a delegated run sends a session key that names no session, never the parent's", () => {
+  const before = process.env.LEPONS_SESSION;
+  process.env.LEPONS_SESSION = "local::other";
+  try {
+    assert.equal(sanitizedRunEnv().LEPONS_SESSION, "-");
+  } finally {
+    if (before === undefined) delete process.env.LEPONS_SESSION;
+    else process.env.LEPONS_SESSION = before;
   }
 });
 

@@ -42,7 +42,7 @@ export interface AutomationData { bots: BotRow[]; jobs: AutomationPc[]; routines
 
 export interface AutomationActions {
   /** Every PC, this PC first; `live`: connected now, so its jobs are read on opening. */
-  pcs(): Array<{ nodeId: string; label: string; live: boolean; folders: Array<{ id: string; label: string; path: string }> }>;
+  pcs(): Array<{ nodeId: string; label: string; live: boolean; local?: boolean; folders: Array<{ id: string; label: string; path: string }> }>;
   /** Paints a session's lamp the way the rail does, and keeps it current. */
   lamp(element: HTMLElement, key: string): void;
   openFile(nodeId: string, repoId: string, path: string): void;
@@ -1565,11 +1565,26 @@ function botFormBox(bot?: BotRow, addJobNow = false): HTMLElement {
   };
   refillLinks = fillLinks;
 
+  // Both off unless ticked. The desktop is this Windows PC's own, so only a bot on this PC gets that box.
+  const tick = (text: string, on: boolean | undefined) => {
+    const label = make("label", "autoCheck");
+    const box = make("input");
+    box.type = "checkbox";
+    box.checked = on === true;
+    label.append(box, " ", text);
+    return { label, box };
+  };
+  const browserTick = tick(t("bot.allowBrowser"), bot?.browser);
+  const desktopTick = tick(t("bot.allowDesktop"), bot?.desktop);
+  const showDesktop = () => { desktopTick.label.hidden = !(navigator.platform.startsWith("Win") && pcs.find((pc) => pc.nodeId === nodeId)?.local === true); };
+  showDesktop();
+
   const pick = (id: string) => {
     nodeId = id;
     for (const chip of chips.querySelectorAll("button")) chip.setAttribute("aria-pressed", String(chip.value === id));
     folder.replaceChildren(...(pcs.find((pc) => pc.nodeId === id)?.folders ?? []).map((each) => new Option(each.label, each.id)));
     ticked.clear();
+    showDesktop();
     countLinked();
     loadJobs(id);
     fillLinks();
@@ -1705,6 +1720,8 @@ function botFormBox(bot?: BotRow, addJobNow = false): HTMLElement {
       ...(bot ? { id: bot.id } : {}),
       nodeId, repoId: bot?.repoId ?? folder.value, name: bot?.name ?? name.value, role: role.value, fresh: freshBox.checked,
       ...(agent.value ? { executor: agent.value } : {}),
+      browser: browserTick.box.checked,
+      ...(desktopTick.label.hidden ? {} : { desktop: desktopTick.box.checked }),
       // In the rows' order on screen, which is the order they run in; an empty row is left out.
       jobs: [...jobs.children].map((each) => entries.get(each as HTMLElement)!.value()).filter((each) => each.instructions.trim() !== ""),
       // Unread, the PC's list could not be shown, so what was linked stays as it was.
@@ -1739,7 +1756,7 @@ function botFormBox(bot?: BotRow, addJobNow = false): HTMLElement {
       group(caption(t("automation.form.role")), role),
       group(caption(t("automation.form.jobs")), jobs),
       group(linkedFold),
-      group(fresh),
+      group(fresh, browserTick.label, desktopTick.label),
       group(caption(t("automation.form.warn")), problem, save),
     );
   }

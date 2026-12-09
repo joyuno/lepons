@@ -1,5 +1,20 @@
 import type { SessionWorkflow } from "../shared/ipc.ts";
 import { dictionaries } from "../i18n/i18n.ts";
+import { isAgentKind, type AgentKind } from "../agent/agents.ts";
+
+/**
+ * Whose conversation a handoff sums up: the AI the window names, else the one main launched there. Never the PC's
+ * default AI: its newest record in the folder may be some months-old talk that has nothing to do with the work at hand.
+ */
+export const handoffSource = (named: unknown, launched: unknown): AgentKind | undefined =>
+  isAgentKind(named) ? named : isAgentKind(launched) ? launched : undefined;
+
+/**
+ * Whether a conversation left is one to go back to: its record's last entry is from after its session opened in this
+ * run, give or take two minutes of a remote clock. Either time unknown: no, a summary is safe and the wrong talk is not.
+ */
+export const keepLeft = (recordAt: number | undefined, openedAt: number | undefined): boolean =>
+  recordAt !== undefined && openedAt !== undefined && recordAt >= openedAt - 2 * 60_000;
 
 type Translate = (key: string, vars?: Record<string, string | number>) => string;
 
@@ -78,3 +93,10 @@ export function handoffFile(workflow: SessionWorkflow, from: string, t: Translat
     "",
   ].join("\n");
 }
+
+/**
+ * A session's open time as keepLeft reads it: kept while the same AI reopens (a reconnect); for an AI new to the
+ * session, now -- or 0 when the open attached to one already at work, whose conversation is this session's too.
+ */
+export const openedStamp = <A extends string>(was: { agent: A; at: number } | undefined, agent: A, reattached: boolean, now: number): { agent: A; at: number } =>
+  was?.agent === agent ? was : { agent, at: reattached ? 0 : now };

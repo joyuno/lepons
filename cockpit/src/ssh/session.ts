@@ -4,6 +4,7 @@ import type { Client, ClientChannel } from "ssh2";
 
 import { connect, type ConnectOptions, type NodeAuth } from "./connect.ts";
 import { execOn } from "./pool.ts";
+import { forwardKeepalive } from "./tunnel.ts";
 import {
   defaultTerm,
   startupLine,
@@ -74,7 +75,8 @@ export class NodeSession extends EventEmitter implements Session {
     const options = this.#options;
     const term = options.term ?? defaultTerm;
 
-    const result = await connect(options);
+    // A session sits idle for minutes: three silent seconds (the probe default) drop it on any Wi-Fi power-save stall.
+    const result = await connect({ ...options, keepalive: options.keepalive ?? forwardKeepalive });
     if (!result.ok) {
       this.#close(result.reason, result.detail);
       return this.#state;
@@ -84,7 +86,8 @@ export class NodeSession extends EventEmitter implements Session {
     this.#client = client;
     this.#end = () => client.end();
     client.on("close", () => this.#close(failure() ?? "connection_lost"));
-    client.on("error", () => this.#close(failure() ?? "connection_lost"));
+    // The error text (e.g. "Keepalive timeout") says why a link that was up went down.
+    client.on("error", (err: Error) => this.#close(failure() ?? "connection_lost", err.message));
 
     const startup = options.ptyCommand !== undefined ? undefined : await typedLine(client, startupLine(options.cwd, options.command));
     const pty = { term: term.name, cols: term.cols, rows: term.rows };

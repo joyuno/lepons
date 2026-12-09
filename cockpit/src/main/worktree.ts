@@ -1,17 +1,20 @@
 import { execFile } from "node:child_process";
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { existsSync } from "node:fs";
 import { cp } from "node:fs/promises";
 import { posix } from "node:path";
 
 import { isSecretName } from "../repo/protect.ts";
+import { findGitBash } from "./allow-ssh.ts";
 import { posixQuote } from "../session/state.ts";
 
 /**
  * One git call in a folder: its exit code and what it printed. 127 is "no
- * git there", -1 "the machine could not be reached".
+ * git there", -1 "the machine could not be reached". `paths` go to stdin,
+ * each NUL-terminated; the caller adds `--pathspec-from-file=- --pathspec-file-nul`.
  */
-export type Git = (cwd: string, args: string[]) => Promise<{ code: number; out: string }>;
+export type GitOptions = { env?: Record<string, string>; timeoutMs?: number; paths?: string[] };
+export type Git = (cwd: string, args: string[], options?: GitOptions) => Promise<{ code: number; out: string; timedOut?: true }>;
 
 /** Where git runs: this PC with argument arrays, or another over SSH. */
 export interface WorktreeHost {
@@ -20,28 +23,93 @@ export interface WorktreeHost {
   copy(from: string, to: string): Promise<void>;
 }
 
+/** Paths as git reads them from stdin: each NUL-terminated. None is an empty stdin, never an empty pathspec. */
+const pathsIn = (paths: string[] = []) => paths.map((path) => `${path}\0`).join("");
+
+/** The env a git call is given, its names checked: a remote line puts them before `git` unquoted. */
+function envOf(env: Record<string, string> = {}): Array<[string, string]> {
+  const entries = Object.entries(env);
+  for (const [key] of entries) if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(key)) throw new Error(`not an env name: ${key}`);
+  return entries;
+}
+
+/** Every process a local git call starts inherits this, set to that call's own id. */
+const MARK = "LEPONS_GIT_CALL";
+
+/**
+ * Git and all it started: a hook, ssh, a credential helper. On Windows a
+ * hook's commands run under MSYS, whose fork leaves them outside git's
+ * process tree where taskkill /T looks, so Git Bash finds them by the mark
+ * they inherited and kills those too. Not waited on, and each helper has
+ * its own limit, so a kill that hangs never holds a call open.
+ */
+function killTree(pid: number | undefined, exited: boolean, mark: string): void {
+  if (pid === undefined) return;
+  if (process.platform !== "win32") {
+    // Even after git exited: a group's id is not reused while any member of
+    // it lives, so this reaches the orphans or, with none left, fails (ESRCH).
+    try { process.kill(-pid, "SIGKILL"); } catch { /* already gone */ }
+    return;
+  }
+  const run = (file: string, args: string[]) => void execFile(file, args, { windowsHide: true, timeout: 5000 }, () => undefined);
+  // A plain Windows PID is free for reuse once git has exited: then only the mark is safe.
+  if (!exited) run("taskkill", ["/T", "/F", "/PID", String(pid)]);
+  const bash = findGitBash();
+  // read is a builtin: one fork per process listed would make this slow on a busy PC.
+  if (bash) run(bash, ["-c", `for p in /proc/[0-9]*; do while IFS= read -r -d '' v; do [ "$v" = "${MARK}=$1" ] && { kill -9 "\${p#/proc/}"; break; }; done 2>/dev/null < "$p/environ"; done; true`, "-", mark]);
+}
+
+/** A Mac's /usr/bin/git without its developer tools fails with this, exit 1: there is no git to run, as 127 says. */
+export const noDevTools = (code: number, text: string): number =>
+  code !== 0 && text.includes("xcrun: error: invalid active developer path") ? 127 : code;
+
 /**
  * This PC: git with an argument array, so no shell parses anything -- on
- * Windows a shell line would go to cmd.exe (see repo/protect.ts).
+ * Windows a shell line would go to cmd.exe (see repo/protect.ts). A timeout
+ * takes git's whole tree, not git alone, so nothing it started runs on after
+ * a call is reported over.
  */
 export const localHost: WorktreeHost = {
-  git: (cwd, args) => new Promise((resolve) => {
-    execFile("git", args, { cwd, windowsHide: true, maxBuffer: 32 * 1024 * 1024 }, (error, stdout, stderr) => {
+  git: (cwd, args, { env, timeoutMs, paths } = {}) => new Promise((resolve) => {
+    let timedOut = false;
+    const mark = randomUUID();
+    // detached on POSIX: git leads its own process group, so the timer can kill it whole.
+    // execFile passes it on to spawn; its type just does not list it.
+    const options = { cwd, env: { ...process.env, ...Object.fromEntries(envOf(env)), [MARK]: mark }, detached: process.platform !== "win32", windowsHide: true, maxBuffer: 32 * 1024 * 1024 };
+    const child = execFile("git", args, options, (error, stdout, stderr) => {
+      clearTimeout(timer);
+      if (timedOut) return; // already answered
       if (!error) return resolve({ code: 0, out: stdout });
       // A missing folder is ENOENT too; only a folder that is there means git is not.
       const missing = (error as NodeJS.ErrnoException).code === "ENOENT";
-      resolve({ code: missing ? (existsSync(cwd) ? 127 : 128) : typeof error.code === "number" ? error.code : 1, out: `${stdout}${stderr}` });
+      resolve({ code: missing ? (existsSync(cwd) ? 127 : 128) : noDevTools(typeof error.code === "number" ? error.code : 1, stderr), out: `${stdout}${stderr}` });
     });
+    // The call ends now, whatever the kills do. Git may have exited already,
+    // with something it started holding its pipes.
+    const timer = timeoutMs === undefined ? undefined : setTimeout(() => {
+      timedOut = true;
+      killTree(child.pid, child.exitCode !== null || child.signalCode !== null, mark);
+      child.stdout?.destroy();
+      child.stderr?.destroy();
+      resolve({ code: 1, out: "", timedOut: true });
+    }, timeoutMs);
+    // Always ended, so a git that reads stdin never waits on it. A git that
+    // has already gone (no git there) breaks the pipe: that is not an error here.
+    child.stdin?.on("error", () => undefined);
+    child.stdin?.end(pathsIn(paths));
   }),
   copy: (from, to) => cp(from, to, { recursive: true, force: false }),
 };
 
-/** Another PC: one POSIX line per call, every word quoted. */
-export function remoteHost(run: (command: string) => Promise<{ code: number; output: string } | undefined>): WorktreeHost {
+/** Another PC: one POSIX line per call, every word quoted. Paths go over the channel's stdin, as here. */
+export function remoteHost(run: (command: string, timeoutMs?: number, stdin?: string) => Promise<{ code: number; output: string; timedOut?: boolean } | undefined>): WorktreeHost {
   return {
-    git: async (cwd, args) => {
-      const ran = await run(`cd ${posixQuote(cwd)} && git ${args.map(posixQuote).join(" ")} 2>&1`);
-      return ran ? { code: ran.code, out: ran.output } : { code: -1, out: "" };
+    git: async (cwd, args, { env, timeoutMs, paths } = {}) => {
+      const vars = envOf(env).map(([key, value]) => `${key}=${posixQuote(value)} `).join("");
+      const ran = await run(`cd ${posixQuote(cwd)} && ${vars}git ${args.map(posixQuote).join(" ")} 2>&1`, timeoutMs, pathsIn(paths));
+      if (!ran) return { code: -1, out: "" };
+      const code = noDevTools(ran.code, ran.output);
+      return ran.timedOut ? { code, out: ran.output, timedOut: true } : { code, out: ran.output };
     },
     copy: async (from, to) => {
       const ran = await run(`mkdir -p ${posixQuote(posix.dirname(to))} && cp -R ${posixQuote(from)} ${posixQuote(to)}`);
@@ -69,11 +137,11 @@ export function worktreeRoot(home: string, folder: string): string {
 }
 
 /** Same folder, however it is spelled: slashes and, as on Windows, case. */
-const same = (a: string, b: string) => {
+export const same = (a: string, b: string) => {
   const norm = (path: string) => path.replaceAll("\\", "/").replace(/\/+$/, "").toLowerCase();
   return norm(a) === norm(b);
 };
-const within = (path: string, root: string) => same(path, root) || path.replaceAll("\\", "/").toLowerCase().startsWith(`${root.replaceAll("\\", "/").replace(/\/+$/, "").toLowerCase()}/`);
+export const within = (path: string, root: string) => same(path, root) || path.replaceAll("\\", "/").toLowerCase().startsWith(`${root.replaceAll("\\", "/").replace(/\/+$/, "").toLowerCase()}/`);
 
 export type Failure = { ok: false; reason: "no_git" | "not_repo" | "detached" | "unreachable" | "failed"; detail?: string };
 

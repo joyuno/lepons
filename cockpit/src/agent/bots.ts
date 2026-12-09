@@ -23,6 +23,9 @@ export interface Bot {
   jobs: BotJob[];
   /** OS job ids shown under this bot. */
   linked?: string[];
+  /** May use the browser tools / control this PC's desktop; absent is off. */
+  browser?: boolean;
+  desktop?: boolean;
   /** The AI it ran before an edit changed it: the next run closes that one and starts the new one fresh. */
   retired?: AgentKind;
 }

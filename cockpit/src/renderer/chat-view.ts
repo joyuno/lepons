@@ -573,7 +573,7 @@ export interface ChatViewDeps {
   switchAccount(id: string): void;
   /** The folder has a conversation of Claude's (its past list) for the AI here to take up; false for a bot's session. */
   claudeTalk(): Promise<boolean>;
-  /** That conversation summed up for the AI here (main's handoffText with `from`); undefined: nothing to hand over. */
+  /** That conversation summed up for the AI here (main's handoffText with `asked`); undefined: nothing to hand over. */
   claudeHandoff(): Promise<string | undefined>;
   /** Codex's own model list on the session's PC (codexModelList); undefined when it cannot be read there. */
   codexModels(): Promise<Array<{ slug: string; name: string }> | undefined>;
@@ -645,6 +645,10 @@ export interface ChatView {
   /** A note over the composer with 다시 시도, which clears it and runs `retry`; with no `retry`, the note alone. */
   notice(text: string, retry?: () => void): void;
   focus(): void;
+  /** Puts `text` at the end of the composer, a blank line after what is there, and focuses it; never sends. */
+  draft(text: string): void;
+  /** Adds chips to go with the next line, as a picked file does, and focuses the composer; never sends. */
+  attach(items: Attached[]): void;
   /** Lets go of what it watches: the view is not used again. */
   dispose(): void;
 }
@@ -2289,6 +2293,17 @@ export function createChatView(deps: ChatViewDeps): ChatView {
     showAsk: syncAsk,
     notice: noticeWith,
     focus: () => focusChat(element, list, document.activeElement),
+    draft(text) {
+      // field-sizing grows the box to fit.
+      input.value = [input.value.trimEnd(), text].filter((part) => part !== "").join("\n\n");
+      input.focus();
+      input.setSelectionRange(input.value.length, input.value.length);
+    },
+    attach(items) {
+      attached.push(...items);
+      drawAttached();
+      input.focus();
+    },
     dispose() {
       resized.disconnect();
       thumbs.clear();

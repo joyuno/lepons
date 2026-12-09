@@ -109,7 +109,7 @@ const api: CockpitApi = {
     ipcRenderer.invoke(channels.stopSession, nodeId, repoId),
   sessionWorkflow: (nodeId: string, repoId: string, bot?: string, full?: boolean, before?: number) =>
     ipcRenderer.invoke(channels.sessionWorkflow, nodeId, repoId, bot, full, before),
-  handoffText: (nodeId: string, repoId: string, to?: AgentKind, from?: AgentKind) => ipcRenderer.invoke(channels.handoffText, nodeId, repoId, to, from),
+  handoffText: (nodeId: string, repoId: string, to?: AgentKind, asked?: AgentKind, from?: AgentKind) => ipcRenderer.invoke(channels.handoffText, nodeId, repoId, to, asked, from),
   codexModels: (nodeId: string) => ipcRenderer.invoke(channels.codexModels, nodeId),
   sessionTurn: (nodeId: string, repoId: string, workedMs: number, bot?: string) =>
     ipcRenderer.invoke(channels.sessionTurn, nodeId, repoId, workedMs, bot),
@@ -137,8 +137,9 @@ const api: CockpitApi = {
   accountRemove: (agent: string, id: string) => ipcRenderer.invoke(channels.accountRemove, agent, id),
   claudeSwitch: (nodeId: string, repoId: string, why?: string) => ipcRenderer.invoke(channels.claudeSwitch, nodeId, repoId, why),
   accountTop: (nodeId: string, repoId: string, account?: string) => ipcRenderer.invoke(channels.accountTop, nodeId, repoId, account),
-  onSessionAccount: (handler: (key: string, agent: "claude" | "codex", account: string) => void) => {
-    ipcRenderer.on(channels.sessionAccount, (_event, key: string, agent: "claude" | "codex", account: string) => handler(key, agent, account));
+  onSessionAccount: (handler: (key: string, agent: "claude" | "codex", account: string, direct?: string) => void) => {
+    ipcRenderer.on(channels.sessionAccount, (_event, key: string, agent: "claude" | "codex", account: string, direct?: string) =>
+      handler(key, agent, account, typeof direct === "string" ? direct : undefined));
   },
   llmKeyRemove: (id: string) => ipcRenderer.invoke(channels.llmKeyRemove, id),
   llmKeyUnlock: (code: string) => ipcRenderer.invoke(channels.llmKeyUnlock, code),
@@ -166,6 +167,61 @@ const api: CockpitApi = {
   botRunNow: (id: string) => ipcRenderer.invoke(channels.botRunNow, id),
   botMissed: (id: string, run: boolean) => ipcRenderer.invoke(channels.botMissed, id, run),
   worktreeChanges: (nodeId: string, repoId: string) => ipcRenderer.invoke(channels.worktreeChanges, nodeId, repoId),
+  gitChanges: (nodeId: string, repoId: string, dial?: boolean) => ipcRenderer.invoke(channels.gitChanges, nodeId, repoId, dial === true),
+  gitBadge: (nodeId: string, repoId: string) => ipcRenderer.invoke(channels.gitBadge, nodeId, repoId),
+  gitFetch: (nodeId: string, repoId: string) => ipcRenderer.invoke(channels.gitFetch, nodeId, repoId),
+  gitCommit: (nodeId: string, repoId: string, message: string, checked: string[]) => ipcRenderer.invoke(channels.gitCommit, nodeId, repoId, message, checked),
+  gitDiscard: (nodeId: string, repoId: string, path: string) => ipcRenderer.invoke(channels.gitDiscard, nodeId, repoId, path),
+  gitPush: (nodeId: string, repoId: string) => ipcRenderer.invoke(channels.gitPush, nodeId, repoId),
+  gitPull: (nodeId: string, repoId: string) => ipcRenderer.invoke(channels.gitPull, nodeId, repoId),
+  gitDraft: (nodeId: string, repoId: string, checked: string[]) => ipcRenderer.invoke(channels.gitDraft, nodeId, repoId, checked),
+  gitAuthor: (nodeId: string, repoId: string, dial?: boolean) => ipcRenderer.invoke(channels.gitAuthor, nodeId, repoId, dial),
+  gitSetAuthor: (nodeId: string, repoId: string, name: string, email: string) => ipcRenderer.invoke(channels.gitSetAuthor, nodeId, repoId, name, email),
+  gitStart: (nodeId: string, repoId: string) => ipcRenderer.invoke(channels.gitStart, nodeId, repoId),
+  gitBranches: (nodeId: string, repoId: string, dial?: boolean) => ipcRenderer.invoke(channels.gitBranches, nodeId, repoId, dial === true),
+  gitWorktrees: (nodeId: string, repoId: string, dial?: boolean) => ipcRenderer.invoke(channels.gitWorktrees, nodeId, repoId, dial === true),
+  gitSwitch: (nodeId: string, repoId: string, branch: string) => ipcRenderer.invoke(channels.gitSwitch, nodeId, repoId, branch),
+  gitCreateBranch: (nodeId: string, repoId: string, name: string) => ipcRenderer.invoke(channels.gitCreateBranch, nodeId, repoId, name),
+  gitDeleteBranch: (nodeId: string, repoId: string, branch: string) => ipcRenderer.invoke(channels.gitDeleteBranch, nodeId, repoId, branch),
+  webRoute: (nodeId: string) => ipcRenderer.invoke(channels.webRoute, nodeId),
+  webStatus: (nodeId: string, url: string) => ipcRenderer.invoke(channels.webStatus, nodeId, url),
+  webGrantCert: (contentsId: number, url: string) => ipcRenderer.invoke(channels.webGrantCert, contentsId, url),
+  webCapture: (contentsId: number) => ipcRenderer.invoke(channels.webCapture, contentsId),
+  webPick: (contentsId: number) => ipcRenderer.invoke(channels.webPick, contentsId),
+  webPickCancel: (contentsId: number) => ipcRenderer.invoke(channels.webPickCancel, contentsId),
+  onWebPopup: (handler: (contentsId: number, url: string) => void) => {
+    ipcRenderer.on(channels.webPopup, (_event, contentsId: number, url: string) => handler(contentsId, url));
+  },
+  onWebKey: (handler: (key: { key: string; code: string; ctrlKey: boolean; shiftKey: boolean; altKey: boolean; metaKey: boolean }) => void) => {
+    ipcRenderer.on(channels.webKey, (_event, key: { key: string; code: string; ctrlKey: boolean; shiftKey: boolean; altKey: boolean; metaKey: boolean }) => handler(key));
+  },
+  onWebDownloaded: (handler: (state: "started" | "completed" | "interrupted" | "refused", name: string, dir: string) => void) => {
+    ipcRenderer.on(channels.webDownloaded, (_event, state: "started" | "completed" | "interrupted" | "refused", name: string, dir: string) => handler(state, name, dir));
+  },
+  onDriveRequest: (handler) => {
+    ipcRenderer.on(channels.driveRequest, (_event, id: string, request) => handler(id, request));
+  },
+  driveAnswer: (id, answer) => ipcRenderer.send(channels.driveAnswer, id, answer),
+  onDriveBand: (handler) => {
+    ipcRenderer.on(channels.driveBand, (_event, tab: string, band) => handler(tab, band));
+  },
+  onDriveRefocus: (handler) => {
+    ipcRenderer.on(channels.driveRefocus, (_event, tab: string) => handler(tab));
+  },
+  driveStop: (tab) => ipcRenderer.send(channels.driveStop, tab),
+  driveResume: (tab) => ipcRenderer.send(channels.driveResume, tab),
+  driveForget: (project) => ipcRenderer.send(channels.driveForget, project),
+  desktopState: () => ipcRenderer.invoke(channels.desktopState),
+  onDesktopState: (handler) => {
+    ipcRenderer.on(channels.desktopState, (_event, state) => handler(state));
+  },
+  desktopSet: (on) => ipcRenderer.invoke(channels.desktopSet, on),
+  onDesktopBar: (handler) => {
+    ipcRenderer.on(channels.desktopBar, (_event, state) => handler(state));
+  },
+  desktopStop: () => ipcRenderer.send(channels.desktopStop),
+  desktopForget: () => ipcRenderer.send(channels.desktopForget),
+  desktopBarFit: (height) => ipcRenderer.send(channels.desktopBarFit, height),
   onRepoAction: (handler: (action: RepoAction, nodeId: string, repoId: string) => void) => {
     ipcRenderer.on(channels.repoAction, (_event, action: RepoAction, nodeId: string, repoId: string) =>
       handler(action, nodeId, repoId),
@@ -280,7 +336,10 @@ const api: CockpitApi = {
   onDialogRequest: (handler: (request: DialogRequest) => void) => {
     ipcRenderer.on(channels.dialogRequest, (_event, request: DialogRequest) => handler(request));
   },
-  replyDialog: (requestId: string, response: number) => ipcRenderer.send(channels.dialogReply, requestId, response),
+  replyDialog: (requestId: string, response: number, checked?: boolean[]) => ipcRenderer.send(channels.dialogReply, requestId, response, checked),
+  onDialogClose: (handler) => {
+    ipcRenderer.on(channels.dialogClose, (_event, requestId: string) => handler(requestId));
+  },
   onApprovalRequest: (handler) => {
     ipcRenderer.on(channels.approvalRequest, (_event, ask) => handler(ask));
   },

@@ -1,6 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 
+import { sessionKey } from "../shared/ipc.ts";
 import { highestPaneId, layoutOf, leaves, readLayout, restorable, type SavedPane } from "./restore.ts";
 
 const readme = { nodeId: "srv", path: "/x/readme.md", name: "readme.md" };
@@ -125,4 +126,59 @@ test("a PC's own terminal is left out of a restore without counting as gone", ()
   assert.deepEqual(plan.sessions, ["pc::a"]);
   assert.deepEqual(plan.gone, []);
   assert.deepEqual(leaves(plan.tree)[0], { kind: "leaf", id: "pane-root", project: null, tabs: [], active: 0 });
+});
+
+test("a changes tab is written without its view or overlay and reads back", () => {
+  const tree = { kind: "leaf", id: "pane-root", project: "n::r", active: 0, tabs: [{ kind: "changes", changes: { nodeId: "n", repoId: "r", overlay: {}, view: {} } }] } as unknown as SavedPane;
+  const text = JSON.stringify(layoutOf(tree, {}));
+  assert.doesNotMatch(text, /overlay|view/);
+  assert.deepEqual(readLayout(text, () => "")!.tree, { kind: "leaf", id: "pane-root", project: "n::r", active: 0, tabs: [{ kind: "changes", changes: { nodeId: "n", repoId: "r" } }] });
+});
+
+test("restorable keeps a changes tab whose folder is listed, counts it, drops one whose folder went", () => {
+  const tree: SavedPane = { kind: "leaf", id: "pane-root", project: "n::r", active: 0, tabs: [
+    { kind: "changes", changes: { nodeId: "n", repoId: "r" } },
+    { kind: "changes", changes: { nodeId: "n", repoId: "x" } },
+  ] };
+  const plan = restorable(layoutOf(tree, {}), (key) => key === sessionKey("n", "r"), () => true);
+  assert.deepEqual(leaves(plan.tree)[0]!.tabs, [{ kind: "changes", changes: { nodeId: "n", repoId: "r" } }]);
+  assert.equal(plan.files, 1);
+  assert.deepEqual(plan.sessions, []);
+  assert.ok(plan.gone.includes(sessionKey("n", "x")));
+});
+
+test("a web tab is saved without credentials or runtime fields and read back", () => {
+  const live: SavedPane = { kind: "leaf", id: "pane-root", project: "srv::b", active: 0,
+    tabs: [{ kind: "web", web: { nodeId: "srv", url: "http://u:p@localhost:3000/a", title: "x", overlay: {} } as never }] };
+  const saved = layoutOf(live, {});
+  assert.deepEqual(saved.tree, { kind: "leaf", id: "pane-root", project: "srv::b", active: 0, tabs: [{ kind: "web", web: { nodeId: "srv", url: "http://localhost:3000/a" } }] });
+  assert.deepEqual(readLayout(JSON.stringify(saved), fileProject)!.tree, saved.tree);
+});
+
+test("a saved web tab with a non-http address is dropped on read", () => {
+  const urls = ["javascript:alert(1)", "file:///etc/passwd", "data:text/html,x", "about:blank", "https://example.com/", "not a url"];
+  const text = JSON.stringify({ version: 2, executors: {}, tree: { kind: "leaf", id: "pane-root", project: "pc::a", active: 0,
+    tabs: [...urls.map((url) => ({ kind: "web", web: { nodeId: "pc", url } })), { kind: "web", web: { nodeId: 1, url: "about:blank" } }, { kind: "web", web: { nodeId: "pc" } }] } });
+  const tabs = leaves(readLayout(text, fileProject)!.tree)[0]!.tabs;
+  assert.deepEqual(tabs, [{ kind: "web", web: { nodeId: "pc", url: "about:blank" } }, { kind: "web", web: { nodeId: "pc", url: "https://example.com/" } }]);
+});
+
+test("a web tab of a PC no longer listed is gone; the rest count as files", () => {
+  const tree: SavedPane = { kind: "leaf", id: "pane-root", project: "pc::a", active: 0, tabs: [
+    { kind: "web", web: { nodeId: "srv", url: "http://localhost:3000/" } },
+    { kind: "web", web: { nodeId: "srv", url: "about:blank" } },
+    { kind: "web", web: { nodeId: "pc", url: "http://localhost:5173/" } },
+  ] };
+  const plan = restorable(layoutOf(tree, {}), () => true, (id) => id === "pc");
+  assert.deepEqual(leaves(plan.tree)[0]!.tabs, [{ kind: "web", web: { nodeId: "pc", url: "http://localhost:5173/" } }]);
+  assert.equal(plan.files, 1);
+  assert.deepEqual(plan.gone, ["localhost:3000", "about:blank"]);
+});
+
+test("a folder gone with both its session and its changes tab is named once", () => {
+  const key = sessionKey("n", "r");
+  const tree: SavedPane = { kind: "leaf", id: "pane-root", project: key, active: 0, tabs: [
+    { kind: "session", key }, { kind: "changes", changes: { nodeId: "n", repoId: "r" } },
+  ] };
+  assert.deepEqual(restorable(layoutOf(tree, {}), () => false, (id) => id === "n").gone, [key]);
 });

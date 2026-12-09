@@ -3,10 +3,11 @@ import assert from "node:assert/strict";
 
 import { MAX_PANES, MAX_TABS } from "./pane-size.ts";
 import { layoutOf, readLayout, restorable } from "./restore.ts";
-import { homeTerminal, projectZone, shownKey, Workspace, type Landing, type PaneNode, type PaneTab, type ProjectZone, type Side } from "./workspace.ts";
+import { homeTerminal, projectZone, shownKey, shownWeb, Workspace, type Landing, type PaneNode, type PaneTab, type ProjectZone, type Side } from "./workspace.ts";
 
 const session = (key: string): PaneTab => ({ kind: "session", key });
 const fileTab = (path: string, nodeId = "pc"): PaneTab => ({ kind: "file", file: { nodeId, path, name: path } });
+const webTab = (url: string, nodeId = "pc"): PaneTab => ({ kind: "web", web: { nodeId, url } });
 const canSplit = () => "row" as const;
 const noSplit = () => null;
 const shape = (node: PaneNode): unknown => (node.kind === "leaf" ? node.id : node.children.map(shape));
@@ -303,6 +304,37 @@ test("what is visible is each pane's shown session, and a file's owner follows t
   assert.equal(ws.ownerOf(file)?.id, ids[1]);
   ws.removeTabs((tab) => tab.kind === "file");
   assert.equal(ws.ownerOf(file), undefined);
+});
+
+test("two web tabs of the same address are two tabs; the same object shows the one open", () => {
+  const ws = new Workspace(); const one = webTab("http://localhost:3000/");
+  assert.ok(ws.placeTab("pc::a", one, canSplit)); assert.ok(ws.placeTab("pc::a", webTab("http://localhost:3000/"), canSplit));
+  assert.ok(ws.placeTab("pc::a", one, canSplit));
+  assert.equal(ws.focusedLeaf()!.tabs.length, 2); assert.equal(ws.webs().length, 2);
+});
+
+test("web tabs count toward MAX_TABS", () => {
+  const ws = new Workspace();
+  for (let at = 0; at < MAX_TABS; at++) ws.addTab(ws.focusedLeaf()!, "pc::a", webTab(`http://localhost:${3000 + at}/`));
+  assert.equal(ws.placeTab("pc::a", webTab("http://localhost:9999/"), noSplit), false);
+  assert.equal(ws.webs().length, MAX_TABS);
+});
+
+test("ownerOfWeb follows a tab moved to another pane; shownWeb reads the shown one", () => {
+  const ws = new Workspace();
+  const leaf = ws.focusedLeaf()!;
+  const web = { nodeId: "pc", url: "http://localhost:3000/" };
+  const tab: PaneTab = { kind: "web", web };
+  ws.addTab(leaf, "pc::a", session("pc::a"));
+  ws.addTab(leaf, "pc::a", tab);
+  assert.equal(ws.ownerOfWeb(web), leaf);
+  const target = ws.moveTab(leaf, 1, leaf, "right", tab, () => true);
+  assert.notEqual(target, leaf);
+  assert.equal(ws.ownerOfWeb(web), target);
+  assert.equal(shownWeb(target), web);
+  assert.equal(shownWeb(leaf), undefined);
+  ws.removeTabs((t) => t.kind === "web");
+  assert.equal(ws.ownerOfWeb(web), undefined);
 });
 
 test("a restored tree keeps its ids free: the next pane does not take one", () => {
@@ -603,4 +635,25 @@ test("a tab dragged within its pane lands before the tab it is dropped at, and t
   ws.reorderTab(leaf, 1, 4);
   assert.deepEqual(keys(), ["d", "c", "a", "b"]);
   assert.equal(keys()[leaf.active], "c");
+});
+
+test("one changes tab per folder", () => {
+  const w = new Workspace();
+  const one = { nodeId: "n", repoId: "r" };
+  w.placeTab("n::r", { kind: "changes", changes: one }, () => "row");
+  w.placeTab("n::r", { kind: "changes", changes: { nodeId: "n", repoId: "r" } }, () => "row");
+  assert.deepEqual(w.changes(), [one]);
+  assert.equal(w.ownerOf(one)?.id, w.focused);
+});
+
+test("a changes tab counts toward MAX_TABS", () => {
+  const ws = new Workspace();
+  const first = ws.focused;
+  for (let at = 0; at < MAX_TABS; at++) ws.addTab(ws.focusedLeaf()!, "n::r", session(`n::r${at}`));
+  const changes = { nodeId: "n", repoId: "r" };
+  assert.ok(ws.placeTab("n::r", { kind: "changes", changes }, canSplit));
+  assert.equal(ws.leaves().length, 2);
+  assert.equal(ws.leaf(first)!.tabs.length, MAX_TABS);
+  assert.notEqual(ws.ownerOf(changes)?.id, first);
+  assert.equal(ws.ownerOf(changes)?.id, ws.focused);
 });

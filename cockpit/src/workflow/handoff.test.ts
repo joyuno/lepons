@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 
-import { handoffFile, handoffPrompt } from "./handoff.ts";
+import { handoffFile, handoffPrompt, handoffSource, keepLeft, openedStamp } from "./handoff.ts";
 import { dictionaries, inEnglish, t } from "../i18n/i18n.ts";
 
 test("a handoff is one short line: the last three asks, the last word and the files by their names", () => {
@@ -99,4 +99,43 @@ test("the file carries every ask whole, the last answers, the steps and whole pa
   // The file itself, pasted back as an ask by a later move, is no ask either.
   const again = handoffFile({ events: [{ kind: "prompt", at: 1, text: file }, { kind: "prompt", at: 2, text: "next" }] }, "Codex", t)!;
   assert.ok(!again.includes("1. # ") && again.includes("1. next"));
+});
+
+test("a handoff sums up the AI that ran, never the PC's default: that one's newest record may be months old", () => {
+  // A Codex PC where Claude ran and hit its limit: the window names Claude, whatever main remembers.
+  assert.equal(handoffSource("claude", undefined), "claude");
+  assert.equal(handoffSource("claude", "codex"), "claude");
+  // Nothing named: what main launched there.
+  assert.equal(handoffSource(undefined, "claude"), "claude");
+  // Neither known: no summary at all (the window says it starts fresh), not the PC default's old talk.
+  assert.equal(handoffSource(undefined, undefined), undefined);
+  assert.equal(handoffSource("shell", "shell"), undefined);
+  assert.equal(handoffSource("rm -rf", undefined), undefined);
+});
+
+test("a conversation left is gone back to only when this session wrote it: never the folder's months-old one", () => {
+  const opened = Date.parse("2026-12-07T10:00:00Z");
+  // Codex opened and left before it wrote a word: its newest record is months old.
+  assert.equal(keepLeft(Date.parse("2026-09-01T10:00:00Z"), opened), false);
+  assert.equal(keepLeft(opened + 60_000, opened), true);
+  // A remote clock running a minute behind still counts; ten minutes before the open does not.
+  assert.equal(keepLeft(opened - 60_000, opened), true);
+  assert.equal(keepLeft(opened - 10 * 60_000, opened), false);
+  // Either time unknown: a summary, never a guess.
+  assert.equal(keepLeft(undefined, opened), false);
+  assert.equal(keepLeft(opened, undefined), false);
+});
+
+test("an AI attached to again after a restart keeps its running conversation; one started now counts from now", () => {
+  const now = Date.parse("2026-12-07T10:00:00Z");
+  const before = Date.parse("2026-12-07T09:30:00Z");
+  // Reattached to Claude still at work in tmux: what it wrote before the restart is this session's.
+  const reattached = openedStamp(undefined, "claude", true, now);
+  assert.equal(keepLeft(before, reattached.at), true);
+  // Started now (Codex opened and left at once): its months-old record is not.
+  const started = openedStamp(undefined, "codex", false, now);
+  assert.equal(keepLeft(Date.parse("2026-09-01T10:00:00Z"), started.at), false);
+  // A reconnect of the same AI keeps the first stamp; another AI gets its own.
+  assert.equal(openedStamp(started, "codex", false, now + 60_000), started);
+  assert.deepEqual(openedStamp(started, "claude", false, now + 60_000), { agent: "claude", at: now + 60_000 });
 });

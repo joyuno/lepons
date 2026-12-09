@@ -27,6 +27,15 @@ const networkReasons: SessionCloseReason[] = ["refused", "no_route", "dns_failed
 /** A session the network ended (the PC went away), not one closed on purpose or by its own failure. */
 export const cutOff = (state: SessionState): boolean => state.kind === "closed" && networkReasons.includes(state.reason);
 
+/**
+ * A PC's "다시 연결" attaches a cut-off session to its tmux again, keeping the AI there with its account and a /login
+ * made in it -- only one that was up when it was cut off (`wasUp`): a restart that failed on its way up (an account
+ * move, another AI, a new talk) starts anew again rather than going back to the AI it was replacing. Without tmux there
+ * is nothing to attach: that one starts anew, as one closed for another reason does.
+ */
+export const reattaches = (state: SessionState | undefined, node: NodeConfig, wasUp: boolean): boolean =>
+  wasUp && state !== undefined && cutOff(state) && node.kind === "ssh" && node.useTmux;
+
 /** A PC is off or cut off when a session could not reach it and none is up or on its way. */
 export function looksOffline(states: SessionState[]): boolean {
   return (

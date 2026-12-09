@@ -2,6 +2,7 @@ import type { Machine } from "../machine/machine.ts";
 import { formatDate, t } from "../i18n/i18n.ts";
 import { posixQuote } from "../session/state.ts";
 import { agentBinDirs, agentPath } from "./install.ts";
+import { NO_SESSION_KEY, SESSION_VARIABLE } from "../mcp/caller.ts";
 
 /**
  * Agent runs on a timetable that live on the machine that runs them -- cron on
@@ -268,6 +269,8 @@ export function posixRunner(id: string, folder: string, command: string): string
 # Lepons schedule ${id}. cron starts this through the account's login shell.
 # Where the agents' installers put them, which that shell may not have on PATH.
 ${agentPath}
+# A scheduled run is no session: its MCP header names none, so no open session's approvals are its.
+export ${SESSION_VARIABLE}=${NO_SESSION_KEY}
 dir="$HOME/.lepons/schedules/${id}"
 mkdir -p "$dir/runs" || exit 1
 # One run at a time. mkdir is atomic everywhere (flock is not on macOS). A lock
@@ -344,6 +347,8 @@ export function windowsRunner(id: string, folder: string, command: string): stri
   return `${BOM}# Lepons schedule ${id}. Task Scheduler starts this.
 # Where the agents' installers put them: Claude Code's leaves its folder off PATH.
 $env:Path = "$env:Path;${agentBinDirs.win32.map((dir) => dir.replace(/%(\w+)%/g, "$env:$1")).join(";")}"
+# A scheduled run is no session: its MCP header names none, so no open session's approvals are its.
+$env:${SESSION_VARIABLE} = '${NO_SESSION_KEY}'
 $dir = $PSScriptRoot
 $null = New-Item -ItemType Directory -Force (Join-Path $dir 'runs')
 # One run at a time: a file held open unshared, which Windows lets go of however this process ends.

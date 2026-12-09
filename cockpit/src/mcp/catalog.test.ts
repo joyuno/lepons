@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 
-import { selectSharedRepos, wireRepoId, type CandidateRepo } from "./catalog.ts";
+import { reachableRepo, selectSharedRepos, wireRepoId, type CandidateRepo } from "./catalog.ts";
 
 const candidate = (ownerNodeId: string, path: string, label: string): CandidateRepo => ({
   ownerNodeId,
@@ -77,4 +77,14 @@ test("the owner id does not leak into what the node receives", () => {
 
   assert.ok(visible);
   assert.equal("ownerNodeId" in visible, false);
+});
+
+// Every connected PC has an endpoint now, lines or none: a wire id (an unsalted hash of node and path) must not be
+// enough to delegate into a folder that was never shared to the caller.
+test("a node reaches only its own repositories and those granted to it", () => {
+  const web = idOf("A", "C:/projects/web");
+  assert.equal(reachableRepo(all, "C", new Set(), web), undefined, "no grant, another PC's folder");
+  assert.equal(reachableRepo(all, "C", new Set([web]), web)?.label, "web");
+  assert.equal(reachableRepo(all, "A", new Set(), web)?.label, "web", "its own");
+  assert.equal(reachableRepo(all, "C", new Set(["r-deadbeefdead"]), "r-deadbeefdead"), undefined);
 });

@@ -1,11 +1,12 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { createRequire, syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-import { addWorktree, goneWorktrees, localHost, mergeWorktree, movedTranscript, pendingWork, removeWorktree, slugFor, startPoint, startRepo } from "./worktree.ts";
+import { addWorktree, goneWorktrees, localHost, mergeWorktree, movedTranscript, pendingWork, remoteHost, removeWorktree, slugFor, startPoint, startRepo } from "./worktree.ts";
 
 const git = localHost.git;
 const sh = (cwd: string, ...args: string[]) => execFileSync("git", args, { cwd, encoding: "utf8" }).trim();
@@ -193,4 +194,96 @@ test("a moved Claude record names the new folder", () => {
   assert.equal(moved[1], jsonl.split("\n")[1]);
   assert.equal(JSON.parse(moved[2]!).cwd, "C:\\work\\other");
   assert.equal(moved[3], "not json \"cwd\"");
+});
+
+test("local git gets the env it is given", async () => {
+  const { folder, done } = repo();
+  const ran = await localHost.git(folder, ["config", "lepons.test"], { env: { GIT_CONFIG_COUNT: "1", GIT_CONFIG_KEY_0: "lepons.test", GIT_CONFIG_VALUE_0: "yes" } });
+  assert.equal(ran.out.trim(), "yes");
+  done();
+});
+test("local git reads paths from stdin, NUL-separated", async () => {
+  const { folder, done } = repo();
+  writeFileSync(`${folder}/a b.txt`, "x\n"); writeFileSync(`${folder}/한글.txt`, "x\n");
+  const ran = await localHost.git(folder, ["add", "--pathspec-from-file=-", "--pathspec-file-nul"], { paths: ["a b.txt", "한글.txt"] });
+  assert.equal(ran.code, 0);
+  assert.deepEqual(sh(folder, "-c", "core.quotePath=false", "diff", "--cached", "--name-only").split("\n").sort(), ["a b.txt", "한글.txt"]);
+  done();
+});
+test("a remote call sends the paths on stdin, sets the env and passes the timeout", async () => {
+  let line = ""; let wait: number | undefined; let input: string | undefined;
+  const host = remoteHost(async (command, timeoutMs, stdin) => { line = command; wait = timeoutMs; input = stdin; return { code: 1, output: "x", timedOut: true }; });
+  const ran = await host.git("/r", ["commit", "-m", "x"], { env: { A: "1" }, timeoutMs: 5, paths: ["a b", "it's"] });
+  assert.equal(line, `cd '/r' && A='1' git 'commit' '-m' 'x' 2>&1`);
+  assert.equal(input, "a b\0it's\0");
+  assert.equal(wait, 5);
+  assert.deepEqual(ran, { code: 1, out: "x", timedOut: true });
+  // No paths: stdin still ends, empty -- not one empty pathspec, which would match everything.
+  await host.git("/r", ["status"], { paths: [] });
+  assert.equal(input, "");
+  assert.equal(line, `cd '/r' && git 'status' 2>&1`);
+});
+test("an env name that is not one is refused, here and there", async () => {
+  const remote = remoteHost(async () => assert.fail("must not run"));
+  await assert.rejects(remote.git("/r", ["status"], { env: { "A;rm -rf /": "1" } }), /env name/);
+  await assert.rejects(localHost.git(".", ["status"], { env: { "1A": "1" } }), /env name/);
+});
+test("local git with no paths reads an empty stdin and does not wait", async () => {
+  const { folder, done } = repo();
+  writeFileSync(`${folder}/new.txt`, "x\n");
+  const ran = await localHost.git(folder, ["add", "--pathspec-from-file=-", "--pathspec-file-nul"], { paths: [], timeoutMs: 15_000 });
+  assert.equal(ran.timedOut, undefined);
+  assert.equal(sh(folder, "diff", "--cached", "--name-only"), "");
+  done();
+});
+test("a timeout takes git and what it started: a hook outliving it never finishes", async () => {
+  const { folder, done } = repo();
+  const hook = `${folder}/.git/hooks/pre-commit`;
+  writeFileSync(hook, "#!/bin/sh\nsleep 5\ntouch late\n");
+  chmodSync(hook, 0o755);
+  const started = Date.now();
+  const ran = await localHost.git(folder, ["commit", "--allow-empty", "-m", "x"], { timeoutMs: 1000 });
+  assert.equal(ran.timedOut, true);
+  assert.ok(Date.now() - started < 4500, "reported before the hook would have ended");
+  await new Promise((resolve) => setTimeout(resolve, 6000));
+  assert.ok(!existsSync(`${folder}/late`), "the hook was killed with git");
+  done();
+});
+// Windows: found by the mark, never by a PID git no longer owns. POSIX: by git's process group, still reserved while the orphan lives.
+test("what a git that has exited left holding its pipe is killed, never by a Windows PID git no longer owns", async (t) => {
+  const { folder, done } = repo();
+  const hook = `${folder}/.git/hooks/post-commit`;
+  writeFileSync(hook, "#!/bin/sh\n(sleep 5; touch late) &\n");
+  chmodSync(hook, 0o755);
+  // Every taskkill the call asks for, seen through the module its import is bound to.
+  const childProcess = createRequire(import.meta.url)("node:child_process") as typeof import("node:child_process");
+  const real = childProcess.execFile;
+  const byNumber: string[] = [];
+  t.mock.method(childProcess, "execFile", (file: string, ...rest: unknown[]) => {
+    if (file === "taskkill") byNumber.push(file);
+    return (real as (...args: unknown[]) => unknown)(file, ...rest);
+  });
+  syncBuiltinESMExports();
+  try {
+    const started = Date.now();
+    const ran = await localHost.git(folder, ["commit", "--allow-empty", "-m", "x"], { timeoutMs: 1500 });
+    assert.equal(ran.timedOut, true, "the orphan held the pipe past the limit");
+    assert.ok(Date.now() - started < 4500);
+    assert.deepEqual(byNumber, [], "no kill by a number git no longer owns");
+    await new Promise((resolve) => setTimeout(resolve, 6000));
+    assert.ok(!existsSync(`${folder}/late`), "the orphan was killed");
+  } finally {
+    t.mock.restoreAll();
+    syncBuiltinESMExports();
+    done();
+  }
+});
+test("output past the buffer is a failure, not a timeout", async () => {
+  const { folder, done } = repo();
+  writeFileSync(`${folder}/big.bin`, Buffer.alloc(33 * 1024 * 1024, 97));
+  const blob = sh(folder, "hash-object", "-w", "big.bin");
+  const ran = await localHost.git(folder, ["cat-file", "-p", blob], { timeoutMs: 60_000 });
+  assert.notEqual(ran.code, 0);
+  assert.equal(ran.timedOut, undefined);
+  done();
 });

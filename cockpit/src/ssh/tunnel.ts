@@ -18,7 +18,7 @@ export interface Tunnel {
  * because its transcript already names them the next request is rejected
  * outright. Sixty seconds is a network hiccup; three is a bus stop.
  */
-const forwardKeepalive = { intervalMs: 15_000, countMax: 4 };
+export const forwardKeepalive = { intervalMs: 15_000, countMax: 4 };
 
 /** How long the node may take to answer a forward request. */
 export const forwardTimeoutMs = 15_000;

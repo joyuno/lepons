@@ -1,11 +1,13 @@
 // The settings window's left tabs and the theme choice. Pure, so it is tested.
 
+import type { DesktopState } from "../shared/ipc.ts";
+
 /** A tab in the left column; under the AI, 연결 and 앱 headings, the ones used most first. */
 export type SettingsTab = "agents" | "llmKeys" | "tokens" | "remotes" | "phone" | "display" | "general" | "update";
 
 /** One setting, drawn under its own heading when a tab holds more than one. */
 export type SettingsSection =
-  | "agents" | "claudeAccounts" | "codexAccounts" | "grokAccounts" | "cursorAccounts" | "llmKeys" | "tokens" | "remotes" | "allow" | "key" | "phone"
+  | "agents" | "claudeAccounts" | "codexAccounts" | "grokAccounts" | "cursorAccounts" | "desktop" | "llmKeys" | "tokens" | "remotes" | "allow" | "key" | "phone"
   | "theme" | "font" | "pet" | "startup" | "language" | "update" | "tour" | "about";
 
 export const SETTINGS_GROUPS: Array<{ group: "ai" | "connect" | "app"; tabs: SettingsTab[] }> = [
@@ -15,7 +17,7 @@ export const SETTINGS_GROUPS: Array<{ group: "ai" | "connect" | "app"; tabs: Set
 ];
 
 const SECTIONS: Record<SettingsTab, SettingsSection[]> = {
-  agents: ["agents", "claudeAccounts", "codexAccounts", "grokAccounts", "cursorAccounts"],
+  agents: ["agents", "claudeAccounts", "codexAccounts", "grokAccounts", "cursorAccounts", "desktop"],
   llmKeys: ["llmKeys"],
   tokens: ["tokens"],
   remotes: ["remotes", "allow", "key"],
@@ -29,9 +31,9 @@ export function settingsTabs(): SettingsTab[] {
   return SETTINGS_GROUPS.flatMap(({ tabs }) => tabs);
 }
 
-// Allowing other PCs in (sshd) is only set up by Lepons on Windows.
+// Allowing other PCs in (sshd) and desktop control (Cua Driver) are Windows only.
 export function tabSections(tab: SettingsTab, platform: string): SettingsSection[] {
-  return SECTIONS[tab].filter((section) => section !== "allow" || platform === "win32");
+  return SECTIONS[tab].filter((section) => (section !== "allow" && section !== "desktop") || platform === "win32");
 }
 
 export type ThemeChoice = "light" | "dark" | "system";
@@ -66,4 +68,12 @@ export function fontFamily(value: unknown): string {
 /** The picked preset in front of a base stack. */
 export function fontStack(family: string, base: string): string {
   return family ? `"${family}", ${base}` : base;
+}
+
+/** 데스크톱 조작's switch for a state: on while on or turning on (installing); not pressable while that runs, before the state is read, or where it cannot run. */
+export function desktopSwitch(state: DesktopState | undefined): { checked: boolean; disabled: boolean } {
+  return {
+    checked: state?.kind === "on" || state?.kind === "installing",
+    disabled: !state || state.kind === "installing" || state.kind === "unsupported",
+  };
 }

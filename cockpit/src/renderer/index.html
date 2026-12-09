@@ -247,8 +247,8 @@
       body:not(.railCollapsed) .railHead { height: var(--topBar); padding: 2px 10px 0 14px; }
       /* The empty middle of the head: what the window is dragged by. */
       .railDrag { flex: 1; align-self: stretch; }
-      #railNav { display: flex; flex-direction: column; gap: 1px; padding: 2px 8px 6px; }
-      body.railCollapsed #railNav { padding: 2px 4px; align-items: center; }
+      #railNav { display: flex; flex-direction: column; gap: 1px; padding: 2px 8px 6px; border-bottom: 1px solid var(--line); margin-bottom: 6px; }
+      body.railCollapsed #railNav { padding: 2px 4px 6px; align-items: center; }
       body.railCollapsed #railNav .railTab > [data-i18n] { display: none; }
       #usageBar {
         display: flex; align-items: center; gap: 4px; min-width: 0;
@@ -292,6 +292,9 @@
       body.railCollapsed #railNav .railTab { width: auto; padding: 6px; }
       #railNav .railTab.on { background: var(--raise); }
       #railNav .railTab:disabled { opacity: 0.45; cursor: default; }
+      /* Keyboard focus in the rail and the footer: the block's own fill, a step past hover's. A ring drawn
+         around a tab lay over the next one and was cut by it. */
+      :is(#railNav .railTab, .railListHead .iconBtn, .footItem, #usageToggle):focus-visible { outline: none; background: var(--line); color: var(--text); }
       #workflowBadge { margin-left: auto; }
       body.railCollapsed #workflowBadge { position: absolute; top: 0; right: 0; margin: 0; }
       .railTabIcon { flex: none; }
@@ -486,6 +489,8 @@
       .wsTitle { display: flex; align-items: center; gap: 6px; min-width: 0; }
       .ws.waiting .wsName { font-weight: 600; }
       .shareBadge { flex: none; font-size: 10px; font-weight: 500; color: var(--muted); font-variant-numeric: tabular-nums; }
+      button.changesBadge { background: none; border: 0; padding: 0; cursor: pointer; }
+      button.changesBadge:hover { color: var(--text); }
       .waitingDot { flex: 0 0 6px; width: 6px; height: 6px; border-radius: 50%; background: var(--live); }
       #settingsButton .lucide { margin: 0; vertical-align: -2px; }
       .railBtn {
@@ -648,6 +653,8 @@
       .paneTab .tabName { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
       .paneTab.dirty .tabName::before { content: "● "; color: var(--live); }
       .paneTab.attention .tabName { color: var(--live); }
+      /* Another PC's web tab: which PC it browses from, after its name. */
+      .paneTab .tabMachine { color: var(--dim); white-space: nowrap; }
       .paneTab .tabClose { opacity: 0; padding: 0 2px; border-radius: 3px; }
       .paneTab:hover .tabClose, .paneTab.shown .tabClose { opacity: 1; }
       .paneTab .tabClose:hover { background: var(--raise); color: var(--text); }
@@ -701,6 +708,10 @@
       .paneSlot.noted > :last-child { flex: 1; min-height: 0; }
       .sessionNote { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: 0; }
       .sessionNote button { padding: 5px 10px; border-radius: 5px; border: 1px solid var(--line); background: var(--raise); cursor: pointer; }
+      /* A refresh among a note's buttons: an icon at the row's right end. */
+      .sessionNote > .noteIcon { margin-left: auto; padding: 5px 7px; border: 0; background: none; color: var(--muted); }
+      .sessionNote > .noteIcon:is(:hover, :focus-visible) { outline: none; background: var(--line); color: var(--text); }
+      .noteIcon .lucide { margin: 0; vertical-align: -2px; }
       /* An empty or stopped pane's message, centred over it: text, then buttons. */
       .paneSlot { position: relative; }
       /* A pane smaller than a split would allow, after the window shrank. */
@@ -1385,6 +1396,10 @@
         padding: 8px 14px; font-size: 12.5px; box-shadow: 0 10px 24px -8px rgba(0, 0, 0, .55);
       }
       #phoneToast[hidden] { display: none; }
+      #phoneToast .toastAction {
+        margin-left: 12px; border: 0; background: none; padding: 0; color: var(--link); font: inherit; cursor: pointer;
+      }
+      #phoneToast .toastAction:hover { text-decoration: underline; }
 
       /* --- product tour (tour.ts): the dim is the lit box's own shadow, so
          one element both darkens the screen and leaves the hole, and moving
@@ -1436,6 +1451,46 @@
         background: var(--ground); overflow: hidden;
       }
       #terminal[hidden] ~ .fileOverlay { display: none; }
+      /* A web page in a pane (web-tab.ts): toolbar, then the page. A webview is never display:none -- it would
+         drop its page -- so behind another view it only goes invisible. */
+      #terminal[hidden] ~ .webOverlay { display: flex; visibility: hidden; }
+      .webBar {
+        flex: 0 0 28px; display: flex; align-items: center; gap: 2px; padding: 0 6px;
+        background: var(--panel); border-bottom: 1px solid var(--line);
+      }
+      .webBar .paneBtn { height: 22px; min-width: 22px; margin: 0; display: inline-flex; align-items: center; justify-content: center; }
+      .webBar .lucide { margin: 0; vertical-align: 0; }
+      .webAddress {
+        flex: 1; min-width: 4em; height: 20px; margin: 0 4px; padding: 0 8px; border: 1px solid var(--line); border-radius: 5px;
+        background: var(--ground); color: var(--text); font: 12px var(--sans);
+      }
+      .webAddress:focus { outline: none; border-color: var(--live); }
+      .webBody { flex: 1; min-height: 0; position: relative; display: flex; }
+      .webBody webview { flex: 1; min-width: 0; background: #fff; }
+      .webCard { z-index: 2; }
+      /* An AI drives the tab (web-tab.ts driveBand): a thick border, the band under the toolbar, a badge on the tab. */
+      .webOverlay.driving { box-shadow: inset 0 0 0 3px var(--go); }
+      .webOverlay.driving .webBody { margin: 0 3px 3px; }
+      .webBand {
+        flex: 0 0 auto; display: flex; flex-wrap: wrap; align-items: center; gap: 6px; padding: 3px 8px;
+        background: color-mix(in srgb, var(--go) 14%, var(--panel)); border-bottom: 1px solid var(--go); font-size: 12px;
+      }
+      .webBandText { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+      .webBand button { height: 20px; padding: 0 8px; font-size: 12px; }
+      .webBandList { flex-basis: 100%; max-height: 180px; overflow: auto; display: flex; flex-direction: column; gap: 2px; color: var(--muted); }
+      .webBandList button { align-self: flex-start; }
+      .webBandList[hidden] { display: none; }
+      /* A back tab an AI drives keeps painting at its pane's size (positionFileOverlays), or it gives no picture:
+         see-through and out of the pointer's way, so only the front tab is seen and clicked. */
+      .webOverlay.underlay { visibility: visible; opacity: 0; pointer-events: none; }
+      .paneTab .driveBadge { color: var(--go); margin-right: 3px; }
+      .paneTab:not(.shown) .driveBadge { animation: driveBlink 1s steps(2, start) infinite; }
+      @keyframes driveBlink { to { visibility: hidden; } }
+      @media (prefers-reduced-motion: reduce) { .paneTab:not(.shown) .driveBadge { animation: none; } }
+      .webBar .paneBtn[aria-pressed="true"] { color: var(--live); background: color-mix(in srgb, var(--live) 16%, transparent); }
+      .webHint { position: absolute; top: 8px; left: 50%; transform: translateX(-50%); z-index: 3; pointer-events: none; padding: 4px 10px; border: 1px solid var(--line); border-radius: 6px; background: var(--raise); color: var(--text); font-size: 12px; white-space: nowrap; }
+      /* Korean breaks between words, not inside one ("확인하세/요"); a long address still wraps. */
+      .webCard p { word-break: keep-all; overflow-wrap: anywhere; }
       .fileOverlay > .note { margin: 14px 16px; display: flex; align-items: center; gap: 10px; }
       .fileOverlay > .note .railBtn { width: auto; }
       .fileFrame { flex: 1; min-height: 0; width: 100%; border: 0; background: var(--ground); }
@@ -1464,7 +1519,7 @@
       #settingsPanel .sub { color: var(--muted); font-size: 12px; margin: 0 0 14px; }
       /* A tab holding several settings: each under its own heading, a hairline between them. */
       #settingsPanel .setSection { margin-top: 22px; padding-top: 18px; border-top: 1px solid var(--line); }
-      #settingsPanel h3 + .setSection { margin-top: 10px; padding-top: 0; border-top: 0; }
+      #settingsPanel :is(h3, .setHead) + .setSection { margin-top: 10px; padding-top: 0; border-top: 0; }
       #settingsPanel h4 { margin: 0 0 4px; font-size: 13px; font-weight: 600; }
       /* Claude 계정 순서: the place in the order, then the account; arrows move it. */
       #settingsPanel .setOrder {
@@ -1483,6 +1538,18 @@
       #settingsPanel .setEye:disabled { opacity: .35; cursor: default; }
       #settingsPanel .setAccount .setSwitch { margin-left: auto; }
       #settingsPanel .setSwitch:disabled { opacity: .45; cursor: default; }
+      /* 직접 설정하는 법: an OS per fold, its commands each on a line with a copy icon. */
+      #settingsPanel .setManual > p { margin: 8px 0 4px; font-size: 12.5px; }
+      #settingsPanel .setManual details, #remoteSetup details { margin-top: 8px; }
+      #settingsPanel .setManual details summary, #remoteSetup details summary { color: var(--text); font-weight: 600; cursor: pointer; }
+      #settingsPanel .setManual details > p, #remoteSetup details > p { margin: 6px 0; font-size: 12.5px; line-height: 1.6; }
+      #settingsPanel .setCmd, #remoteSetup .setCmd { display: flex; align-items: center; gap: 6px; margin: 4px 0; }
+      #remoteSetup { max-height: 42vh; overflow-y: auto; }
+      #remoteSetup:empty { display: none; }
+      #remoteSetup .setRefresh { flex: none; display: inline-grid; place-items: center; width: 26px; height: 26px; padding: 0; border: 0; border-radius: 6px; background: none; color: var(--muted); cursor: pointer; }
+      #remoteSetup .setRefresh:is(:hover, :focus-visible) { outline: none; background: var(--line); color: var(--text); }
+      #remoteSetup .setRefresh .lucide { width: 15px; height: 15px; margin: 0; }
+      #settingsPanel .setCmd code, #remoteSetup .setCmd code { flex: 1; min-width: 0; padding: 5px 8px; border: 1px solid var(--line); border-radius: 5px; background: var(--ground); font: 11.5px/1.5 var(--mono); overflow-wrap: anywhere; user-select: text; }
       #settingsPanel .setGuide ol { margin: 10px 0 0; padding-left: 20px; max-width: 440px; font-size: 12.5px; line-height: 1.65; }
       /* Each choice is a quiet card; the picked one wears the accent. The
          radio dot and check mark are drawn here, not by the OS. */
@@ -1626,6 +1693,13 @@
       #settingsPanel .setSummary { display: flex; align-items: center; gap: 12px; max-width: 440px; color: var(--muted); font-size: 12px; }
       :is(#settingsPanel, .autoSet) .setLink { border: 0; background: none; padding: 2px 0; color: var(--link); font-size: 12px; cursor: pointer; }
       #settingsPanel .setSummary .setLink { margin-left: auto; color: var(--muted); }
+      /* A section's refresh at its heading line's right end: no border; hover and focus fill as the rail's tabs do. */
+      #settingsPanel .setHead { display: flex; align-items: center; gap: 8px; margin: 0 0 4px; }
+      #settingsPanel .setHead > :is(h3, h4) { margin: 0; }
+      #settingsPanel .setRefresh { flex: none; margin-left: auto; display: inline-grid; place-items: center; width: 26px; height: 26px; padding: 0; border: 0; border-radius: 6px; background: none; color: var(--muted); cursor: pointer; }
+      #settingsPanel .setRefresh:is(:hover, :focus-visible) { outline: none; background: var(--line); color: var(--text); }
+      #settingsPanel .setRefresh:disabled { opacity: .35; cursor: default; background: none; }
+      #settingsPanel .setRefresh .lucide { width: 15px; height: 15px; margin: 0; }
       :is(#settingsPanel, .autoSet) .setLink:hover { color: var(--text); text-decoration: underline; }
       :is(#settingsPanel, .autoSet) .setRemoteMain {
         flex: 1; min-width: 0; display: flex; align-items: center; gap: 9px;
@@ -1720,13 +1794,19 @@
       .addrRow svg { flex: none; width: 18px; height: 18px; color: var(--muted); }
       .addrRow input { flex: 1; min-width: 0; }
       .addrRow button.go { flex: none; }
-      #paletteDialog { width: min(560px, calc(100vw - 48px)); padding-bottom: 14px; }
-      #paletteDialog input { width: 100%; box-sizing: border-box; }
-      #paletteStatus { margin: 6px 2px 0; }
+      /* The search window: settings' title strip, then a field and a .pickList. */
+      #paletteDialog { width: min(560px, calc(100vw - 48px)); padding: 0; }
+      #paletteDialog .exHead { align-items: center; margin: 0; padding: 16px 22px 10px; border-bottom: 1px solid var(--line); }
+      .palBody { padding: 14px 22px 16px; }
+      #paletteList { min-height: 0; margin-top: 10px; }
+      /* The picked row: settings' and the rail's selection, a raised block with an amber edge. */
+      #paletteList .listRow.sel { background: var(--raise); border-color: var(--line); box-shadow: inset 2px 0 0 var(--live); }
+      #paletteStatus { margin: 10px 2px 0; }
       #paletteStatus:empty { display: none; }
-      #paletteList .listRow { flex-direction: column; align-items: flex-start; gap: 2px; }
-      #paletteList .listRow.sel { background: var(--raise); border-color: var(--line); }
-      .palGroup { padding: 8px 10px 2px; font-size: 11px; color: var(--muted); }
+      #paletteStatus.empty { margin: 0; padding: 28px 0 20px; text-align: center; }
+      /* Settings' group heading. */
+      .palGroup { margin: 10px 10px 2px; font-size: 11px; font-weight: 600; letter-spacing: .02em; color: var(--muted); }
+      .palGroup:first-child { margin-top: 2px; }
       .pickList:empty, #remoteDialog .note:empty, #remoteWayNote:empty, #remoteProjectsNote:empty, #browseError:empty { display: none; }
       .exHead { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; margin: 0 0 14px; }
       .exHead h2 { margin: 0; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -1855,11 +1935,141 @@
          the read-only code view, via classHighlighter's tok-* classes. */
       .fileEditor { flex: 1; min-height: 0; display: flex; flex-direction: column; }
       .fileEditor .cm-editor { flex: 1; min-height: 0; }
+      /* The changes tab's diff (git-diff-view.ts): row colours, file heads, the 💬 note. */
+      .gitDiff { position: relative; flex: 1; min-height: 0; display: flex; flex-direction: column; overflow: hidden; }
+      .gitDiff .cm-editor { flex: 1; min-height: 0; }
+      .gitDiff .cm-gutterElement { padding: 0 4px; text-align: right; }
+      .gitDiff .gdAdd { background: color-mix(in srgb, var(--go) 14%, transparent); }
+      .gitDiff .gdDel { background: color-mix(in srgb, var(--stop) 14%, transparent); }
+      .gitDiff .gdMute { color: var(--muted); }
+      .gitDiff .gdHead { padding: 8px 10px 4px; border-top: 1px solid var(--line); color: var(--text); font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+      .gitDiff .gdHead.gdDim { color: var(--muted); font-weight: 400; }
+      .gitDiff .gdHead.gdSecret { cursor: pointer; }
+      .gitDiff .gdHead.gdSecret:hover, .gitDiff .gdHead.gdSecret:focus-visible { text-decoration: underline; }
+      .gdMemoBtn { position: absolute; right: 18px; z-index: 5; display: inline-flex; align-items: center; gap: 4px; height: 20px; padding: 0 6px; border: 1px solid var(--line); border-radius: 5px; background: var(--panel); color: var(--text); font-size: 11px; cursor: pointer; }
+      .gdMemoBtn:hover, .gdMemoBtn:focus-visible { background: var(--raise); }
+      .gdMemoBtn[hidden], .gdMemo[hidden] { display: none; }
+      .gdMemo { position: absolute; right: 18px; z-index: 5; box-sizing: border-box; height: 26px; padding: 0 8px; border: 1px solid var(--live); border-radius: 5px; background: var(--panel); color: var(--text); font: 12px var(--mono); }
+      /* The Git tab (git-tab.ts): a head line, then branches · worktrees · changes
+         above the diff, or beside it once the pane is 760px wide (a pane's width is
+         not the window's, so a container query). Rows follow the rail's .ws rows. */
+      .gitTab { position: relative; flex: 1; min-height: 0; display: flex; flex-direction: column; container-type: inline-size; }
+      .gitHead { flex: none; display: flex; align-items: center; gap: 6px; height: 28px; padding: 0 6px 0 10px; border-bottom: 1px solid var(--line); font-size: 11px; color: var(--muted); white-space: nowrap; font-variant-numeric: tabular-nums; }
+      .gitHead > * { flex: none; }
+      .gitHead > .gitName { flex: 0 1 auto; }
+      .gitHead strong { font-weight: inherit; color: var(--text); }
+      .gitHead > .paneBtn { margin-left: auto; height: 22px; display: inline-grid; place-items: center; }
+      .gitHead > .wtWarn { color: var(--live); }
+      .gitHead > .lucide { width: 16px; justify-content: center; }
+      .gitHead .lucide, .gitSide .lucide { margin: 0; }
+      .gitHead .lucide svg, .gitSide .lucide svg { width: 12px; height: 12px; }
+      .gitTab > .paneNotice { flex: none; margin: 0; min-height: 0; padding: 6px 10px; display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; border-bottom: 1px solid var(--line); font-size: 11.5px; }
+      .gitTab > .paneNotice:not(.bad) { color: var(--muted); }
+      .gitTab > .paneNotice .railBtn { width: auto; padding: 3px 8px; }
+      .gitTab > .paneNotice details { flex: 1 1 100%; }
+      .gitTab > .paneNotice summary { cursor: pointer; }
+      .gitTab > .paneNotice pre { margin: 4px 0 0; max-height: 30vh; overflow: auto; font: 11px/1.5 var(--mono); color: var(--text); white-space: pre-wrap; }
+      .gitBody { position: relative; flex: 1; min-height: 0; display: flex; flex-direction: column; }
+      .gitBody > .paneMessage p + p { margin-top: 8px; }
+      /* Stacked (under 900px): the sections scroll together, the commit box sits under them, never over a row
+         (QA m7), and the diff takes the rest. Wide: branches and worktrees in a column, the files over the commit
+         box in the next, the diff beside them; each column scrolls on its own. */
+      .gitSide { flex: 0 1 auto; max-height: 55%; min-height: 0; display: flex; flex-direction: column; }
+      .gitScroll { flex: 0 1 auto; min-height: 0; overflow-y: auto; }
+      .gitRefs:not(:empty) { border-bottom: 1px solid var(--line); }
+      .gitFoot { flex: none; }
+      .gitFoot:empty { display: none; }
+      .gitBody > .gitDiff { min-height: 96px; }
+      .gitBody > .gitMeta { display: none; }
+      @container (min-width: 900px) {
+        .gitBody { flex-direction: row; }
+        .gitSide {
+          flex: none; max-height: none; display: grid; border-right: 1px solid var(--line);
+          grid-template-columns: clamp(220px, 26cqi, 320px) clamp(260px, 28cqi, 380px);
+          grid-template-rows: minmax(0, 1fr) auto; grid-template-areas: "refs files" "refs foot";
+        }
+        .gitScroll { display: contents; }
+        .gitRefs { grid-area: refs; overflow-y: auto; border-bottom: 0; border-right: 1px solid var(--line); }
+        /* A compact column: its row actions are icons, as on a narrow pane. */
+        .gitRefs .gitActs .gitLbl { display: none; }
+        .gitRefs:empty { display: none; }
+        .gitSide:has(> .gitScroll > .gitRefs:empty) { grid-template-columns: clamp(260px, 34cqi, 400px); grid-template-areas: "files" "foot"; }
+        .gitFiles { grid-area: files; overflow-y: auto; }
+        .gitFoot { grid-area: foot; }
+        .gitBody > .gitDiff { min-height: 0; }
+        .gitBody .gdHead:first-child { border-top: 0; }
+        .gitBody > .gitMeta { display: grid; place-items: center; flex: 1; margin: 0; }
+      }
+      .gitSec + .gitSec { border-top: 1px solid var(--line); }
+      .gitSecHead {
+        display: flex; align-items: center; gap: 6px; height: 24px; padding: 0 10px; list-style: none; cursor: pointer; user-select: none;
+        font-size: 10.5px; font-weight: 600; color: var(--muted);
+      }
+      .gitSecHead::-webkit-details-marker { display: none; }
+      .gitSecHead:hover { color: var(--text); }
+      .gitSecHead:focus-visible { outline: none; background: var(--line); color: var(--text); }
+      .gitSecHead .lucide { width: 16px; justify-content: center; transition: transform var(--t-fast) var(--ease); }
+      .gitSec:not([open]) > .gitSecHead .lucide { transform: rotate(-90deg); }
+      .gitSecHead > .gitMeta { font-weight: 400; }
+      .gitSec ul { margin: 0; padding: 0 0 4px; list-style: none; }
+      .gitSec > .gitMeta { display: block; padding: 0 10px 4px; white-space: normal; word-break: keep-all; overflow-wrap: anywhere; }
+      /* The rail's row: its height, its hover fill and its keyboard-focus fill (.railTab's). */
+      .gitRow { display: flex; align-items: center; gap: 6px; min-height: 34px; padding: 0 10px; font-size: 12px; }
+      .gitRow:has(.wsText) { padding-block: 4px; }
+      .gitRow:hover { background: var(--raise); }
+      .gitRow:has(> .gitName:focus-visible) { background: var(--line); }
+      .gitRow > .gitName:focus-visible { outline: none; }
+      .gitRow[aria-current="true"] { background: var(--raise); box-shadow: inset 2px 0 0 var(--live); }
+      /* The mark column: a checkbox is 16px, so marks and glyphs centre in 16px and every name starts at one x. */
+      .gitRow > :first-child { flex: 0 0 16px; display: grid; place-items: center; }
+      .gitRow > .lucide { color: var(--dim); }
+      .gitRow[data-current] > .lucide { color: var(--live); }
+      .gitName { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font: 11.5px var(--mono); color: var(--text); }
+      button.gitName { border: 0; padding: 0; background: none; text-align: left; cursor: pointer; }
+      .gitName > .gitMeta { font: inherit; color: var(--muted); }
+      .gitRow[data-current] .gitName { font-weight: 600; }
+      .gitMeta { flex: none; min-width: 0; overflow: hidden; text-overflow: ellipsis; font-size: 11px; color: var(--muted); font-variant-numeric: tabular-nums; white-space: nowrap; }
+      .gitMeta[data-kind="conflict"] { color: var(--stop); }
+      .gitRow > .gitMeta { flex: none; max-width: 60%; }   /* the name gives way first: a time is read whole */
+      .gitRow .wsMeta { font-variant-numeric: tabular-nums; word-break: keep-all; overflow-wrap: anywhere; }
+      .gitActs { flex: none; display: flex; gap: 2px; margin-left: auto; }
+      /* Row actions: the icon and its words; a narrow pane (below) and .icon keep the icon alone. */
+      .gitActs > .paneBtn { margin: 0; height: 24px; min-width: 24px; padding: 0 5px; display: inline-flex; align-items: center; justify-content: center; gap: 4px; font-size: 11.5px; white-space: nowrap; }
+      .gitActs > .paneBtn .lucide svg { width: 14px; height: 14px; }
+      .gitActs > .paneBtn:focus-visible { outline: none; background: var(--line); color: var(--text); }
+      .gitActs > .icon .gitLbl { display: none; }
+      .gitActs > .stop:is(:hover, :focus-visible) { color: var(--stop); }
+      .gitActs > .hov { visibility: hidden; }
+      .gitRow:hover .hov, .gitRow:focus-within .hov { visibility: visible; }
+      .gitRow [aria-disabled="true"], .gitRow [aria-disabled="true"]:hover { opacity: .35; cursor: default; background: none; color: var(--muted); }
+      .gitNew { display: flex; gap: 6px; padding: 4px 10px 8px; }
+      .gitNew input { min-width: 0; height: 26px; padding: 0 8px; font: 12px var(--mono); }
+      .gitNew + .note { margin: -4px 10px 6px; min-height: 0; }
+      /* .row's buttons (and its amber .go), only shorter; .gitNew's take the same look. */
+      .gitNew button, .gitCompose .row button { flex: none; display: inline-flex; align-items: center; gap: 4px; height: 26px; padding: 0 10px; font-size: 12px; white-space: nowrap; }
+      .gitNew button:disabled, .gitCompose .row button:disabled { opacity: .45; cursor: default; }
+      .gitNew .lucide, .gitCompose .row .lucide { margin: 0; }
+      .gitTab button > .lamp { flex: 0 0 12px; }
+      .gitCompose { padding: 6px 10px 8px; background: var(--ground); border-top: 1px solid var(--line); }
+      .gitCompose textarea { min-height: 48px; padding: 6px 8px; font-size: 12px; }
+      .gitCompose .row { margin-top: 6px; flex-wrap: wrap; align-items: center; gap: 6px; }
+      /* AI 초안 sits in the message box's top-right corner; the text keeps clear of it. */
+      .gitMessage { position: relative; }
+      .gitMessage:has(> .gitDraft) textarea { padding-right: 84px; }
+      .gitMessage > .gitDraft { position: absolute; top: 4px; right: 4px; margin: 0; height: 20px; display: inline-flex; align-items: center; gap: 3px; background: var(--ground); }
+      .gitMessage > .gitDraft:hover { background: var(--raise); }
+      .gitMessage > .gitDraft .lucide svg { width: 12px; height: 12px; }
+      .gitHead > .gitAuthor { flex: 0 1 auto; min-width: 0; display: block; height: 22px; line-height: 22px; margin-left: auto; overflow: hidden; text-overflow: ellipsis; }
+      .gitHead > .gitAuthor + .paneBtn { margin-left: 2px; }
+      .gitCompose > .gitMeta { display: block; margin-top: 6px; white-space: normal; word-break: keep-all; overflow-wrap: anywhere; }
+      @container (max-width: 519px) {
+        .gitActs .gitLbl { display: none; }
+        .gitHead { gap: 4px; padding-left: 8px; }
+        .gitRow, .gitSecHead, .gitNew, .gitCompose { padding-inline: 8px; }
+      }
       .fileOverlay > .paneNotice { margin: 8px 12px; display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
       .fileOverlay > .paneNotice .railBtn { width: auto; }
       .paneBtn.text { width: auto; padding: 0 7px; font-size: 11.5px; }
-      .paneBtn.paneMerge { display: inline-flex; align-items: center; gap: 4px; color: var(--live); }
-      .paneBtn.paneMerge[hidden] { display: none; }
       .tok-comment { color: #6a9955; font-style: italic; }
       .tok-keyword, .tok-bool, .tok-atom, .tok-null { color: #569cd6; }
       .tok-string, .tok-string2, .tok-deleted { color: #ce9178; }
@@ -1940,6 +2150,10 @@
       /* Details carry paragraphs and raw error text. */
       #askDetail { white-space: pre-line; overflow-wrap: anywhere; max-height: 50vh; overflow-y: auto; }
       #askDetail:empty { display: none; }
+      #askChecks { margin: 4px 0 12px; }
+      #askChecks:empty { display: none; }
+      #askChecks label { display: flex; align-items: flex-start; gap: 8px; margin: 0 0 6px; font-size: 13px; line-height: 1.5; cursor: pointer; }
+      #askChecks input { margin-top: 3px; }
       .loginCode { display: flex; align-items: center; gap: 12px; margin: 0 0 14px; }
       .loginCode[hidden], #loginInput[hidden], #loginOk[hidden] { display: none; }
       .loginCode output { font: 600 26px var(--mono); letter-spacing: 2px; user-select: all; }
@@ -2564,10 +2778,14 @@
       </form>
     </dialog>
 
-    <dialog id="paletteDialog" class="picker" aria-label="Search">
-      <input type="search" id="paletteInput" role="combobox" aria-expanded="true" aria-controls="paletteList" autocomplete="off" spellcheck="false" />
-      <p class="sub" id="paletteStatus" role="status"></p>
-      <div id="paletteList" class="pickList" role="listbox"></div>
+    <!-- Settings' frame: a title strip over the body, here with the pickers' Esc 닫기 at its end. -->
+    <dialog id="paletteDialog" aria-labelledby="paletteTitle">
+      <div class="exHead"><h2 id="paletteTitle" data-i18n="rail.search"></h2><button type="button" class="exEsc" id="paletteClose"><kbd>Esc</kbd> <span data-i18n="common.close"></span></button></div>
+      <div class="palBody">
+        <input type="search" id="paletteInput" role="combobox" aria-expanded="true" aria-controls="paletteList" autocomplete="off" spellcheck="false" />
+        <div id="paletteList" class="pickList" role="listbox"></div>
+        <p class="sub" id="paletteStatus" role="status"></p>
+      </div>
     </dialog>
 
     <dialog id="pastDialog" aria-labelledby="pastTitle">
@@ -2624,12 +2842,13 @@
           <textarea id="remoteMore" rows="2" spellcheck="false" autocomplete="off" placeholder="user@203.0.113.10:2222"></textarea>
           <p class="guideHint" data-i18n="remote.moreHint"></p>
         </details>
-        <div id="remotePasswordBox" hidden>
+        <div id="remotePasswordBox">
           <label for="remotePassword" data-i18n="auth.passwordLabel"></label>
           <input id="remotePassword" type="password" autocomplete="off" />
           <p class="guideHint" data-i18n="auth.passwordHint"></p>
         </div>
         <div class="note" id="remoteNote"></div>
+        <div id="remoteSetup"></div>
         <div class="exFoot">
           <button type="button" class="exGhost" id="remoteBack"><span aria-hidden="true">&larr;</span> <span data-i18n="common.back"></span></button>
           <button type="button" class="exEsc" id="remoteCancel"><kbd>Esc</kbd> <span data-i18n="common.close"></span></button>
@@ -2888,6 +3107,7 @@
       <form method="dialog">
         <h2 id="askMessage"></h2>
         <p class="sub" id="askDetail"></p>
+        <div id="askChecks"></div>
         <div class="row" id="askButtons"></div>
       </form>
     </dialog>

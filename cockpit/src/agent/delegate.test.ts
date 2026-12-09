@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { mkdtempSync, writeFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { checkExecutor, localLaunch, localProbe, runDelegatedTask } from "./delegate.ts";
+import { checkExecutor, localLaunch, localProbe, remoteDelegateLine, runDelegatedTask } from "./delegate.ts";
 import { inLoginShell } from "../ssh/capabilities.ts";
 import { agentPath } from "./install.ts";
 import { posixQuote } from "../session/state.ts";
@@ -76,4 +76,10 @@ test("off Windows, the probe and the task go through the user's login shell", ()
   assert.deepEqual(localLaunch("claude -p", "darwin", "/bin/zsh"), { file: "/bin/zsh", args: ["-lic", `${agentPath}; claude -p`], shell: false });
   assert.deepEqual(localLaunch("claude -p", "linux", ""), { file: "/bin/sh", args: ["-lic", `${agentPath}; claude -p`], shell: false }, "no SHELL falls back to sh");
   assert.deepEqual(localLaunch("claude -p", "win32", "/bin/zsh"), { file: "claude -p", args: [], shell: true });
+});
+
+// No session: the remote run's MCP header names none, so the PC's one open session's approvals are not its.
+test("a remote delegated run sends the no-session key", () => {
+  assert.equal(remoteDelegateLine("/srv/it's", "do 'it'", "claude -p"),
+    `export LEPONS_SESSION=- && cd ${posixQuote("/srv/it's")} && printf '%s' ${posixQuote("do 'it'")} | claude -p`);
 });

@@ -79,7 +79,7 @@ function localClaudePath(env: NodeJS.ProcessEnv): Promise<string | undefined> {
  */
 async function localClaudeList(repo: string): Promise<CommandSuggestion[] | undefined> {
   const windows = process.platform === "win32";
-  // As the other claude probes (index.ts sanitizedEnv): a child-session mark would make it a nested session. And cmd.exe
+  // As the other claude probes (sanitizedRunEnv in session/local.ts): a child-session mark would make it a nested session. And cmd.exe
   // is told not to look in the current folder first.
   const env: NodeJS.ProcessEnv = { ...process.env, ...(windows ? { NoDefaultCurrentDirectoryInExePath: "1" } : {}) };
   for (const name of ["CLAUDE_CODE_CHILD_SESSION", "CLAUDE_CODE_SESSION_ID", "CLAUDE_CODE_BRIDGE_SESSION_ID"]) delete env[name];
@@ -196,8 +196,9 @@ export interface Machine {
    * POSIX, and on this PC cmd.exe on Windows, so a line must suit the machine it
    * goes to. `login` is the account's login shell, where agents are on the PATH
    * (a Windows PC has none, and its PATH needs none). It does not check the key.
+   * `stdin` is written to the command and then ended.
    */
-  run(command: string, options?: { login?: boolean; timeoutMs?: number }): Promise<Ran | undefined>;
+  run(command: string, options?: { login?: boolean; timeoutMs?: number; stdin?: string }): Promise<Ran | undefined>;
   /** Whether what connects to this machine can be used, asking for a locked key's passphrase. */
   ready(): Promise<{ ok: true } | { ok: false; reason: string }>;
   /** Throws ExecutorCheckError unless this agent is here to run. */
@@ -307,7 +308,7 @@ export interface MachineReach {
   ensureKeyReady(node: SshNode): Promise<{ ok: true } | { ok: false; reason: string }>;
   sshOptions(node: SshNode): ConnectOptions;
   runRemote(options: ConnectOptions, command: string): Promise<string | undefined>;
-  runRemoteStatus(options: ConnectOptions, command: string, timeoutMs?: number): Promise<Ran | undefined>;
+  runRemoteStatus(options: ConnectOptions, command: string, timeoutMs?: number, stdin?: string): Promise<Ran | undefined>;
   trash(path: string): Promise<void>;
   /** The open connection a view keeps per PC. Undefined when it is off or has dropped: a one-shot read follows. */
   probePool: { run(nodeId: string, options: ConnectOptions, command: string): Promise<string | undefined> };
@@ -359,9 +360,10 @@ export function localMachine(trash: MachineReach["trash"]): Machine {
     windows: process.platform === "win32",
     nativePath: normalize,
     connection: () => undefined,
-    run: (command, { login = false, timeoutMs } = {}) => new Promise((resolve) => {
-      exec(login && process.platform !== "win32" ? inLoginShell(command) : command, { windowsHide: true, maxBuffer: 64 * 1024 * 1024, ...(timeoutMs === undefined ? {} : { timeout: timeoutMs }) }, (error, stdout, stderr) =>
+    run: (command, { login = false, timeoutMs, stdin } = {}) => new Promise((resolve) => {
+      const child = exec(login && process.platform !== "win32" ? inLoginShell(command) : command, { windowsHide: true, maxBuffer: 64 * 1024 * 1024, ...(timeoutMs === undefined ? {} : { timeout: timeoutMs }) }, (error, stdout, stderr) =>
         resolve({ code: error ? (typeof error.code === "number" ? error.code : 1) : 0, output: `${stdout}${stderr}`, ...(error?.killed ? { timedOut: true } : {}) }));
+      if (stdin !== undefined) child.stdin?.on("error", () => undefined).end(stdin);
     }),
     ready: async () => ({ ok: true }),
     checkAgent: (kind) => checkExecutor(kind),
@@ -535,8 +537,8 @@ export function sshMachine(node: SshNode, reach: MachineReach): Machine {
     return { ok: true };
   };
 
-  const run: Machine["run"] = async (command, { login = false, timeoutMs } = {}) =>
-    reach.runRemoteStatus(options(), login ? inLoginShell(command) : command, timeoutMs);
+  const run: Machine["run"] = async (command, { login = false, timeoutMs, stdin } = {}) =>
+    reach.runRemoteStatus(options(), login ? inLoginShell(command) : command, timeoutMs, stdin);
 
   return {
     windows: node.windows === true,

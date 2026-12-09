@@ -8,6 +8,8 @@ export interface AskOptions {
   buttons?: string[];
   defaultId?: number;
   cancelId?: number;
+  /** Boxes under the words, each unticked; their states come back with the answer, in this order. */
+  checkboxes?: string[];
 }
 
 /**
@@ -26,7 +28,13 @@ export function dialogRequest(requestId: string, options: AskOptions, ok: string
     buttons,
     defaultId: button(options.defaultId),
     cancelId: button(options.cancelId),
+    ...(options.checkboxes?.length ? { checkboxes: [...options.checkboxes] } : {}),
   };
+}
+
+/** The page's ticks, one per box, trusted only as a literal true. */
+export function replyChecks(request: DialogRequest, checked: unknown): boolean[] {
+  return (request.checkboxes ?? []).map((_, index) => Array.isArray(checked) && checked[index] === true);
 }
 
 /** The page's answer, trusted only as far as being one of the buttons. */

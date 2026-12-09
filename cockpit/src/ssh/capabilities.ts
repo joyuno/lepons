@@ -1,4 +1,4 @@
-import type { ClientChannel } from "ssh2";
+import type { Client, ClientChannel } from "ssh2";
 
 import { agents, type AgentKind } from "../agent/agents.ts";
 import { agentPath } from "../agent/install.ts";
@@ -77,16 +77,28 @@ export const probeScript = [
  * precisely that reason. `undefined` means the machine was unreachable; a
  * non-zero `code` means it was reached and said no. `timeoutMs` gives up on
  * a command that never ends -- an rc file that waits or execs a shell -- and
- * reports it as `timedOut` with whatever it printed so far.
+ * reports it as `timedOut` with whatever it printed so far. `stdin`, when
+ * given, is written to the command and then ended, so what reads it sees EOF.
  */
 export async function runRemoteStatus(
   options: ConnectOptions,
   command: string,
   timeoutMs?: number,
+  stdin?: string,
 ): Promise<{ code: number; output: string; timedOut?: boolean } | undefined> {
   const result = await connect(options);
   if (!result.ok) return undefined;
-  const { client } = result.connection;
+  return execStatus(result.connection.client, command, timeoutMs, stdin);
+}
+
+/** runRemoteStatus on a connection already made, for a caller that needs to know why connecting failed; ends it unless `keepOpen`. */
+export async function execStatus(
+  client: Client,
+  command: string,
+  timeoutMs?: number,
+  stdin?: string,
+  keepOpen = false,
+): Promise<{ code: number; output: string; timedOut?: boolean }> {
   let timer: NodeJS.Timeout | undefined;
   try {
     return await new Promise<{ code: number; output: string; timedOut?: boolean }>((resolve) => {
@@ -110,11 +122,13 @@ export async function runRemoteStatus(
         if (timeoutMs !== undefined) timer = setTimeout(() => resolve({ code: 1, output, timedOut: true }), timeoutMs);
         // A signalled command reports a null code; that is not a success.
         stream.on("close", (code: number | null) => resolve({ code: code ?? 1, output }));
+        if (stdin !== undefined) stream.end(stdin);
       });
-    });
+      // ssh2 throws "Not connected" on a session that dropped: a failed command, said why.
+    }).catch((error: unknown) => ({ code: 1, output: error instanceof Error ? error.message : String(error) }));
   } finally {
     clearTimeout(timer);
-    client.end();
+    if (!keepOpen) client.end();
   }
 }
 

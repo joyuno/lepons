@@ -16,10 +16,11 @@ export interface PaletteDeps {
     session(item: Extract<PaletteItem, { kind: "session" }>): void;
     bot(item: Extract<PaletteItem, { kind: "bot" }>): void;
     past(item: Extract<PaletteItem, { kind: "past" }>): void;
+    address(item: Extract<PaletteItem, { kind: "address" }>): void;
   };
 }
 
-const groupKey = { project: "palette.projects", session: "palette.sessions", bot: "palette.bots", past: "palette.past" } as const;
+const groupKey = { address: "palette.address", project: "palette.projects", session: "palette.sessions", bot: "palette.bots", past: "palette.past" } as const;
 
 /** Opens the search window: type to narrow, ↑/↓ to pick, Enter to open, Esc to close. */
 export function openPalette(deps: PaletteDeps): void {
@@ -28,7 +29,6 @@ export function openPalette(deps: PaletteDeps): void {
   const input = document.getElementById("paletteInput") as HTMLInputElement;
   const list = document.getElementById("paletteList") as HTMLDivElement;
   const status = document.getElementById("paletteStatus") as HTMLParagraphElement;
-  dialog.setAttribute("aria-label", t("rail.search"));
   input.value = "";
   input.placeholder = t("palette.placeholder");
   input.setAttribute("aria-label", t("palette.placeholder"));
@@ -42,7 +42,8 @@ export function openPalette(deps: PaletteDeps): void {
   const paint = () => {
     const was = hits[selected];
     hits = paletteHits(input.value, items);
-    selected = Math.max(0, was ? hits.indexOf(was) : 0);
+    // The address row is made anew on each draw: it is the same row if it is still there.
+    selected = Math.max(0, was ? hits.findIndex((h) => h === was || (was.kind === "address" && h.kind === "address")) : 0);
     list.replaceChildren();
     let group: PaletteItem["kind"] | undefined;
     hits.forEach((item, index) => {
@@ -60,20 +61,26 @@ export function openPalette(deps: PaletteDeps): void {
       row.id = `paletteRow${index}`;
       row.className = "listRow";
       row.setAttribute("role", "option");
-      const title = document.createElement("span");
+      const text = document.createElement("span");
+      text.className = "rowText";
+      const title = document.createElement("b");
       title.textContent = item.title;
-      row.append(title);
+      text.append(title);
       if (item.sub) {
         const sub = document.createElement("span");
         sub.className = "sub";
         sub.textContent = item.sub;
-        row.append(sub);
+        text.append(sub);
       }
+      row.append(text);
       row.addEventListener("click", () => choose(item));
       list.append(row);
     });
     mark();
-    status.textContent = pending > 0 && input.value.trim() ? t("palette.loadingPast") : "";
+    const typed = input.value.trim() !== "";
+    const empty = typed && hits.length === 0 && pending === 0;
+    status.classList.toggle("empty", empty);
+    status.textContent = typed && pending > 0 ? t("palette.loadingPast") : empty ? t("palette.empty") : "";
   };
   const mark = () => {
     list.querySelectorAll<HTMLElement>(".listRow").forEach((row, index) => {
@@ -88,6 +95,7 @@ export function openPalette(deps: PaletteDeps): void {
     if (item.kind === "project") deps.open.project(item);
     else if (item.kind === "session") deps.open.session(item);
     else if (item.kind === "bot") deps.open.bot(item);
+    else if (item.kind === "address") deps.open.address(item);
     else deps.open.past(item);
   };
 
@@ -102,8 +110,13 @@ export function openPalette(deps: PaletteDeps): void {
       event.preventDefault();
       const item = hits[selected];
       if (item) choose(item);
+    } else if (event.key === "Escape") {
+      // The search field's own Esc only empties it; the header says Esc closes.
+      event.preventDefault();
+      dialog.close();
     }
   };
+  (document.getElementById("paletteClose") as HTMLButtonElement).onclick = () => dialog.close();
   input.addEventListener("input", onInput);
   input.addEventListener("keydown", onKey);
   dialog.addEventListener("close", () => {

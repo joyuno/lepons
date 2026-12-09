@@ -7,7 +7,7 @@ import { scratchDir } from "../scratch-dir.ts";
 import { currentLocale, setLocale } from "../i18n/i18n.ts";
 import type { ApprovalAsk } from "../shared/approval.ts";
 import { approvalLine } from "./approval.ts";
-import { approveInDialog, removeBot, saveBot, schedulesInstead, type BotDeps, type BotInput } from "./bots.ts";
+import { approveInDialog, botAllowsKey, removeBot, saveBot, schedulesInstead, type BotDeps, type BotInput } from "./bots.ts";
 import { BotStore } from "./stores.ts";
 
 const input: BotInput = {
@@ -434,4 +434,48 @@ test("schedulesInstead checks every job again before it makes the first", async 
   assert.deepEqual(one, { ok: true, ids: ["봇"] }, "one job keeps the bot's name");
   const half = await schedulesInstead({ ...reply, jobs: [reply.jobs[0], reply.jobs[0]] }, async ({ name }) => name.endsWith("1") ? { ok: true, id: "s-1" } : { ok: false, error: "unreachable" });
   assert.deepEqual(half, { ok: false, error: "unreachable (made before it: schedule ids s-1)" });
+});
+
+test("a new bot has both switches off; an edit keeps or changes them", async () => {
+  const s = setup("allowed");
+  const made = await saveBot(s.deps, input);
+  assert.ok(made.ok);
+  assert.equal(made.bot.browser, undefined);
+  assert.equal(made.bot.desktop, undefined);
+  s.store.set(made.bot);
+  const on = await saveBot(s.deps, { ...input, desktop: true }, made.bot.id);
+  assert.ok(on.ok);
+  assert.equal(on.bot.desktop, true);
+  assert.equal(on.bot.browser, undefined);
+  s.store.set(on.bot);
+  const kept = await saveBot(s.deps, { ...input, role: "새 역할" }, made.bot.id);
+  assert.ok(kept.ok);
+  assert.equal(kept.bot.desktop, true);
+  const off = await saveBot(s.deps, { ...input, desktop: false }, made.bot.id);
+  assert.ok(off.ok);
+  assert.equal(off.bot.desktop, false);
+});
+
+test("the approval shows a switch that is on", async () => {
+  for (const [fields, wanted] of [[{}, false], [{ desktop: true }, true], [{ browser: true }, false]] as const) {
+    const s = setup("allowed");
+    const { line, nth } = dialog(s);
+    const saving = saveBot(s.deps, { ...input, ...fields });
+    const ask = await nth(1);
+    assert.ok(ask.kind === "bot");
+    assert.equal(ask.notes.some((note) => note.includes("허용: 데스크톱 조작 허용")), wanted);
+    assert.equal(ask.notes.some((note) => note.includes("허용: 브라우저 쓰기 허용")), "browser" in fields);
+    line.reply(ask.requestId, { answer: "refused" });
+    await saving;
+  }
+});
+
+test("a bot's key reads its own switch, and anything else is false", () => {
+  const bot = { id: "b1", ...input, jobs: [], desktop: true };
+  const key = "n1::r1::bot:리뷰어";
+  assert.equal(botAllowsKey([bot], key, "desktop"), true);
+  assert.equal(botAllowsKey([bot], key, "browser"), false);
+  assert.equal(botAllowsKey([bot], "n1::r1::bot:다른", "desktop"), false);
+  assert.equal(botAllowsKey([bot], "n2::r1::bot:리뷰어", "desktop"), false);
+  assert.equal(botAllowsKey([bot], "n1::r1", "desktop"), false);
 });

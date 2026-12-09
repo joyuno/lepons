@@ -9,8 +9,24 @@ import { botSlug, type Bot } from "../agent/bots.ts";
 import type { DescribeItem, OsJob } from "../agent/os-jobs.ts";
 import type { CodexAutomation, CodexCloudTask } from "../agent/codex-automations.ts";
 import type { ApprovalAsk, ApprovalReply } from "./approval.ts";
+import type { RouteFailure } from "./web-url.ts";
+import type { DriveBand } from "../main/browser-drive.ts";
+import type { CuaFailure } from "../main/cua-install.ts";
+import type { DesktopBarState } from "../main/desktop-drive.ts";
+
+/** 데스크톱 조작 (이 PC) in settings: Cua Driver installed or not, or being installed. */
+export type DesktopState = { kind: "unsupported" | "off" | "on" } | { kind: "installing"; fraction: number } | { kind: "failed"; error: CuaFailure };
+/** What the desktop bar window draws: the hub's state with its words already in the app's language. */
+export type DesktopBarView = DesktopBarState & { text: string; stop: string; recentLabel: string; forget?: string };
+
+/** main → renderer: what the browser hub needs from the pane's web tabs (pane-browser.ts drive). */
+export type DriveRequest = { op: "tabs"; project: string } | { op: "open"; project: string; url: string; newTab: boolean; tab?: string } | { op: "close"; tab: string }
+  | { op: "focus"; tab: string; on: boolean };
 
 export type { AgentKind, Executor };
+
+/** An element picked in a pane's web tab (webPick): its text is the page's, so untrusted. */
+export interface PickedElement { selector: string; url: string; html: string; truncated: boolean; styles: Record<string, string>; image?: Uint8Array }
 
 /** A directory on a node that sessions can be opened in. */
 export interface RepoConfig {
@@ -99,6 +115,10 @@ export interface ConnectReport {
   needsPassword?: boolean;
   /** Connected, but its login shell never finished the probe: tmux and agents are unknown, not missing. */
   shellUnread?: boolean;
+  /** Nothing answered: show how to switch SSH on there, for `os` when known, else for each OS folded. */
+  setup?: { os?: "win32" | "linux" };
+  /** The key was refused until Lepons fixed this, in words. */
+  repaired?: string;
 }
 
 /**
@@ -152,11 +172,41 @@ export interface ShareStatus {
   outage?: { attempts: number; reason?: string };
 }
 
-/** What a folder row's settings menu can ask the page to do. */
-export type RepoAction = "rename" | "remove" | "terminal" | "pin" | "worktree" | "compare";
+/** What a folder row's settings menu can ask the page to do; installGit comes from main's "no git" dialog instead. */
+export type RepoAction = "rename" | "remove" | "terminal" | "pin" | "worktree" | "compare" | "changes" | "installGit";
 
 /** What a worktree changed from where it started: files with lines added and taken out; `fresh` for a new file not yet added. */
 export interface WorktreeDiff { files: Array<{ path: string; add: number; del: number; fresh?: true }> }
+
+export type ChangeKind = "modified" | "added" | "deleted" | "renamed" | "untracked" | "conflict";
+/** One changed path, from the repository root. `staged`: X of XY is not "." (staged outside Lepons). */
+export interface ChangedFile { path: string; from?: string; kind: ChangeKind; staged: boolean; secret: boolean }
+/** oid null: no commit yet. head null: detached. ahead/behind only with an upstream. `more`: entries past the cap. */
+export interface GitStatus { oid: string | null; head: string | null; upstream?: string; ahead?: number; behind?: number; files: ChangedFile[]; more: number }
+export type GitFailure = "no_git" | "old_git" | "not_repo" | "unreachable" | "auth" | "rejected" | "not_ff" | "would_overwrite"
+  | "no_origin" | "hook" | "no_email" | "locked" | "detached" | "nothing" | "cancelled" | "failed"
+  | "dirty" | "in_worktree" | "orphan" | "bad_name" | "exists" | "not_merged" | "current" | "ignored" | "no_upstream";
+export type GitDone = { ok: true } | { ok: false; reason: GitFailure; detail?: string };
+export type GitChanges =
+  | { ok: false; reason: "no_git" | "not_repo" | "unreachable" }
+  | { ok: true; root: string; sub: boolean; status: GitStatus; diff: string; cut: boolean; baseAhead?: number };
+export type GitDraft = { ok: true; text: string } | { ok: false; detail: string };
+/** The name and email git puts on a commit in a folder; "" where unset. */
+export type GitAuthor = { name: string; email: string };
+/** What the author dialog may save: a name, an email with an @, neither on more than one line. */
+export function authorOk(name: string, email: string): boolean {
+  return name.trim() !== "" && email.includes("@") && !/[\r\n\0]/.test(name + email);
+}
+/** A local branch. time: last commit, Unix seconds. worktree: path of the other work tree it is checked out in. merged: into HEAD. */
+export interface GitBranch { name: string; current: boolean; upstream?: string; ahead?: number; behind?: number; gone?: true; time: number; worktree?: string; merged: boolean }
+/** orphan: HEAD is detached on a commit that no local branch contains. `more`: branches past the cap. */
+export type GitBranches =
+  | { ok: false; reason: "no_git" | "not_repo" | "unreachable" }
+  | { ok: true; branches: GitBranch[]; more: number; detached: boolean; orphan: boolean };
+/** One `git worktree list` entry. branch null: detached. current: this folder's own work tree. */
+export interface GitWorktree { path: string; branch: string | null; current: boolean; prunable: boolean }
+/** repoId: registered in Lepons as a worktree of this folder; pending: pendingWork, absent when git could not say. */
+export type GitWorktreeRow = GitWorktree & { repoId?: string; pending?: { commits: number; files: number } };
 
 /**
  * Identifies one terminal: a node, optionally scoped to a repository. A
@@ -421,6 +471,9 @@ export interface BotForm {
   jobs: Array<{ id?: string; when: string; instructions: string }>;
   /** Existing OS jobs (OsJob ids) shown under this bot; absent keeps what it had. */
   linked?: string[];
+  /** Absent keeps what the bot had; a new bot has both off. */
+  browser?: boolean;
+  desktop?: boolean;
 }
 
 /** 내 LLM connections (agent/local-llm.ts), which folder's OpenCode runs on which by session key, and 내 API 키 without the keys. */
@@ -594,6 +647,18 @@ export interface SettingsInfo {
   petTheme?: string;
   pets: Array<{ id: string; name: string }>;
   logsDir: string;
+  /** 자리를 오래 비우면 원격 연결 닫기 (main/away-close.ts). */
+  awayClose: "off" | "2h" | "8h";
+  /** 다른 PC에서 연결 is on: Lepons' allow left its record of what was there before (allow-ssh.ts ssh-prev.json). Windows only. */
+  allowed?: boolean;
+  /** Connected networks Windows calls Public: Lepons' rule does not open there. */
+  publicNets?: string[];
+  /** Allowed, and Windows' own allow-from-anywhere SSH rule is on too (it was the person's before Lepons). */
+  wideRule?: boolean;
+  /** Allowed by an older version, whose rule opens on every network: off and on again replaces it. */
+  oldRule?: boolean;
+  /** Allowed: this PC's SSH host key fingerprint, for another PC's first-connection question. */
+  fingerprint?: string;
 }
 
 export interface AgentAccount {
@@ -609,7 +674,7 @@ export interface AgentAccount {
 /** Where a sign-in run out of sight got to first: the address it opened (and Codex's code), done already, or back to the terminal. */
 export type AgentLoginStart = { url: string; code?: string } | { done: true } | { fallback: true };
 
-export type SettingsAction = "disconnect" | "disconnectPc" | "checkUpdate" | "allowOn" | "allowOff" | "copyKey" | "petChoose" | "petImport" | "petDelete" | "petOpenFolder" | "openLogs" | "phoneMenu";
+export type SettingsAction = "disconnect" | "disconnectPc" | "checkUpdate" | "allowOn" | "allowOff" | "copyKey" | "petChoose" | "petImport" | "petDelete" | "petOpenFolder" | "openLogs" | "phoneMenu" | "awayClose";
 
 /** One PC's load, as far as it could be read; a field it could not read is left out. Sizes in bytes. */
 export interface PcResources {
@@ -785,10 +850,11 @@ export interface CockpitApi {
   /**
    * A summary of the folder's conversation for another AI to carry on (handoffPrompt); none with nothing asked. With
    * `to`, the folder's chat moves to that AI: the one it leaves is remembered, and going back to an AI remembered so
-   * gives that AI's conversation to go on with (`resume`) and only what was done since it was left. With `from`, the
+   * gives that AI's conversation to go on with (`resume`) and only what was done since it was left. With `asked`, the
    * summary is of that AI's newest conversation in the folder instead, for the AI running now to take up; nothing moves.
+   * `from`: the AI whose conversation is handed over, as the window knows it; else main's, never the PC's default.
    */
-  handoffText(nodeId: string, repoId: string, to?: AgentKind, from?: AgentKind): Promise<Handoff>;
+  handoffText(nodeId: string, repoId: string, to?: AgentKind, asked?: AgentKind, from?: AgentKind): Promise<Handoff>;
   /** Codex's own model list on that PC (codexModelList); undefined when it cannot be read there. */
   codexModels(nodeId: string): Promise<Array<{ slug: string; name: string }> | undefined>;
   /** How a quiet session's turn ended, from its record's tail; never rejects. `workedMs`: how long it had been busy. */
@@ -901,6 +967,81 @@ export interface CockpitApi {
   worktreeChanges(nodeId: string, repoId: string): Promise<number | null>;
   /** The worktree's changes file by file, for comparing AIs side by side; null when git could not say. */
   worktreeDiff(nodeId: string, repoId: string): Promise<WorktreeDiff | null>;
+  /** The changes tab: a folder's status and diff against HEAD; another PC is dialed when no connection is open. */
+  /** `dial`: may open a connection to another PC; without, only one already open is used. */
+  gitChanges(nodeId: string, repoId: string, dial?: boolean): Promise<GitChanges>;
+  /** A folder's changed-entry count for its badge; null when unknown. Never opens a connection. */
+  gitBadge(nodeId: string, repoId: string): Promise<number | null>;
+  /** One fetch from origin; false when it did not answer (or the folder is a worktree). */
+  gitFetch(nodeId: string, repoId: string): Promise<boolean>;
+  /** Commits the checked paths (none: all but secrets and conflicts) with the message. */
+  gitCommit(nodeId: string, repoId: string, message: string, checked: string[]): Promise<GitDone>;
+  /** One file back to HEAD; a new file goes to the trash on this PC. */
+  gitDiscard(nodeId: string, repoId: string, path: string): Promise<GitDone>;
+  gitPush(nodeId: string, repoId: string): Promise<GitDone>;
+  /** Fast-forward only. */
+  gitPull(nodeId: string, repoId: string): Promise<GitDone>;
+  /** The AI's commit message for what a commit of `checked` would take. */
+  gitDraft(nodeId: string, repoId: string, checked: string[]): Promise<GitDraft>;
+  /** The folder's commit author on its PC; null when the PC was not reached. */
+  gitAuthor(nodeId: string, repoId: string, dial?: boolean): Promise<GitAuthor | null>;
+  /** `git config --global` user.name and user.email on the folder's PC. */
+  gitSetAuthor(nodeId: string, repoId: string, name: string, email: string): Promise<GitDone>;
+  /** `git init` and a first commit, after the operator says yes; `cancelled` when not. */
+  gitStart(nodeId: string, repoId: string): Promise<GitDone>;
+  /** Local branches of the folder's repository; a worktree folder reads them too (shown read-only). */
+  gitBranches(nodeId: string, repoId: string, dial?: boolean): Promise<GitBranches>;
+  /** The folder's other work trees, Lepons' own with repoId and pending; null for a worktree folder or when git could not say. */
+  gitWorktrees(nodeId: string, repoId: string, dial?: boolean): Promise<GitWorktreeRow[] | null>;
+  /** git switch on a clean tree; refused in a worktree folder. */
+  gitSwitch(nodeId: string, repoId: string, branch: string): Promise<GitDone>;
+  /** git switch -c from HEAD; refused in a worktree folder. */
+  gitCreateBranch(nodeId: string, repoId: string, name: string): Promise<GitDone>;
+  /** git branch -d of a merged branch, after the renderer asked; refused in a worktree folder. */
+  gitDeleteBranch(nodeId: string, repoId: string, branch: string): Promise<GitDone>;
+  /** Readies the PC's web partition (a remote PC's behind its SOCKS proxy); a webview may use it only after ok. */
+  webRoute(nodeId: string): Promise<{ ok: true; partition: string } | { ok: false; error: string }>;
+  /** Why the remote PC's link failed `url`, when that is why its load failed. */
+  webStatus(nodeId: string, url: string): Promise<RouteFailure | undefined>;
+  /** "그래도 열기": that guest may load that host with the certificate it was just refused. False if not allowed. */
+  webGrantCert(contentsId: number, url: string): Promise<boolean>;
+  /** The guest's visible page as PNG bytes; undefined when the tab is gone or nothing was drawn. */
+  webCapture(contentsId: number): Promise<Uint8Array | undefined>;
+  /** Lets the person click one element of the guest's page; null on Esc or when the tab is gone. */
+  webPick(contentsId: number): Promise<PickedElement | null>;
+  /** Ends the guest's running pick as Esc does (its webPick answers null). */
+  webPickCancel(contentsId: number): Promise<void>;
+  /** A guest page asked for a new window: open `url` as a new tab next to guest `contentsId`. */
+  onWebPopup(handler: (contentsId: number, url: string) => void): void;
+  /** An app shortcut pressed while a guest page had focus. */
+  onWebKey(handler: (key: { key: string; code: string; ctrlKey: boolean; shiftKey: boolean; altKey: boolean; metaKey: boolean }) => void): void;
+  /** A guest download started (saving to `dir` without asking), was saved as `name` in `dir`, failed, or was refused (a save dialog was open). */
+  onWebDownloaded(handler: (state: "started" | "completed" | "interrupted" | "refused", name: string, dir: string) => void): void;
+  /** The browser hub asks about the web tabs; the answer goes back through driveAnswer with the same id. */
+  onDriveRequest(handler: (id: string, request: DriveRequest) => void): void;
+  driveAnswer(id: string, answer: unknown): void;
+  /** An AI drives web tab `tab` (its "web-N" id); null: it no longer does. */
+  onDriveBand(handler: (tab: string, band: DriveBand | null) => void): void;
+  /** The AI's click put the keyboard in web tab `tab`: it goes back to where the user had it. */
+  onDriveRefocus(handler: (tab: string) => void): void;
+  /** 멈추기 and 계속하게 하기 on a tab's band. */
+  driveStop(tab: string): void;
+  driveResume(tab: string): void;
+  /** 이 폴더 항상 허락 취소: the folder's sessions are asked again. */
+  driveForget(project: string): void;
+  /** Desktop control's state; onDesktopState hears each change (download progress included). */
+  desktopState(): Promise<DesktopState>;
+  onDesktopState(handler: (state: DesktopState) => void): void;
+  /** 켜기 installs the pinned Cua Driver (resolves when done); 끄기 stops it and deletes its folder. */
+  desktopSet(on: boolean): Promise<void>;
+  /** In the desktop bar window: what to show; null, nothing is controlling the desktop. */
+  onDesktopBar(handler: (state: DesktopBarView | null) => void): void;
+  /** The bar's 멈추기. */
+  desktopStop(): void;
+  /** The bar's 이 폴더 항상 허락 취소 (shown only when the folder is always allowed). */
+  desktopForget(): void;
+  /** The bar's height in px as drawn (its ▾ list open or shut): the window follows. */
+  desktopBarFit(height: number): void;
   /** A plain native menu at the pointer: the picked item's id, or undefined when it closed without a pick. "-" is a separator. */
   popupMenu(items: ReadonlyArray<{ id: string; label: string } | "-">): Promise<string | undefined>;
   /** A terminal's right-click menu; the pick comes back through onTerminalAction with the same key. */
@@ -987,8 +1128,11 @@ export interface CockpitApi {
   setKeepAwake(mode: KeepAwake, busy: boolean): Promise<void>;
   /** The usage after any read, the ones main makes by itself included (this PC's status line saved a new one). */
   onUsage(handler: (usage: import("../agent/usage.ts").Usage) => void): void;
-  /** The account a folder's Claude or Codex has just started on (agent/claude-accounts.ts). */
-  onSessionAccount(handler: (key: string, agent: import("../agent/claude-accounts.ts").AccountAgent, account: string) => void): void;
+  /**
+   * The account a folder's Claude or Codex has just started on (agent/claude-accounts.ts), or is on after a `/login` in
+   * it: `direct` its e-mail ("" unread) when that login is no account set up.
+   */
+  onSessionAccount(handler: (key: string, agent: import("../agent/claude-accounts.ts").AccountAgent, account: string, direct?: string) => void): void;
   /** A folder's AI moves to its next account; `why` "auth" when its sign-in failed rather than its limit. */
   claudeSwitch(nodeId: string, repoId: string, why?: "limit" | "auth"): Promise<{ resume?: string; account: string } | { none: true }>;
   /** The folder's AI onto the first account in its order not at its limit, the same conversation going on; none when already there. */
@@ -1039,7 +1183,9 @@ export interface CockpitApi {
   replyPassphrase(requestId: string, passphrase: string | null): void;
   /** Main asks a question it would once have asked in a native message box. */
   onDialogRequest(handler: (request: DialogRequest) => void): void;
-  replyDialog(requestId: string, response: number): void;
+  replyDialog(requestId: string, response: number, checked?: boolean[]): void;
+  /** That question no longer counts (an AI's approval stopped or timed out): its dialog closes unanswered. */
+  onDialogClose(handler: (requestId: string) => void): void;
   /** Main asks about an AI's schedule request in the app's own dialog, one at a time; main checks the reply again. */
   onApprovalRequest(handler: (ask: ApprovalAsk) => void): void;
   /** That request was settled without this window (answered on the phone, or timed out): its dialog closes. */
@@ -1131,6 +1277,8 @@ export interface DialogRequest {
   defaultId: number;
   /** What Esc answers. */
   cancelId: number;
+  /** Unticked boxes under the words; their states come back with the answer. */
+  checkboxes?: string[];
 }
 
 export type { SessionState, BrowseResult };
@@ -1243,6 +1391,8 @@ export const channels = {
   passphraseReply: "key:passphrase-reply",
   dialogRequest: "dialog:request",
   dialogReply: "dialog:reply",
+  /** main → renderer: a dialogRequest no longer counts; close it unanswered. */
+  dialogClose: "dialog:close",
   approvalRequest: "approval:request",
   approvalReply: "approval:reply",
   approvalClosed: "approval:closed",
@@ -1306,6 +1456,22 @@ export const channels = {
   botRunNow: "bot:run",
   botMissed: "bot:missed",
   worktreeChanges: "worktree:changes",
+  gitChanges: "git:changes",
+  gitBadge: "git:badge",
+  gitFetch: "git:fetch",
+  gitCommit: "git:commit",
+  gitDiscard: "git:discard",
+  gitPush: "git:push",
+  gitPull: "git:pull",
+  gitDraft: "git:draft",
+  gitAuthor: "git:author",
+  gitSetAuthor: "git:setAuthor",
+  gitStart: "git:start",
+  gitBranches: "git:branches",
+  gitWorktrees: "git:worktrees",
+  gitSwitch: "git:switch",
+  gitCreateBranch: "git:branchCreate",
+  gitDeleteBranch: "git:branchDelete",
   terminalMenu: "terminal:menu",
   terminalAction: "terminal:action",
   deleteEntry: "files:delete",
@@ -1350,6 +1516,30 @@ export const channels = {
   phoneForgot: "phone:forgot",
   phoneQr: "phone:qr",
   relayAction: "phone:relay",
+  webRoute: "web:route",
+  webStatus: "web:status",
+  webGrantCert: "web:grant-cert",
+  webCapture: "web:capture",
+  webPick: "web:pick",
+  webPickCancel: "web:pick-cancel",
+  webPopup: "web:popup",
+  webKey: "web:key",
+  webDownloaded: "web:downloaded",
+  /** main → renderer: (tab, DriveBand | null), the AI-driving band of a web tab (pane-browser.ts drive). */
+  driveBand: "drive:band",
+  driveRequest: "drive:request",
+  driveRefocus: "drive:refocus",
+  driveAnswer: "drive:answer",
+  driveStop: "drive:stop",
+  driveResume: "drive:resume",
+  driveForget: "drive:forget",
+  /** renderer → main: invoke for the state; main → renderer: each change, on the same channel. */
+  desktopState: "desktop:state",
+  desktopSet: "desktop:set",
+  desktopBar: "desktop:bar",
+  desktopStop: "desktop:stop",
+  desktopForget: "desktop:forget",
+  desktopBarFit: "desktop:bar-fit",
 } as const;
 
 /** What a terminal's right-click menu offers under copy and paste, each only where it applies. */
@@ -1364,4 +1554,6 @@ export interface TerminalMenuMore {
   zoom?: "zoom" | "unzoom";
   /** Add an AI in a worktree beside the folder's. */
   worktree?: boolean;
+  /** The right click was on an address: open it in a pane or the outside browser (put above copy and paste). */
+  link?: boolean;
 }

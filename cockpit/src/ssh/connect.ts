@@ -2,6 +2,7 @@
 // default export is destructured rather than imported by name.
 import ssh2 from "ssh2";
 import type { Client } from "ssh2";
+import { connect as tcpConnect } from "node:net";
 
 import { fingerprintOf, hostId, verifyHostKey, type KnownHosts } from "./known-hosts.ts";
 import { localNetworkSuspect } from "./local-network.ts";
@@ -45,10 +46,14 @@ export interface Address {
 
 export interface ConnectOptions extends Address {
   knownHosts: KnownHosts;
-  /** Absent means an unfamiliar host is refused. Trust is never automatic. */
-  trustNewHost?: (fingerprint: string) => Promise<boolean>;
+  /**
+   * Absent means an unfamiliar host is refused. Trust is never automatic.
+   * `at` is the host:port that answered (one of the alternates, maybe), and
+   * `software` the server's own name for itself (OpenSSH_for_Windows_9.5).
+   */
+  trustNewHost?: (fingerprint: string, at: string, software?: string) => Promise<boolean>;
   /** Absent means a changed key is refused. True only when the operator says the PC was reinstalled. */
-  trustChangedHost?: (knownFingerprint: string, fingerprint: string) => Promise<boolean>;
+  trustChangedHost?: (knownFingerprint: string, fingerprint: string, at: string, software?: string) => Promise<boolean>;
   readyTimeoutMs?: number;
   keepalive?: { intervalMs: number; countMax: number };
   /**
@@ -69,7 +74,20 @@ export interface Connected {
 
 export type ConnectResult =
   | { ok: true; connection: Connected }
-  | { ok: false; reason: ConnectFailure; detail: string };
+  /**
+   * With a password: `methods`, the sign-in methods the server said it still takes when it refused;
+   * `secondFactor`, it asked something other than the password (an OTP, Duo), which was left unanswered.
+   */
+  | { ok: false; reason: ConnectFailure; detail: string; methods?: string[]; secondFactor?: true };
+
+/**
+ * A keyboard-interactive question the password answers: hidden, and worded as
+ * a password. An OTP, a Duo passcode or a PAM step after the password is not,
+ * and the password must not be typed into it.
+ */
+export function asksForPassword(prompt: { prompt: string; echo?: boolean }): boolean {
+  return !prompt.echo && /password|passphrase|비밀번호|암호|密码|パスワード/i.test(prompt.prompt) && !/code|otp|token|verif|passcode/i.test(prompt.prompt);
+}
 
 const defaultKeepalive = { intervalMs: 1000, countMax: 3 };
 
@@ -103,10 +121,26 @@ function connectOnce(options: ConnectOptions, pinned?: string): Promise<ConnectR
 
     // Most Linux sshd ask for a password this way rather than through the
     // "password" method, so a password alone would fail on them.
+    let methods: string[] | undefined;
+    let secondFactor = false;
+    let authHandler: ((left: string[] | null) => string | false) | undefined;
     if (options.auth.kind === "password") {
       const { password } = options.auth;
-      client.on("keyboard-interactive", (_name, _instructions, _lang, prompts, finish) =>
-        finish(prompts.map(() => password)));
+      client.on("keyboard-interactive", (_name, _instructions, _lang, prompts, finish) => {
+        if (prompts.every(asksForPassword)) return finish(prompts.map(() => password));
+        secondFactor = true;
+        finish([]);
+      });
+      // ssh2's own order for a password, noting what each refusal says the
+      // server still takes, and trying only those: one that takes keys only
+      // never weighed the password, and is not sent it.
+      const order = ["none", "password", "keyboard-interactive"];
+      authHandler = (left) => {
+        if (left) methods = left;
+        let next = order.shift();
+        while (next !== undefined && left && !left.includes(next)) next = order.shift();
+        return next ?? false;
+      };
     }
 
     client.on("ready", () => {
@@ -117,7 +151,7 @@ function connectOnce(options: ConnectOptions, pinned?: string): Promise<ConnectR
     });
     client.on("error", (err: NodeJS.ErrnoException) => {
       failure = rejection ?? classify(err);
-      settle({ ok: false, reason: failure, detail: err.message });
+      settle({ ok: false, reason: failure, detail: err.message, ...(methods ? { methods } : {}), ...(secondFactor ? { secondFactor: true as const } : {}) });
     });
     client.on("close", () => {
       failure = failure ?? rejection ?? "connection_lost";
@@ -126,6 +160,8 @@ function connectOnce(options: ConnectOptions, pinned?: string): Promise<ConnectR
 
     const verifyHost = (key: Buffer, verify: (valid: boolean) => void) => {
       const id = hostId(options.host, options.port);
+      // The identification line came before the key exchange; ssh2 keeps its software part (not a public field).
+      const software = (client as unknown as { _remoteVer?: string })._remoteVer;
       // A PC with several addresses: only its own key passes, at any of them.
       if (pinned !== undefined) {
         const fingerprint = fingerprintOf(key);
@@ -153,7 +189,7 @@ function connectOnce(options: ConnectOptions, pinned?: string): Promise<ConnectR
           return;
         }
         clearTimeout(timer);
-        options.trustChangedHost(verdict.knownFingerprint, verdict.fingerprint).then((trusted) => {
+        options.trustChangedHost(verdict.knownFingerprint, verdict.fingerprint, id, software).then((trusted) => {
           if (settled) return;
           armTimeout();
           if (!trusted) {
@@ -176,7 +212,7 @@ function connectOnce(options: ConnectOptions, pinned?: string): Promise<ConnectR
         verify(false);
       };
       clearTimeout(timer);
-      options.trustNewHost(verdict.fingerprint).then((trusted) => {
+      options.trustNewHost(verdict.fingerprint, id, software).then((trusted) => {
         if (settled) return;
         armTimeout();
         if (!trusted) {
@@ -198,6 +234,7 @@ function connectOnce(options: ConnectOptions, pinned?: string): Promise<ConnectR
         port: options.port,
         username: options.username,
         ...authFields(options.auth),
+        ...(authHandler ? { authHandler } : {}),
         readyTimeout: 0,
         keepaliveInterval: keepalive.intervalMs,
         keepaliveCountMax: keepalive.countMax,
@@ -307,4 +344,56 @@ export async function connect(options: ConnectOptions): Promise<ConnectResult> {
     if (failed === undefined || (silent.has(failed.reason) && !silent.has(result.reason))) failed = named;
   }
   return failed!;
+}
+
+/**
+ * Nothing connected: sshd off or not installed (refused), nothing answered
+ * (a firewall, a PC that is off, a wrong address), or no such address.
+ */
+export function failureKind(reason: ConnectFailure): "sshdOff" | "noAnswer" | "address" | undefined {
+  return reason === "refused" ? "sshdOff" : reason === "connect_timeout" ? "noAnswer" : reason === "dns_failed" || reason === "no_route" ? "address" : undefined;
+}
+
+/**
+ * The OS an SSH identification line names: Windows' own build, or a Linux
+ * distro's suffix. A Mac, RHEL and the BSDs send a bare version: unknown.
+ */
+export function bannerOs(banner: string): "win32" | "linux" | undefined {
+  if (/OpenSSH_for_Windows/i.test(banner)) return "win32";
+  if (/Ubuntu|Debian|Raspbian|\bel\d|\bfc\d|dropbear/i.test(banner)) return "linux";
+  return undefined;
+}
+
+/** Where that PC's own fingerprint is read, per OS (bannerOs): both when it cannot be told. */
+export function hostKeyCommand(os: "win32" | "linux" | undefined): string {
+  const windows = String.raw`ssh-keygen -lf C:\ProgramData\ssh\ssh_host_ed25519_key.pub`;
+  const posix = "ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub";
+  return os === "win32" ? windows : os === "linux" ? posix : `${posix}\n${windows}`;
+}
+
+/**
+ * The server's first line, if it comes within `timeoutMs` all told (a
+ * server dripping bytes holds no one); nothing is sent. Past 255 characters
+ * with no line end it is not an SSH server's (RFC 4253).
+ */
+export function readBanner(host: string, port: number, timeoutMs = 1500): Promise<string | undefined> {
+  return new Promise((resolve) => {
+    let text = "";
+    const socket = tcpConnect({ host, port });
+    const done = (line?: string) => {
+      clearTimeout(timer);
+      socket.destroy();
+      resolve(line);
+    };
+    const timer = setTimeout(() => done(), timeoutMs);
+    socket.setEncoding("latin1");
+    socket.on("data", (chunk: string) => {
+      text += chunk;
+      const end = text.indexOf("\n");
+      if (end >= 0) done(text.slice(0, end).trim());
+      else if (text.length > 255) done();
+    });
+    socket.on("error", () => done());
+    socket.on("end", () => done(text.trim() || undefined));
+  });
 }

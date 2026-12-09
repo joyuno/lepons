@@ -21,6 +21,7 @@ import {
   ownStatusLine,
   parseAgyUsage,
   parseClaudeUsage,
+  movedReadings,
   parseCodexUsage,
   parseUsageCommand,
   asStatusLineInput,
@@ -177,7 +178,7 @@ test("an own status line still runs, after the input is saved", async () => {
     assert.equal(own?.padding, 1);
     const line = JSON.parse(statusLineSettings(own)).statusLine;
     assert.equal(line.padding, 1, "the operator's other status line options are kept");
-    const out = execFileSync("sh", ["-c", line.command], { input: claudeInput, env: { ...process.env, HOME: home } }).toString();
+    const out = execFileSync("sh", ["-c", line.command], { input: claudeInput, env: { ...process.env, HOME: home, LEPONS_CLAUDE_ACCOUNT: "" } }).toString();
     assert.equal(out, "hud", "their status line still shows");
     assert.equal(readFileSync(join(home, claudeUsageFile), "utf8"), claudeInput);
     assert.equal(readFileSync(join(home, "own.txt"), "utf8"), claudeInput, "and gets the same input");
@@ -213,7 +214,7 @@ test("the status line saves an input with rate_limits and ignores one without", 
   assert.equal(JSON.parse(claudeStatusLineSettings).statusLine.command, claudeStatusLineCommand);
   const home = mkdtempSync(join(tmpdir(), "lepons-sl-"));
   const run = (input: string) =>
-    execFileSync("sh", ["-c", claudeStatusLineCommand], { input, env: { ...process.env, HOME: home } });
+    execFileSync("sh", ["-c", claudeStatusLineCommand], { input, env: { ...process.env, HOME: home, LEPONS_CLAUDE_ACCOUNT: "" } });
   try {
     run(claudeInput);
     run(JSON.stringify({ model: { display_name: "Opus" } }));
@@ -240,7 +241,7 @@ test("agy's settings get the saving status line only where none is set", () => {
 test("agy's status line saves its input, in sh", () => {
   const home = mkdtempSync(join(tmpdir(), "lepons-agy-"));
   try {
-    execFileSync("sh", ["-c", agyStatusLineCommand("posix")], { input: agyInput, env: { ...process.env, HOME: home } });
+    execFileSync("sh", ["-c", agyStatusLineCommand("posix")], { input: agyInput, env: { ...process.env, HOME: home, LEPONS_CLAUDE_ACCOUNT: "" } });
     assert.equal(readFileSync(join(home, agyUsageFile), "utf8"), agyInput);
   } finally {
     rmSync(home, { recursive: true, force: true });
@@ -327,7 +328,7 @@ test("the remote usage script finds Codex's record under a home with a space", (
   mkdirSync(dir, { recursive: true });
   writeFileSync(join(dir, "rollout-a.jsonl"), `${codexEvent}\n`);
   try {
-    const output = execFileSync("bash", ["-c", remoteUsageScript], { encoding: "utf8", env: { ...process.env, HOME: home } });
+    const output = execFileSync("bash", ["-c", remoteUsageScript], { encoding: "utf8", env: { ...process.env, HOME: home, LEPONS_CLAUDE_ACCOUNT: "" } });
     assert.equal(splitRemoteUsage(output).codex?.fiveHour?.usedPercent, 88);
   } finally {
     rmSync(home, { recursive: true, force: true });
@@ -365,7 +366,7 @@ test("the question hook saves its input owner-only, drops day-old ones, and fail
   assert.equal(hooks.PreToolUse[0].hooks[0].command, claudeAskHookCommand);
   assert.equal(JSON.parse(statusLineSettings({ command: "printf hud" })).hooks.PreToolUse[0].hooks[0].timeout, 5);
   const home = mkdtempSync(join(tmpdir(), "lepons-ask-"));
-  const run = () => execFileSync("sh", ["-c", claudeAskHookCommand], { input: claudeInput, env: { ...process.env, HOME: home } }).toString();
+  const run = () => execFileSync("sh", ["-c", claudeAskHookCommand], { input: claudeInput, env: { ...process.env, HOME: home, LEPONS_CLAUDE_ACCOUNT: "" } }).toString();
   try {
     const asks = join(home, ".lepons", "asks");
     assert.equal(run(), "");
@@ -374,7 +375,7 @@ test("the question hook saves its input owner-only, drops day-old ones, and fail
     assert.equal(readFileSync(join(asks, first!), "utf8"), claudeInput);
     if (process.platform !== "win32") assert.equal(statSync(asks).mode & 0o777, 0o700);
     // Another PC's listing of them (phone/ask.ts), in its shell.
-    const listed = execFileSync("sh", ["-c", askHookScript], { env: { ...process.env, HOME: home } }).toString();
+    const listed = execFileSync("sh", ["-c", askHookScript], { env: { ...process.env, HOME: home, LEPONS_CLAUDE_ACCOUNT: "" } }).toString();
     assert.deepEqual(askHookListing(listed).map(({ name, text }) => [name, JSON.parse(text)]), [[first, JSON.parse(claudeInput)]]);
     utimesSync(join(asks, first!), new Date(Date.now() - 2 * 86_400_000), new Date(Date.now() - 2 * 86_400_000));
     run();
@@ -426,4 +427,23 @@ test("two accounts sharing a reset time never lend each other their percent", ()
   assert.equal(usage.claude?.week?.usedPercent, 10);
   assert.equal(usage.claudeByAccount?.a?.week?.usedPercent, 80);
   assert.equal(usage.claudeByAccount?.b?.week?.usedPercent, 10);
+});
+
+test("a Claude reading keeps the conversation that wrote it, and one a /login moved goes to its account, or to none", () => {
+  const input = (session: string, used: number) => JSON.stringify({ session_id: session, rate_limits: { five_hour: { used_percentage: used, resets_at: 1792056600 } } });
+  const mine = parseClaudeUsage(input("s-1", 40))!;
+  assert.equal(mine.session, "s-1");
+  const company = { ...parseClaudeUsage(input("s-2", 10))!, at: 5 };
+  const moved = { ...parseClaudeUsage(input("s-1", 70))!, at: 9 };
+  const byAccount = { personal: moved, company };
+  const login = { session: "s-1", from: "personal", since: 8_000 };
+  assert.equal(movedReadings(byAccount, []), byAccount, "nothing moved");
+  // Written under the account it was started on, the session is on the company's now: its newer reading goes there.
+  assert.deepEqual(movedReadings(byAccount, [{ ...login, to: "company" }]), { company: moved });
+  assert.deepEqual(movedReadings(byAccount, [{ ...login, to: null }]), { company }, "a login set up nowhere: counted for none");
+  // Started again on another account, the same conversation writes that one's own file: left there.
+  assert.deepEqual(movedReadings(byAccount, [{ ...login, from: "other", to: null }]), byAccount);
+  // Saved before the /login: the account it was started on hit that limit, and keeps it.
+  const spent = { ...parseClaudeUsage(input("s-1", 100))!, at: 7 };
+  assert.deepEqual(movedReadings({ personal: spent, company }, [{ ...login, to: "company" }]), { personal: spent, company });
 });

@@ -1,0 +1,88 @@
+<!doctype html>
+<html>
+  <head>
+    <meta charset="utf-8" />
+    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; img-src 'self' file: data:; style-src 'unsafe-inline'; script-src 'unsafe-inline'" />
+    <!-- The desktop bar: on top of everything while an AI controls this PC's
+         screen through Lepons, with 멈추기. Its window never takes the
+         keyboard (focusable: false); main sends what to show, words included. -->
+    <style>
+      /* flow-root: the body's height holds its children's margins, which is what the window is fitted to. */
+      html, body { margin: 0; background: transparent; overflow: hidden; user-select: none; display: flow-root;
+        font: 13px "Segoe UI", "Malgun Gothic", system-ui, sans-serif; color: #fff; }
+      #bar { display: flex; align-items: center; gap: 8px; height: 36px; margin: 2px; padding: 0 4px 0 12px; box-sizing: border-box;
+        background: #202024; border: 2px solid #e5484d; border-radius: 18px; }
+      #dot { color: #e5484d; }
+      #text { flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+      button { font: inherit; color: #fff; border: 0; border-radius: 13px; padding: 4px 10px; cursor: pointer; }
+      #more { background: transparent; }
+      #more:hover { background: #3a3a40; }
+      #stop { background: #e5484d; font-weight: 600; }
+      #stop:hover { background: #f2555a; }
+      #list { margin: 2px; padding: 6px 12px; list-style: none; background: #202024; border-radius: 10px; color: #ddd; }
+      #list li { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; line-height: 20px; }
+      #list time { color: #999; margin-right: 8px; font-variant-numeric: tabular-nums; }
+      #forget { margin-top: 4px; background: #3a3a40; }
+    </style>
+  </head>
+  <body>
+    <div id="bar">
+      <span id="dot" aria-hidden="true">●</span>
+      <span id="text"></span>
+      <button id="more" type="button" aria-expanded="false">▾</button>
+      <button id="stop" type="button"></button>
+    </div>
+    <ul id="list" hidden></ul>
+    <script>
+      const text = document.getElementById("text");
+      const more = document.getElementById("more");
+      const stop = document.getElementById("stop");
+      const list = document.getElementById("list");
+      let recent = [];
+      /** "이 폴더 항상 허락 취소", only while the holding session's folder is always allowed. */
+      let forget;
+      const fit = () => cockpit.desktopBarFit(Math.ceil(document.body.getBoundingClientRect().height));
+      const drawList = () => {
+        // The hub keeps no typed text: `what` is a key, a shortcut or "type_text · N자", as on the bar.
+        list.replaceChildren(...recent.map(({ at, tool, what }) => {
+          const row = document.createElement("li");
+          const time = document.createElement("time");
+          time.textContent = new Date(at).toLocaleTimeString();
+          row.append(time, what || tool);
+          return row;
+        }));
+        if (forget) {
+          const button = document.createElement("button");
+          button.id = "forget";
+          button.type = "button";
+          button.textContent = forget;
+          button.addEventListener("click", () => cockpit.desktopForget());
+          const row = document.createElement("li");
+          row.append(button);
+          list.append(row);
+        }
+      };
+      more.addEventListener("click", () => {
+        list.hidden = !list.hidden;
+        more.setAttribute("aria-expanded", String(!list.hidden));
+        drawList();
+        fit();
+      });
+      stop.addEventListener("click", () => cockpit.desktopStop());
+      cockpit.onDesktopBar((state) => {
+        if (!state) return;
+        text.textContent = state.text;
+        text.title = state.text;
+        stop.textContent = `■ ${state.stop}`;
+        more.title = state.recentLabel;
+        more.setAttribute("aria-label", state.recentLabel);
+        recent = state.recent;
+        forget = state.forget;
+        if (!list.hidden) {
+          drawList();
+          fit();
+        }
+      });
+    </script>
+  </body>
+</html>

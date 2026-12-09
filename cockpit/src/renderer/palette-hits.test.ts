@@ -34,3 +34,16 @@ test("limit defaults to 50", () => {
   assert.equal(paletteHits("", many).length, 50);
   assert.equal(paletteHits("p", many, 5).length, 5);
 });
+
+test("an address query adds an address row first; words and empty do not", () => {
+  assert.deepEqual(paletteHits("localhost:3000", [])[0], { kind: "address", url: "http://localhost:3000/", title: "http://localhost:3000/", sub: "" });
+  assert.ok(!paletteHits("react", items).some((i) => i.kind === "address"));
+  assert.ok(!paletteHits("", items).some((i) => i.kind === "address"));
+});
+
+test("a dotted folder name keeps its folder first, the address row last", () => {
+  const dotted: PaletteItem[] = [...items, { kind: "project", nodeId: "n", repoId: "r3", title: "my.app", sub: "pc" }];
+  const hits = paletteHits("my.app", dotted);
+  assert.equal(hits[0]!.kind, "project");
+  assert.equal(hits.at(-1)!.kind, "address");
+});

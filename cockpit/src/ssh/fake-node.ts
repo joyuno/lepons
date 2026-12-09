@@ -30,6 +30,8 @@ export interface FakeNode {
   readonly ptyRequests: Array<{ term: string; cols: number; rows: number }>;
   readonly windowChanges: Array<{ cols: number; rows: number }>;
   readonly authAttempts: string[];
+  /** Every answer a keyboard-interactive prompt got, so a test can prove the password went to no other question. */
+  readonly keyboardAnswers: string[];
   /** Files committed by a completed SFTP write (OPEN..WRITE..CLOSE). */
   readonly writtenFiles: Map<string, string>;
   /** Every shell command line the node was asked to run, empty proves a write never went through a shell. */
@@ -49,6 +51,12 @@ export interface FakeNode {
     refuseConnections: boolean;
     /** When set, signs in only by keyboard-interactive with this password, as stock Linux sshd does. */
     keyboardPassword?: string;
+    /** Takes keys only (PasswordAuthentication and KbdInteractiveAuthentication off): every other method is refused. */
+    keysOnly?: boolean;
+    /** With `keyboardPassword`: a second keyboard-interactive round after the password (an OTP, Duo), this prompt, never passed. */
+    secondPrompt?: string;
+    /** With `keyboardPassword`: the first prompt instead of "Password: " (echo off). */
+    firstPrompt?: string;
     /** Leaves global requests (port forwards) unanswered, as a wedged server would. */
     ignoreRequests?: boolean;
     /** What every exec prints, one channel write per chunk, so a test can split a character across packets. */
@@ -325,6 +333,7 @@ export function startFakeNode(hostKey: string, disk?: { home: string; shell?: st
   const ptyRequests: FakeNode["ptyRequests"] = [];
   const windowChanges: FakeNode["windowChanges"] = [];
   const authAttempts: string[] = [];
+  const keyboardAnswers: string[] = [];
   const writtenFiles: FakeNode["writtenFiles"] = new Map();
   const execCommands: FakeNode["execCommands"] = [];
   const faults: FakeNode["faults"] = { failWrites: false, refuseConnections: false };
@@ -350,11 +359,19 @@ export function startFakeNode(hostKey: string, disk?: { home: string; shell?: st
     }
     client.on("authentication", (ctx) => {
       authAttempts.push(ctx.method);
+      if (faults.keysOnly) return ctx.method === "publickey" ? ctx.accept() : ctx.reject(["publickey"]);
       const wanted = faults.keyboardPassword;
       if (wanted === undefined) return ctx.accept();
       if (ctx.method !== "keyboard-interactive") return ctx.reject(["keyboard-interactive"]);
-      ctx.prompt([{ prompt: "Password: ", echo: false }], (answers) =>
-        answers[0] === wanted ? ctx.accept() : ctx.reject(["keyboard-interactive"]));
+      ctx.prompt([{ prompt: faults.firstPrompt ?? "Password: ", echo: false }], (answers) => {
+        keyboardAnswers.push(...answers);
+        if (answers[0] !== wanted) return ctx.reject(["keyboard-interactive"]);
+        if (faults.secondPrompt === undefined) return ctx.accept();
+        ctx.prompt([{ prompt: faults.secondPrompt, echo: true }], (more) => {
+          keyboardAnswers.push(...more);
+          ctx.reject(["keyboard-interactive"]);
+        });
+      });
     });
     client.on("request", (_accept, reject) => {
       if (!faults.ignoreRequests) reject?.();
@@ -469,6 +486,7 @@ export function startFakeNode(hostKey: string, disk?: { home: string; shell?: st
         ptyRequests,
         windowChanges,
         authAttempts,
+        keyboardAnswers,
         received: () => inbound,
         send: (text: string) => channel?.write(text),
         endStream: () => channel?.end(),

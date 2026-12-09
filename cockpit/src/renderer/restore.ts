@@ -2,14 +2,20 @@
  * The pane layout as it stood, kept so the next Lepons can offer it back,
  * whether the last one was closed or went down -- killed, crashed, the PC
  * lost power. Only what names a place is kept: each pane's project, its tabs
- * (a session, or a file), which tab was shown, and the tool each session ran.
+ * (a session, a file, a folder's changes, or a web page), which tab was
+ * shown, and the tool each session ran.
  * The sessions themselves are opened afresh, and a tmux-backed one picks up
  * where it was.
  */
+import { sessionKey } from "../shared/ipc.ts";
+import { hostLabel, withoutCredentials } from "../shared/web-url.ts";
 import { projectOf } from "./tabs.ts";
 
 export type SavedFile = { nodeId: string; path: string; name: string };
-export type SavedTab = { kind: "session"; key: string } | { kind: "file"; file: SavedFile };
+export type SavedChanges = { nodeId: string; repoId: string };
+export type SavedWeb = { nodeId: string; url: string };
+export type SavedTab = { kind: "session"; key: string } | { kind: "file"; file: SavedFile } | { kind: "changes"; changes: SavedChanges }
+  | { kind: "web"; web: SavedWeb };
 export type SavedPane =
   | { kind: "leaf"; id: string; project: string | null; tabs: SavedTab[]; active: number }
   | { kind: "split"; id: string; direction: "row" | "column"; children: SavedPane[]; sizes: number[] };
@@ -33,7 +39,9 @@ export function layoutOf(tree: SavedPane, executors: Record<string, string>, ope
       ? { ...pane, children: pane.children.map(strip) }
       : { kind: "leaf", id: pane.id, project: pane.project, active: pane.active,
           tabs: pane.tabs.map((tab): SavedTab => tab.kind === "session" ? { kind: "session", key: tab.key }
-            : { kind: "file", file: { nodeId: tab.file.nodeId, path: tab.file.path, name: tab.file.name } }) };
+            : tab.kind === "file" ? { kind: "file", file: { nodeId: tab.file.nodeId, path: tab.file.path, name: tab.file.name } }
+            : tab.kind === "changes" ? { kind: "changes", changes: { nodeId: tab.changes.nodeId, repoId: tab.changes.repoId } }
+            : { kind: "web", web: { nodeId: tab.web.nodeId, url: withoutCredentials(tab.web.url) } }) };
   const onScreen = new Set(tabKeys(tree));
   const background = open.filter((key) => !onScreen.has(key));
   const keys = new Set([...onScreen, ...background]);
@@ -56,8 +64,14 @@ type Raw = Record<string, unknown>;
 const isRaw = (value: unknown): value is Raw => typeof value === "object" && value !== null && !Array.isArray(value);
 const isFile = (value: unknown): value is SavedFile =>
   isRaw(value) && typeof value.nodeId === "string" && typeof value.path === "string" && typeof value.name === "string";
+const isChanges = (value: unknown): value is SavedChanges =>
+  isRaw(value) && typeof value.nodeId === "string" && typeof value.repoId === "string";
+// A hand-edited layout must not open javascript:, file: or data: in a tab.
+const isWeb = (value: unknown): value is SavedWeb =>
+  isRaw(value) && typeof value.nodeId === "string" && typeof value.url === "string" && (value.url === "about:blank" || hostLabel(value.url) !== "");
 const isTab = (value: unknown): value is SavedTab =>
-  isRaw(value) && ((value.kind === "session" && typeof value.key === "string") || (value.kind === "file" && isFile(value.file)));
+  isRaw(value) && ((value.kind === "session" && typeof value.key === "string") || (value.kind === "file" && isFile(value.file))
+    || (value.kind === "changes" && isChanges(value.changes)) || (value.kind === "web" && isWeb(value.web)));
 
 /**
  * `layout.json` as written by this build (v2) or by 1.7.5 (no version, one
@@ -116,13 +130,20 @@ export function restorable(
   nodeExists: (nodeId: string) => boolean,
 ): { tree: SavedPane; sessions: string[]; files: number; gone: string[] } {
   const gone: string[] = [];
+  // A folder's session and changes tab both name it; say so once.
+  const drop = (name: string) => { if (!gone.includes(name)) gone.push(name); };
   const keep = (pane: SavedPane): SavedPane => {
     if (pane.kind === "split") return { ...pane, children: pane.children.map(keep) };
     const tabs = pane.tabs.filter((tab) => {
-      const here = tab.kind === "session" ? sessionExists(tab.key) : nodeExists(tab.file.nodeId);
+      const here = tab.kind === "session" ? sessionExists(tab.key)
+        : tab.kind === "file" ? nodeExists(tab.file.nodeId)
+        : tab.kind === "changes" ? sessionExists(sessionKey(tab.changes.nodeId, tab.changes.repoId))
+        : nodeExists(tab.web.nodeId);
       // ponytail: a PC's own terminal (its key is the PC's id) is not reopened,
       // only dropped; restoring it means teaching findByKey a folderless key.
-      if (!here && !(tab.kind === "session" && nodeExists(tab.key))) gone.push(tab.kind === "session" ? tab.key : tab.file.path);
+      if (!here && !(tab.kind === "session" && nodeExists(tab.key)))
+        drop(tab.kind === "session" ? tab.key : tab.kind === "file" ? tab.file.path
+          : tab.kind === "changes" ? sessionKey(tab.changes.nodeId, tab.changes.repoId) : hostLabel(tab.web.url) || tab.web.url);
       return here;
     });
     // ponytail: a dropped tab before the shown one shifts what is shown; clamped, not tracked.
@@ -133,13 +154,13 @@ export function restorable(
   const background = (saved.background ?? []).filter((key) => {
     if (onScreen.includes(key)) return false;
     if (sessionExists(key)) return true;
-    if (!nodeExists(key)) gone.push(key);
+    if (!nodeExists(key)) drop(key);
     return false;
   });
   return {
     tree,
     sessions: [...onScreen, ...background],
-    files: leaves(tree).reduce((sum, leaf) => sum + leaf.tabs.filter((tab) => tab.kind === "file").length, 0),
+    files: leaves(tree).reduce((sum, leaf) => sum + leaf.tabs.filter((tab) => tab.kind !== "session").length, 0),
     gone,
   };
 }

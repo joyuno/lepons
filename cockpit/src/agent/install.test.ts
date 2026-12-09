@@ -6,7 +6,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 import { agents } from "./agents.ts";
-import { accountAction, agentPath, canTypeInto, freshWindowsPath, installBlock, installLine, installQuestion, loginPrompt, loginReply, loginWatch, outputTail, regValue, sudoAsks, terminalShell, tmuxInstallLine } from "./install.ts";
+import { accountAction, agentPath, canTypeInto, freshWindowsPath, ghLoginLine, gitInstallLine, installBlock, installLine, installQuestion, loginPrompt, loginReply, loginWatch, outputTail, regValue, sudoAsks, terminalShell, tmuxInstallLine } from "./install.ts";
 
 test("the installer line a plain session gets: Windows for this PC on Windows and a remote Windows PC", () => {
   assert.equal(terminalShell({ kind: "local" }, "win32"), "cmd");
@@ -205,14 +205,14 @@ test("a failed hidden install shows its last three lines, without colours or con
  * The tmux line run for real by sh, with PATH holding only stand-ins that print how they were called: `id` and
  * `uname` say who and where, the package managers and sudo only echo. Nothing real is installed.
  */
-function tmuxInstall(tools: string[], { uid = "1000", os = "Linux" } = {}): { code: number | null; calls: string[] } {
+function tmuxInstall(tools: string[], { uid = "1000", os = "Linux" } = {}, line = tmuxInstallLine): { code: number | null; calls: string[] } {
   const dir = mkdtempSync(join(tmpdir(), "lepons-tmux-"));
   try {
     const stub = (name: string, body: string) => writeFileSync(join(dir, name), `#!/bin/sh\n${body}\n`, { mode: 0o755 });
     stub("id", `echo ${uid}`);
     stub("uname", `echo ${os}`);
     for (const tool of tools) stub(tool, 'echo "${0##*/} $*"');
-    const run = spawnSync("sh", ["-c", `PATH="$PWD"; ${tmuxInstallLine}`], { cwd: dir, encoding: "utf8" });
+    const run = spawnSync("sh", ["-c", `PATH="$PWD"; ${line}`], { cwd: dir, encoding: "utf8" });
     return { code: run.status, calls: run.stdout.split("\n").filter((line) => line !== "") };
   } finally {
     rmSync(dir, { recursive: true, force: true });
@@ -248,4 +248,41 @@ test("tmux on a Mac comes from Homebrew, never sudo; without Homebrew it says wh
   assert.notEqual(none.code, 0);
   assert.equal(none.calls.length, 1);
   assert.match(none.calls[0]!, /Homebrew.*https:\/\/brew\.sh/);
+});
+
+test("git's install line: winget on Windows, the command line tools on a Mac, the package manager on Linux", () => {
+  assert.equal(gitInstallLine("cmd"), "winget install --id Git.Git -e --source winget");
+  const git = (tools: string[], opts?: { uid?: string; os?: string }) => tmuxInstall(tools, opts, gitInstallLine("posix"));
+  assert.deepEqual(git(["xcode-select", "sudo", "brew"], { os: "Darwin" }), { code: 0, calls: ["xcode-select --install"] }, "a Mac, never sudo");
+  const managers: [string, string[]][] = [
+    ["apt-get", ["apt-get update", "apt-get install -y git"]],
+    ["dnf", ["dnf install -y git"]],
+    ["yum", ["yum install -y git"]],
+    ["pacman", ["pacman -Syu --needed --noconfirm git"]],
+    ["zypper", ["zypper -n install git"]],
+    ["apk", ["apk add git"]],
+  ];
+  for (const [manager, calls] of managers) {
+    assert.deepEqual(git([manager, "sudo"]), { code: 0, calls: calls.map((call) => `sudo ${call}`) }, `${manager}, not root`);
+    assert.deepEqual(git([manager], { uid: "0" }), { code: 0, calls }, `${manager}, root without sudo`);
+  }
+  const none = git(["sudo"]);
+  assert.notEqual(none.code, 0, "no package manager it knows");
+  assert.match(none.calls[0]!, /^git: no apt-get/);
+});
+
+test("GitHub login: gh's browser login and its git credential helper, gh installed first where it is missing", () => {
+  const login = ["gh auth login --git-protocol https --web", "gh auth setup-git"];
+  assert.equal(ghLoginLine("cmd"), 'where gh >nul 2>&1 || winget install --id GitHub.cli -e --source winget && set "PATH=%PATH%;%ProgramFiles%\\GitHub CLI" && gh auth login --git-protocol https --web && gh auth setup-git');
+  const gh = (tools: string[], opts?: { uid?: string; os?: string }) => tmuxInstall(tools, opts, ghLoginLine("posix"));
+  assert.deepEqual(gh(["gh", "brew", "apt-get", "sudo"]), { code: 0, calls: login }, "gh there: nothing installed");
+  assert.deepEqual(gh(["brew", "sudo"], { os: "Darwin" }).calls, ["brew install gh"], "a Mac: Homebrew, never sudo");
+  const managers: [string, string[]][] = [
+    ["apt-get", ["apt-get update", "apt-get install -y gh"]],
+    ["dnf", ["dnf install -y gh"]],
+    ["pacman", ["pacman -Syu --needed --noconfirm github-cli"]],
+    ["zypper", ["zypper -n install gh"]],
+    ["apk", ["apk add github-cli"]],
+  ];
+  for (const [manager, calls] of managers) assert.deepEqual(gh([manager, "sudo"]).calls, calls.map((call) => `sudo ${call}`), manager);
 });

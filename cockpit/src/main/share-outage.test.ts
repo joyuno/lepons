@@ -1,7 +1,34 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 
-import { failedTry, joinRunning, olderThanTunnel, tellAfterMs, type Outage } from "./share-outage.ts";
+import { beginOutage, failedTry, joinRunning, olderThanTunnel, quietRetry, retryable, tellAfterMs, type Outage } from "./share-outage.ts";
+
+// A PC with no lines drawn still gets an endpoint (browser tools), but nobody asked it to share: its endpoint going
+// down or not coming up is no share outage to show or tell about, only a quiet retry.
+test("an endpoint down on a PC with no lines is no outage; one with lines is", () => {
+  const outages = new Map<string, Outage>();
+  assert.equal(beginOutage(outages, "pc", false, 5), false);
+  assert.equal(outages.size, 0);
+  assert.equal(beginOutage(outages, "pc", true, 5), true);
+  assert.deepEqual(outages.get("pc"), { since: 5, attempts: 0, told: false });
+});
+
+// Without an outage to count in, a refusal that retrying cannot fix still stops the retries (fail2ban).
+test("a hopeless reason stops retrying even with no outage", () => {
+  for (const reason of ["auth_failed", "host_key_unknown", "host_key_changed", "forward_denied"]) assert.equal(retryable(reason), false, reason);
+  assert.equal(retryable("connect_timeout"), true);
+  assert.equal(retryable(undefined), true);
+  // ensureKeyReady words a key problem as a sentence: no code to call transient, so no retry.
+  assert.equal(retryable("The key file C:/x/id_ed25519 could not be read"), false);
+});
+
+// A PC with no lines whose tunnel dropped and which then went off is not dialled every minute while Lepons runs:
+// only with a session there up, and a session coming up tries again by itself.
+test("a PC with no lines and no session up stops retrying", () => {
+  assert.equal(quietRetry("connect_timeout", false), false);
+  assert.equal(quietRetry("connect_timeout", true), true);
+  assert.equal(quietRetry("auth_failed", true), false);
+});
 
 test("a machine that is away is retried, and the operator hears once it lasts", () => {
   const outage: Outage = { since: 0, attempts: 0, told: false };

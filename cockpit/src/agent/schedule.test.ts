@@ -85,6 +85,8 @@ test("the POSIX runner locks, limits, honours the precheck and records the run",
   assert.equal(script.match(/perl -e '([^']*)'/)?.[1]?.includes("'"), false, "the perl text sits inside sh's single quotes");
   assert.match(script, /limit \/dev\/null sh "\$dir\/precheck.sh" >>"\$log" 2>&1\n\s*code=\$\?\n\s*\[ "\$code" -eq 0 \] \|\| skipped=true/);
   assert.match(script, /limit "\$dir\/instructions.txt" sh -c 'claude -p' >>"\$log" 2>&1/);
+  // A scheduled run is no session: its MCP header must not fall back to the PC's one open session.
+  assert.match(script, /\nexport LEPONS_SESSION=-\n/);
   // cron's PATH lacks where the installers put the agents.
   assert.ok(script.includes(`\n${agentPath}\n`));
   // A lock is taken over past the longest run, by one run, and let go of only by the run that holds it.
@@ -105,6 +107,7 @@ test("the Windows runner and its registration", () => {
   assert.match(runner, /WaitForExit\(\$left\)/);
   assert.match(runner, /Select-Object -Skip 50 \| Remove-Item -Force/);
   assert.match(runner, /taskkill\.exe \/pid \$run\.Id \/t \/f/);
+  assert.match(runner, /\n\$env:LEPONS_SESSION = '-'\n/);
   assert.ok(runner.includes(String.raw`$env:Path = "$env:Path;$env:USERPROFILE\.local\bin;$env:LOCALAPPDATA\Programs\OpenAI\Codex\bin;`), "Task Scheduler's PATH lacks Claude's folder");
   assert.match(runner, /Invoke-Logged \('codex exec -c model_reasoning_effort="high" -' \+ ' < "'/);
 

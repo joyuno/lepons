@@ -2,7 +2,7 @@ import { createServer, type IncomingMessage, type ServerResponse } from "node:ht
 import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
 
 import { authorize, newToken } from "./auth.ts";
-import { createMcpServer, type DelegationHub } from "./server.ts";
+import { createMcpServer, type DelegationHub, type DriveTools } from "./server.ts";
 import type { RepoCatalog } from "./catalog.ts";
 
 export interface McpEndpoint {
@@ -66,8 +66,9 @@ export function startMcpEndpoint(
   catalog: RepoCatalog,
   hub: DelegationHub,
   options: EndpointOptions = {},
+  drive?: DriveTools,
 ): Promise<McpEndpoint> {
-  return startEndpoint(() => createMcpServer(catalog, hub), options);
+  return startEndpoint(() => createMcpServer(catalog, hub, drive), options);
 }
 
 /** Whatever answers one stateless request: the tool server, or a proxy. */

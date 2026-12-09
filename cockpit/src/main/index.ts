@@ -8,13 +8,13 @@ import { dirname, join, normalize, sep } from "node:path";
 import { StringDecoder } from "node:string_decoder";
 
 import { NodeSession } from "../ssh/session.ts";
-import { LocalSession } from "../session/local.ts";
+import { LocalSession, sanitizedRunEnv } from "../session/local.ts";
 import { localMachine, machineFor, type Changed, type Machine } from "../machine/machine.ts";
 import { localResources, parseResources, resourceScript, type CpuSample } from "../machine/resources.ts";
-import { execInPty, probeCapabilities, probeTimeoutMs, readTmuxVersion, runRemote, runRemoteStatus, tmuxVersions } from "../ssh/capabilities.ts";
-import { agents, agentSpec, delegateAgents, envPrefix, isAgentKind, isConversationId, botDenyFlag, launchFlags, launchResume, mcpCommandAgents, mcpFileAgents, mcpFileWith, mcpRegisterScript, mcpUnregisterScript, resumeLine, startQuestion, toolsBridgeAgents, typeWhenSettled, usageLimitAgents, withUpdate, type Executor, type Resume } from "../agent/agents.ts";
+import { execInPty, execStatus, probeCapabilities, probeTimeoutMs, type CapabilityResult, readTmuxVersion, runRemote, runRemoteStatus, tmuxVersions } from "../ssh/capabilities.ts";
+import { agents, agentSpec, delegateAgents, envPrefix, isAgentKind, isConversationId, botDenyFlag, launchFlags, launchResume, mcpCommandAgents, mcpFileAgents, mcpFileWith, mcpRegisterScript, mcpUnregisterScript, registrationAgrees, resumeLine, startQuestion, toolsBridgeAgents, typeWhenSettled, usageLimitAgents, withUpdate, type Executor, type Resume } from "../agent/agents.ts";
 import { ExecutorCheckError, localLaunch, localProbe } from "../agent/delegate.ts";
-import { approveInDialog, removeBot, saveBot, schedulesInstead, type BotDeps, type BotInput } from "./bots.ts";
+import { approveInDialog, botAllowsKey, driveNotes, removeBot, saveBot, schedulesInstead, type BotDeps, type BotInput } from "./bots.ts";
 import { botPreamble, botProfilePath, botSlug, type Bot } from "../agent/bots.ts";
 import { listRoutines } from "../agent/routines.ts";
 import { parseAutomationRows, parseCloudList, type CodexCloudTask } from "../agent/codex-automations.ts";
@@ -28,29 +28,41 @@ import { parseTmuxScroll, tmuxCommand, tmuxKillCommand, tmuxLoginCommand, tmuxSc
 import type { Session, SessionState } from "../session/state.ts";
 import type { BrowseResult } from "../browse/types.ts";
 import { openForwardTunnel, openReverseTunnel, type Tunnel } from "../ssh/tunnel.ts";
-import { authorizeKeyScript, inspectKey, PassphraseCache, publicKeyLine } from "../ssh/keys.ts";
+import { authAdvice, authorizeKeyScript, inspectKey, keyFirst, PassphraseCache, publicKeyLine, type AuthStep } from "../ssh/keys.ts";
 import { resolveIdentity } from "../ssh/identity.ts";
-import type { Address, ConnectFailure, ConnectOptions } from "../ssh/connect.ts";
+import type { Client } from "ssh2";
+import { bannerOs, connect, failureKind, hostKeyCommand, readBanner, type Address, type ConnectFailure, type ConnectOptions } from "../ssh/connect.ts";
+import { diagnoseScript, inSh, parseDiagnosis, planFixes, restartRestored, sudoRun, sudoVerdict, terminalFixLine, type Cause, type Fix } from "../ssh/diagnose.ts";
 import { localNetworkSuspect } from "../ssh/local-network.ts";
 import { collectSetupInfo, ensureLeponsKey } from "./setup-info.ts";
 import { importPet, listPets, themeForWindow } from "./pet-themes.ts";
 import { scanImports } from "./import-scan.ts";
 import { existingFoldersCommand, parseExistingFolders, parseRemoteProjects, remoteProjectsCommand } from "./remote-projects.ts";
 import { onSomeScreen } from "./window-place.ts";
+import { awayClose, awayCloseMinutes } from "./away-close.ts";
+import { registerPaneBrowser, type PaneBrowser } from "./pane-browser.ts";
+import { createBrowserHub, type BrowserHub, type TabInfo } from "./browser-drive.ts";
+import { createToolGate, type DriveKind } from "./tool-gate.ts";
+import { createDesktopHub, type DesktopBarState } from "./desktop-drive.ts";
+import { cuaDir, exeIntact, installCua, realInstallDeps } from "./cua-install.ts";
+import { CUA_PIN } from "./cua-pin.ts";
+import { killTree, spawnCua, startCuaChild } from "./cua-child.ts";
+import { releaseStuckInput } from "./desktop-release.ts";
+import { appShortcut } from "./web-guest-policy.ts";
 import { openArgs, registerExplorerMenu } from "./open-with.ts";
 import { BotScheduler, nextRunOf } from "./bot-scheduler.ts";
 import { openOnce } from "./open-once.ts";
 import { startPhoneHost, type PhoneHost } from "./phone-host.ts";
 import {
-  allowSshScript, authorizedKeyLine, disallowSshScript, errorHint, findGitBash, gitBashCandidates, isPerUserGit, runElevated, whoami, type KeyFor,
+  allowChoices, allowSshScript, authorizedKeyLine, disallowSshScript, networkToRestore, networksToChange, oldSshdEdit, upgradeSshScript, errorHint, findGitBash, gitBashCandidates, hostFingerprint, isPerUserGit, runElevated, sshStatus, whoami, type KeyFor,
 } from "./allow-ssh.ts";
 import { leponsIdentityName } from "../ssh/ssh-config.ts";
 import { checkForUpdate, type UpdateCheck } from "./update-check.ts";
 import { downloadVerified, installerArgs } from "./self-update.ts";
 import { appBundleOf, macSwapArgs, stageMacApp } from "./mac-update.ts";
 import { authenticodeOf, patchTrusted, runPatchExe, swapArgs, unpackPatch } from "./app-patch.ts";
-import { failedTry, joinRunning, olderThanTunnel, type Outage } from "./share-outage.ts";
-import { dialogRequest, replyIndex } from "./app-dialog.ts";
+import { beginOutage, failedTry, joinRunning, olderThanTunnel, quietRetry, type Outage } from "./share-outage.ts";
+import { dialogRequest, replyChecks, replyIndex, type AskOptions } from "./app-dialog.ts";
 import { ALWAYS, APPROVAL_WAIT_MS, ONCE, REFUSE, approveDelegation, instructionsPreview } from "./delegate-approval.ts";
 import { containingRepo, freeCopyName, transferProblem, type EntryAction } from "../browse/entry-ops.ts";
 import { getTree, putTree } from "../ssh/tree-copy.ts";
@@ -59,12 +71,14 @@ import { folderPath, resolveTarget } from "../browse/target.ts";
 import { containedBy } from "../read/wire-path.ts";
 import { isSecretName } from "../repo/protect.ts";
 import { removeFoldersAsk, validateRepoLabel } from "../repo/label.ts";
-import { dictionaries, setLocale, isLocale, t, formatDate, inEnglish, type Locale } from "../i18n/i18n.ts";
+import { currentLocale, dictionaries, setLocale, isLocale, t, formatDate, inEnglish, type Locale } from "../i18n/i18n.ts";
 import { startMcpEndpoint, type McpEndpoint } from "../mcp/http.ts";
 import { startRepoBridge, type RepoBridge } from "../mcp/bridge.ts";
+import { SESSION_HEADER, SESSION_VARIABLE } from "../mcp/caller.ts";
 import { OutputRing } from "../phone/screen.ts";
 import { usageSummary } from "../phone/server.ts";
 import {
+  reachableRepo,
   selectSharedRepos,
   wireRepoId,
   type CandidateRepo,
@@ -98,6 +112,7 @@ import {
   type EditedText,
   type EditOpenResult,
   type EditSaveResult,
+  type DriveRequest,
   type NodeConfig,
   type OpenWith,
   type BotForm,
@@ -127,22 +142,31 @@ import {
   type TmuxInstallResult,
   type AgentInstallResult,
   type WorktreeDiff,
+  type GitChanges,
+  type GitDone,
+  type GitDraft,
+  type GitAuthor,
+  type GitBranches,
+  type GitWorktreeRow,
   type TerminalMenuMore,
+  type DesktopBarView,
+  type DesktopState,
 } from "../shared/ipc.ts";
 import { heldPictures, parseTranscript, projectSlug, transcriptDir, transcriptId } from "../workflow/transcript.ts";
 import { startLlmHost, type LlmHost, type LlmLaunch } from "./llm-host.ts";
 import { LLM_KEY_ENV } from "../agent/local-llm.ts";
-import { addWorktree, goneWorktrees, localHost, mergeWorktree, movedTranscript, pendingWork, remoteHost, removeWorktree, startRepo, type WorktreeHost } from "./worktree.ts";
+import { afterDraftMark, badgeCount, cleanDraft, commitChanges, createBranch, deleteBranch, discardFile, DRAFT_MARK, draftInput, draftLine, draftPrompt, draftSet, fetchOnce, LIST_CAP, localRead, PANEL_FLAGS, pullChanges, pushChanges, readAsGit, readAuthor, readBranches, readChanges, readWorktrees, remoteRead, setAuthor, switchBranch, type GitRead } from "./git-panel.ts";
+import { addWorktree, goneWorktrees, localHost, mergeWorktree, movedTranscript, pendingWork, remoteHost, removeWorktree, startRepo, within, type WorktreeHost } from "./worktree.ts";
 import { codexModelList, codexRecordFromDb, earlierOnly, parseCodexRollout, recentEvents, remoteCodexRecord, rolloutId } from "../workflow/codex.ts";
 import { answerOfRun, recordsBefore } from "./bot-answer.ts";
 import { PHONE_EVENTS } from "../phone/contract.ts";
 import { parseOpencodeExport } from "../workflow/opencode.ts";
-import { handoffFile, handoffPrompt } from "../workflow/handoff.ts";
-import { ACCOUNT_TAG_ENV, CONFIG_ENV, DEFAULT_LOGIN, firstReady, HOME_DIR, isAccountAgent, isLoginAccount, LOGIN_AGENTS, TOKEN_ENV, limitUntil, loginDir, loginDirScript, nextAccount, SHARED_DIRS, SHARED_FILES, SIGN_IN_RETRY_MS, spentNow, type AccountAgent } from "../agent/claude-accounts.ts";
+import { handoffFile, handoffPrompt, handoffSource, keepLeft, openedStamp } from "../workflow/handoff.ts";
+import { accountAfterLogin, ACCOUNT_TAG_ENV, CONFIG_ENV, DEFAULT_LOGIN, firstReady, HOME_DIR, isAccountAgent, isLoginAccount, lastLogin, LOGIN_AGENTS, TOKEN_ENV, limitUntil, loginDir, loginEmail, loginEmailScript, loginDirScript, nextAccount, SHARED_DIRS, SHARED_FILES, SIGN_IN_RETRY_MS, spentNow, type AccountAgent } from "../agent/claude-accounts.ts";
 import { readTurn } from "../workflow/turn.ts";
 import { isTerminalReport, type TurnEnd } from "../shared/status.ts";
 import { dropFolder } from "../shared/term-paths.ts";
-import { accountOfUsageFile, agySettingsFile, agyStatusLineWith, agyUsageFile, asStatusLineInput, claudeAskHookSettings, claudeStatusLineSettings, claudeUsageFile, localUsage, newerReading, newestUsage, parseUsageCommand, UsageGate, OWN_SETTINGS, ownStatusLine, readRemoteUsage, remoteStatusLineFile, remoteUsageScript, splitRemoteUsage, statusLineIn, statusLineSettings, type StatusLine, type Usage } from "../agent/usage.ts";
+import { accountOfUsageFile, agySettingsFile, agyStatusLineWith, agyUsageFile, asStatusLineInput, claudeAskHookSettings, claudeStatusLineSettings, claudeUsageFile, localUsage, movedReadings, newerReading, newestUsage, parseUsageCommand, UsageGate, OWN_SETTINGS, ownStatusLine, readRemoteUsage, remoteStatusLineFile, remoteUsageScript, splitRemoteUsage, statusLineIn, statusLineSettings, type StatusLine, type Usage } from "../agent/usage.ts";
 import { collectTokenStats, type TokenStats } from "../agent/token-stats.ts";
 import { mergeTokenStats, remoteTokenStats, remoteUsageCommand } from "../agent/remote-token-stats.ts";
 import { codexWatchList, TranscriptWatchers, watchRemoteRecord, type TranscriptTarget, type WatchHandle } from "./transcript-watch.ts";
@@ -169,6 +193,10 @@ let uncleaned: IdSetStore;
 let refusedHostKeys: IdSetStore;
 /** PCs whose delegated tasks run without asking ("항상 허용"); dropped when the PC is removed or moved. */
 let delegationTrust: IdSetStore;
+/** Folders whose sessions may always drive the pane browser ("이 폴더는 항상"). */
+let browserTrust: IdSetStore;
+/** Folders whose sessions may always control this PC's desktop: asked and kept apart from the browser's. */
+let desktopTrust: IdSetStore;
 /** Schedules made from here (agent/schedule.ts), and which run of each the phone last heard of. */
 let schedules: ScheduleStore;
 /** Bots made here (agent/bots.ts); their profile files live on the PC they run on. */
@@ -177,6 +205,7 @@ let bots: BotStore;
 const passphrases = new PassphraseCache();
 const pendingPassphrases = new Map<string, (value: string | null) => void>();
 let mainWindow: BrowserWindow | undefined;
+let paneBrowser: PaneBrowser | undefined;
 
 /** Paths "Open with Lepons" gave, held until the page asks (takeOpenWith); null once it has. */
 let heldOpens: string[] | null = [];
@@ -214,7 +243,7 @@ function askForPassphrase(keyPath: string, retry: boolean, title?: string): Prom
   });
 }
 
-const pendingDialogs = new Map<string, (response: unknown) => void>();
+const pendingDialogs = new Map<string, (response: unknown, checked: unknown) => void>();
 
 /**
  * dialog.showMessageBox, shown as Lepons's own dialog in the app window.
@@ -222,9 +251,12 @@ const pendingDialogs = new Map<string, (response: unknown) => void>();
  * a page still loading is waited for. A page that goes away mid-question
  * answers cancel.
  */
-function appDialog(window: BrowserWindow | undefined, options: Electron.MessageBoxOptions): Promise<{ response: number }> {
+function appDialog(window: BrowserWindow | undefined, options: Electron.MessageBoxOptions & Pick<AskOptions, "checkboxes">, signal?: AbortSignal): Promise<{ response: number; checked?: boolean[] }> {
   const target = [window, mainWindow].find((candidate) => candidate !== undefined && !candidate.isDestroyed());
-  if (!target) return dialog.showMessageBox(options);
+  // The native box has no room for the boxes: none is ticked.
+  if (!target) return dialog.showMessageBox({ ...options, ...(signal ? { signal } : {}) }).then(({ response }) => ({ response }));
+  // `signal`: the question no longer counts; it closes, answering cancel.
+  if (signal?.aborted) return Promise.resolve({ response: options.cancelId ?? 0 });
   // A question asked while the page loads (a changed host key found by the
   // first connect at startup) waits for it rather than falling back to the
   // OS box; the page registers its handler before the load finishes.
@@ -233,7 +265,7 @@ function appDialog(window: BrowserWindow | undefined, options: Electron.MessageB
     return new Promise((resolve) => {
       const stopped = () => {
         contents.off("destroyed", gone);
-        resolve(appDialog(window, options));
+        resolve(appDialog(window, options, signal));
       };
       const gone = () => resolve({ response: options.cancelId ?? 0 });
       contents.once("did-stop-loading", stopped);
@@ -247,17 +279,23 @@ function appDialog(window: BrowserWindow | undefined, options: Electron.MessageB
   const unseen = target.isMinimized() || !target.isFocused();
   if (unseen) target.flashFrame(true);
   return new Promise((resolve) => {
-    const settle = (response: number) => {
+    const settle = (response: number, checked: boolean[] = []) => {
       if (unseen && !target.isDestroyed()) target.flashFrame(false);
       pendingDialogs.delete(request.requestId);
       contents.off("destroyed", gone);
       contents.off("render-process-gone", gone);
-      resolve({ response });
+      signal?.removeEventListener("abort", dropped);
+      resolve({ response, checked });
     };
     const gone = () => settle(request.cancelId);
+    const dropped = () => {
+      if (!contents.isDestroyed()) contents.send(channels.dialogClose, request.requestId);
+      gone();
+    };
     contents.once("destroyed", gone);
     contents.once("render-process-gone", gone);
-    pendingDialogs.set(request.requestId, (response) => settle(replyIndex(request, response)));
+    signal?.addEventListener("abort", dropped, { once: true });
+    pendingDialogs.set(request.requestId, (response, checked) => settle(replyIndex(request, response), replyChecks(request, checked)));
     contents.send(channels.dialogRequest, request);
   });
 }
@@ -353,6 +391,8 @@ const survivesDisconnect = new Set<string>();
  * it belonged to the Codex session on screen.
  */
 const sessionExecutor = new Map<string, Executor>();
+/** When each session's AI was first opened in this run (a reconnect of the same AI keeps it): what a handoff may remember (keepLeft). */
+const sessionOpenedAt = new Map<string, { agent: Executor; at: number }>();
 /** Sessions whose AI has gone from a terminal that is still up; see session/agent-life.ts. */
 const agentGone = new Set<string>();
 /** `<node>::<agent>` pairs whose CLI the first session of this run updated. */
@@ -483,12 +523,12 @@ const sharedRun = {
  * The trust prompt, asked in Lepons's own dialog like every other question.
  * The default button is the refusal, and Esc answers it.
  */
-async function askToTrust(node: NodeConfig, fingerprint: string): Promise<boolean> {
+async function askToTrust(node: NodeConfig, fingerprint: string, at: string, software?: string): Promise<boolean> {
   const { response } = await appDialog(undefined, {
     type: "warning",
     title: t("trust.title"),
     message: `${t("trust.title")} · ${machineLabel(node)}`,
-    detail: t("trust.detail", { fingerprint }),
+    detail: t("trust.detail", { fingerprint, at, command: hostKeyCommand(bannerOs(software ?? "")) }),
     buttons: [t("trust.reject"), t("trust.accept")],
     defaultId: 0,
     cancelId: 0,
@@ -509,7 +549,7 @@ const changedKeyAnswers = new Map<string, Promise<boolean>>();
 function forgetChangedKeyAnswers(nodeId: string): void {
   for (const key of changedKeyAnswers.keys()) if (key.startsWith(`${nodeId} `)) changedKeyAnswers.delete(key);
 }
-function askToTrustChanged(node: NodeConfig, known: string, presented: string): Promise<boolean> {
+function askToTrustChanged(node: NodeConfig, known: string, presented: string, at: string, software?: string): Promise<boolean> {
   // Keyed by the key shown too, so a "yes" never covers a different key.
   const key = `${node.id} ${presented}`;
   if (refusedHostKeys.has(key)) return Promise.resolve(false);
@@ -519,7 +559,7 @@ function askToTrustChanged(node: NodeConfig, known: string, presented: string): 
         type: "warning",
         title: t("hostKey.changedTitle"),
         message: t("hostKey.changedMessage", { machine: machineLabel(node) }),
-        detail: t("hostKey.changedDetail", { known, presented }),
+        detail: t("hostKey.changedDetail", { known, presented, at, command: hostKeyCommand(bannerOs(software ?? "")) }),
         buttons: [t("hostKey.keepRefusing"), t("hostKey.neverAsk"), t("hostKey.trustNew")],
         defaultId: 0,
         cancelId: 0,
@@ -573,8 +613,8 @@ function sshOptions(node: Extract<NodeConfig, { kind: "ssh" }>): ConnectOptions 
       }
     }),
     knownHosts,
-    trustNewHost: (fingerprint: string) => askToTrust(node, fingerprint),
-    trustChangedHost: (known: string, presented: string) => askToTrustChanged(node, known, presented),
+    trustNewHost: (fingerprint: string, at: string, software?: string) => askToTrust(node, fingerprint, at, software),
+    trustChangedHost: (known: string, presented: string, at: string, software?: string) => askToTrustChanged(node, known, presented, at, software),
     // A sleeping host drops packets rather than refusing, so this timeout is
     // the only thing that turns a hang into an offline chip.
     readyTimeoutMs: 3000,
@@ -650,12 +690,13 @@ const machineOf = (node: NodeConfig): Machine =>
  *
  * Codex registers an MCP server by naming a variable rather than carrying the
  * token, so the token has to be here or the server is registered but unusable.
- * Claude needs nothing, and gets nothing.
+ * Claude needs nothing, and gets nothing. Every session also gets its own key,
+ * which its MCP registration sends back as a header (the key holds no secret).
  */
-function sessionEnvFor(node: NodeConfig): Record<string, string> {
+function sessionEnvFor(node: NodeConfig, scope?: string): Record<string, string> {
   // On another PC a sign-in page would open in a browser there, not the
   // operator's; remoteEnv makes the agent print the address instead.
-  const remote = node.kind === "ssh" ? agentSpec(node.agent).remoteEnv ?? {} : {};
+  const remote = { ...(node.kind === "ssh" ? agentSpec(node.agent).remoteEnv : undefined), ...(scope !== undefined ? { [SESSION_VARIABLE]: scope } : {}) };
   const share = shares.get(node.id);
   // Another PC's line shows in its process list: the token goes there by a file of this account's only (shareTokenRead).
   if (!share || node.kind === "ssh") return remote;
@@ -714,6 +755,16 @@ const llmLaunches = new Map<string, LlmLaunch>();
 const modelLaunches = new Map<string, string>();
 /** The Claude account each folder's session runs on (agent/claude-accounts.ts): a token's key id, "" for the PC's own login. */
 const claudeAccountOf = new Map<string, string>();
+/** A `/login` by hand to no account set up, beside claudeAccountOf: its e-mail ("" unread), told again on a reattach. */
+const claudeDirectOf = new Map<string, string>();
+/** The Claude account each session was started on, and when: a `/login` in it after that start moves it (noticeLogin). */
+const claudeLaunched = new Map<string, { id: string; at: number }>();
+/**
+ * Sessions a `/login` moved: their conversation, the account they were started on (their usage file's tag), when (epoch
+ * ms, by that PC's clock), and the one they are on now (null: a login set up as no account). Their readings saved from
+ * then go there (movedReadings), not to the tag's.
+ */
+const loginMoves = new Map<string, { session: string; from: string; since: number; to: string | null }>();
 /** The accounts that hit their limit in a folder while it moves on through them; a new start clears them. */
 const claudeSpent = new Map<string, Set<string>>();
 /**
@@ -800,29 +851,35 @@ async function retarget(node: Extract<NodeConfig, { kind: "ssh" }>, next: string
 
 /**
  * Turns this Windows PC's SSH server on (or off) for other PCs' Lepons; see
- * allow-ssh.ts. Says what will happen before the one UAC prompt.
+ * allow-ssh.ts. Says what will happen before the one UAC prompt. True when a
+ * failure's 직접 설정하는 법 was pressed: the settings window opens that guide.
  */
-async function allowConnections(window: BrowserWindow, on: boolean): Promise<void> {
+async function allowConnections(window: BrowserWindow, on: boolean): Promise<boolean | void> {
   const bash = findGitBash();
   const needGit = on && bash === undefined;
   const notes = [
     ...(needGit ? [t("allow.needGit")] : []),
     ...(on && bash !== undefined && isPerUserGit(bash) ? [t("allow.perUserGit", { user: userInfo().username })] : []),
   ];
+  // Lepons' rule opens on Private and Domain networks only. A Public one is never switched silently: allowing on it
+  // is the person saying this network is theirs, and off switches it back.
+  const publicNets = on ? (await sshStatus())?.publicNets ?? [] : [];
+  const choices = on ? allowChoices(publicNets.length > 0, needGit) : [];
   const { response } = await appDialog(window, {
-    type: "question",
+    type: publicNets.length > 0 ? "warning" : "question",
     message: t(on ? "allow.ask" : "allow.offAsk"),
-    detail: on ? [...notes, t("allow.detail")].join("\n\n") : t("allow.offDetail"),
+    detail: on
+      ? [...(publicNets.length > 0 ? [t("allow.public", { name: publicNets.map((net) => net.name).join(", ") })] : []), ...notes, t("allow.detail")].join("\n\n")
+      : t("allow.offDetail"),
     // On, a second way in: the other PC's key, for an account with no password to type.
-    buttons: on
-      ? [t(needGit ? "allow.confirmGit" : "allow.confirm"), t("allow.withKey"), t("common.cancel")]
-      : [t("allow.offConfirm"), t("common.cancel")],
-    defaultId: 0,
+    buttons: on ? [...choices.map((choice) => t(choice.label)), t("common.cancel")] : [t("allow.offConfirm"), t("common.cancel")],
+    defaultId: publicNets.length > 0 ? 2 : 0,
     cancelId: on ? 2 : 1,
   });
-  if (response !== 0 && !(on && response === 1)) return;
+  const choice = on ? choices[response] : undefined;
+  if (on ? choice === undefined : response !== 0) return;
   let key: KeyFor | undefined;
-  if (on && response === 1) {
+  if (choice?.key) {
     // "Pasted" from the clipboard: a message box has no text field.
     const line = authorizedKeyLine(clipboard.readText());
     const account = line === undefined ? undefined : await whoami();
@@ -832,17 +889,11 @@ async function allowConnections(window: BrowserWindow, on: boolean): Promise<voi
     }
     key = { line, home: homedir(), ...account };
   }
-  const result = await runElevated((id) => (on ? allowSshScript(id, gitBashCandidates(process.env), needGit, key) : disallowSshScript(id)));
+  const result = await runElevated((id) => (on ? allowSshScript(id, gitBashCandidates(process.env), needGit, key, choice ? networksToChange(choice, publicNets) : []) : disallowSshScript(id, homedir())));
   if (result.kind === "cancelled") return;
   if (result.kind === "failed") {
-    const hint = result.reason === "error" ? errorHint(result.detail) : undefined;
-    const detail =
-      hint !== undefined ? `${t(hint)}\n\n(${result.detail})`
-        : result.reason === "error" ? result.detail
-        : result.reason === "unsafe" ? t("allow.unsafeFolder")
-        : `${t("allow.notRun")}\n${result.detail}`;
-    await appDialog(window, { type: "error", message: t("allow.failed"), detail });
-    return;
+    const { response } = await appDialog(window, { type: "error", message: t("allow.failed"), detail: failureDetail(result), buttons: [t("settings.allow.manual"), t("common.close")], defaultId: 1, cancelId: 1 });
+    return response === 0;
   }
   const done = on ? [t(key ? "allow.doneDetailKey" : "allow.doneDetail", { user: userInfo().username, host: hostname().toLowerCase() })] : [];
   if (result.restart) done.push(t("allow.restart"));
@@ -851,6 +902,49 @@ async function allowConnections(window: BrowserWindow, on: boolean): Promise<voi
     message: t(on ? "allow.done" : "allow.offDone"),
     ...(done.length > 0 ? { detail: done.join("\n\n") } : {}),
   });
+}
+
+function failureDetail(result: Extract<Awaited<ReturnType<typeof runElevated>>, { kind: "failed" }>): string {
+  const hint = result.reason === "error" ? errorHint(result.detail) : undefined;
+  return hint !== undefined ? `${t(hint)}\n\n(${result.detail})`
+    : result.reason === "error" ? result.detail
+    : result.reason === "unsafe" ? t("allow.unsafeFolder")
+    : `${t("allow.notRun")}\n${result.detail}`;
+}
+
+/**
+ * An older version's allow (its rule open on Public networks too, its
+ * sshd_config edit): asked about once per app version, default 나중에, and
+ * only changed on 지금 고치기 -- narrowed to what this version's allow opens.
+ * True when it was changed.
+ */
+async function upgradeAllow(window: BrowserWindow): Promise<boolean> {
+  const { response } = await appDialog(window, {
+    type: "warning",
+    message: t("allow.upgradeAsk"),
+    detail: t("allow.upgradeDetail"),
+    buttons: [t("allow.upgradeConfirm"), t("allow.later")],
+    defaultId: 1,
+    cancelId: 1,
+  });
+  if (response !== 0) return false;
+  const result = await runElevated(upgradeSshScript);
+  if (result.kind === "cancelled") return false;
+  if (result.kind === "failed") {
+    await appDialog(window, { type: "error", message: t("allow.failed"), detail: failureDetail(result) });
+    return false;
+  }
+  await appDialog(window, { type: "info", message: t("allow.upgradeDone"), ...(result.restart ? { detail: t("allow.restart") } : {}) });
+  return true;
+}
+
+/** What the settings show under 다른 PC의 연결 허용: whether it is on, and what limits or widens it. */
+async function sshInfo(status: ReturnType<typeof sshStatus> | undefined): Promise<Pick<SettingsInfo, "allowed" | "publicNets" | "wideRule" | "oldRule" | "fingerprint">> {
+  const now = await status;
+  if (!now) return {};
+  const fingerprint = now.allowed ? await hostFingerprint() : undefined;
+  // A network off could not put back keeps the switch on: off is how it is tried again.
+  return { allowed: now.allowed || networkToRestore(), publicNets: now.publicNets.map((net) => net.name), wideRule: now.allowed && now.wideRule, oldRule: now.allowed && now.oldRule, ...(fingerprint ? { fingerprint } : {}) };
 }
 
 /**
@@ -904,7 +998,7 @@ function launchLine(
   // Another PC's agent: an SSH login does not pass COLORTERM, so it drew in 256
   // colours though the cockpit's terminal takes 24-bit (tmux rounds them back
   // down for a client it does not know to be RGB: tmuxCommand).
-  const withEnv = (command: string): string => envPrefix({ COLORTERM: "truecolor", ...sessionEnvFor(node), ...llm?.env }) + shareTokenRead(node) + command;
+  const withEnv = (command: string): string => envPrefix({ COLORTERM: "truecolor", ...sessionEnvFor(node, scope), ...llm?.env }) + shareTokenRead(node) + command;
   if (node.kind === "local") {
     const shell = process.platform === "win32" ? "cmd" : "posix";
     return launch(agentLine((command) => command, shell), shell);
@@ -948,7 +1042,7 @@ function buildSession(
         ...(cwd ? { cwd } : {}),
         command,
         // The key, for 내 LLM: in this terminal's environment, never on its line.
-        env: { ...sessionEnvFor(node), ...(node.agent === "opencode" && !plain ? llmLaunches.get(scope)?.env : isAccountAgent(node.agent) && !plain ? accountLaunches.get(scope)?.env : undefined) },
+        env: { ...sessionEnvFor(node, scope), ...(node.agent === "opencode" && !plain ? llmLaunches.get(scope)?.env : isAccountAgent(node.agent) && !plain ? accountLaunches.get(scope)?.env : undefined) },
       }),
       survives: false,
     };
@@ -1058,7 +1152,7 @@ async function editAgentFile(
 
 /** An agent with no `mcp add`: lepons is written into its MCP file. Undefined entry takes it out. */
 async function registerMcpFile(agent: (typeof mcpFileAgents)[number], machine: Machine, entry: { url: string; token: string } | undefined): Promise<string | undefined> {
-  return editAgentFile(agent.kind, machine, agent.file, (existing) => mcpFileWith(existing, entry, agent.urlKey, agent.opencode === true));
+  return editAgentFile(agent.kind, machine, agent.file, (existing) => mcpFileWith(existing, entry, agent.urlKey, agent.opencode === true, agent.session));
 }
 
 /** The status line that saves Antigravity's quota for the usage readout (agent/usage.ts). */
@@ -1091,12 +1185,35 @@ async function registerMcp(
   const result = await machineOf(node).run(mcpRegisterScript(name, url, token, chosen), { login: true });
   if (result === undefined) return { ok: false, detail: t("err.registerFailed") };
   if (result.code !== 0) return { ok: false, detail: result.output.trim() || t("err.registerFailed") };
+  const failed = name === "lepons" ? await writeSessionFiles(machineOf(node), chosen) : undefined;
+  if (failed !== undefined) return { ok: false, detail: failed };
   // The agents that read the same share from a file rather than a command.
   for (const agent of mcpFileAgents) {
     const failed = name === "lepons" ? await registerMcpFile(agent, machineOf(node), chosen.includes(agent.kind) ? { url, token } : undefined) : undefined;
     if (failed !== undefined) return { ok: false, detail: `${agent.label}: ${failed}` };
   }
   return { ok: true, detail: result.output.trim() };
+}
+
+/** The session header, for a chosen agent whose `mcp add` cannot carry it (sessionFile); why it failed, or undefined. */
+async function writeSessionFiles(machine: Machine, chosen: readonly AgentKind[]): Promise<string | undefined> {
+  for (const { kind, label, mcp } of mcpCommandAgents) {
+    const sessionFile = mcp.sessionFile;
+    if (!sessionFile || !chosen.includes(kind)) continue;
+    const path = await machine.agentFile(kind, sessionFile.file).catch(() => undefined);
+    if (path === undefined) continue;
+    // Written beside and swapped in (saveEdited), and only if unchanged since it was read: half a config.toml, or one
+    // that lost the agent's own write, keeps that agent from starting at all.
+    const saved = await machine.withFiles(async (store): Promise<{ ok: boolean; reason?: string; detail?: string }> => {
+      const opened = await openForEdit(store, path);
+      // A link is left alone: the header only saves the one-session rule, not worth writing through someone's link.
+      if (!opened.ok) return opened.reason === "missing" || opened.reason === "symlink" ? { ok: true } : opened;
+      const text = sessionFile.edit(opened.text);
+      return text === undefined ? { ok: true } : saveEdited(store, path, { ...opened, text }, false);
+    });
+    if (!saved.ok) return `${label}: ${saved.detail ?? saved.reason}`;
+  }
+  return undefined;
 }
 
 /**
@@ -1119,12 +1236,14 @@ async function registerLocalMcp(url: string, token: string, chosen: readonly Age
     }
     if (mcp.get) {
       const current = await run(mcp.get("lepons"));
-      if (current.output.includes(`URL: ${url}`) && current.output.includes(`Bearer ${token}`)) continue;
+      if (registrationAgrees(current.output, url, token)) continue;
       await run(mcp.remove("lepons"));
     } else if (mcp.removeFirst) await run(mcp.remove("lepons"));
     const added = await run(mcp.add(url, token));
     if (added.code !== 0) failures.push(`${label}: ${added.output.trim() || t("err.registerFailed")}`);
   }
+  const failed = await writeSessionFiles(here, chosen);
+  if (failed !== undefined) failures.push(failed);
   for (const agent of mcpFileAgents) {
     const failed = await registerMcpFile(agent, here, chosen.includes(agent.kind) ? { url, token } : undefined);
     if (failed !== undefined) failures.push(`${agent.label}: ${failed}`);
@@ -1200,22 +1319,143 @@ async function ensureRegistered(nodeId: string): Promise<void> {
  * Puts the key this app connects with into the node's authorized_keys, signed
  * in once with the operator's password -- the paste the guide otherwise asks
  * for. The password is used for this one connection and kept nowhere; every
- * connection after it is the key's. Undefined when the key is in place.
+ * connection after it is the key's. On success, what the install printed (a
+ * chmod it could not do), for when the key is refused after all, and the
+ * session still open (the caller ends it), for repairKey to ask why.
  */
 async function authorizeWithPassword(
   node: Extract<NodeConfig, { kind: "ssh" }>,
   password: string,
-): Promise<string | undefined> {
+): Promise<{ ok: true; output: string; session: Client; line: string } | { ok: false; error: string; needsPassword?: true }> {
   const options = sshOptions(node);
-  if (options.auth.kind !== "privateKey") return t("auth.noKeyFile");
+  if (options.auth.kind !== "privateKey") return { ok: false, error: t("auth.noKeyFile") };
   const line = publicKeyLine(Buffer.from(options.auth.privateKey), options.auth.passphrase);
-  if (line === undefined) return t("err.keyInvalid");
-  // At whichever of its addresses answers: the key is not there yet at any of them.
+  if (line === undefined) return { ok: false, error: t("err.keyInvalid") };
+  // At whichever of its addresses answers: the key is not there yet at any of them. Not the 3 s a
+  // sleeping PC gets: PAM checking a password (LDAP, a delay after a typo) can take longer.
   const auth = { kind: "password" as const, password };
-  const result = await runRemoteStatus({ ...options, auth, alternates: options.alternates?.map((address) => ({ ...address, auth })) }, authorizeKeyScript(line));
-  if (result === undefined) return t("auth.passwordRefused");
-  if (result.code !== 0) return t("auth.installFailed", { detail: result.output.trim() });
-  return undefined;
+  const signedIn = await connect({ ...options, auth, alternates: options.alternates?.map((address) => ({ ...address, auth })), readyTimeoutMs: 15_000 });
+  if (!signedIn.ok) return { ok: false, ...authError({ stage: "signIn", reason: signedIn.reason, methods: signedIn.methods, secondFactor: signedIn.secondFactor }, signedIn.detail, options.host, options.port) };
+  const session = signedIn.connection.client;
+  const ran = await execStatus(session, authorizeKeyScript(line), 30_000, undefined, true);
+  if (ran.code !== 0) {
+    session.end();
+    return { ok: false, ...authError({ stage: "install", output: ran.output }, "", options.host, options.port) };
+  }
+  return { ok: true, output: ran.output, session, line };
+}
+
+/** A cause in words. */
+const causeText = (cause: Cause) =>
+  t(`keyFix.cause.${cause.kind}`, {
+    ...("path" in cause ? { path: cause.path } : {}),
+    ...("file" in cause ? { path: cause.file } : {}),
+    ...("directive" in cause ? { directive: cause.directive } : {}),
+    ...("version" in cause ? { version: cause.version } : {}),
+  });
+
+/**
+ * The key went in with the password and sshd still refuses it: why, asked of
+ * that same session (diagnose.ts), and fixed. The person's own files at once,
+ * then the key again; root's only after they see the commands, sudo given the
+ * same password on stdin; each change to the whole server (a setting, an
+ * SELinux boolean, a root-owned key file) only with its own box ticked.
+ * sudo refusing the password or the account stops there and offers the
+ * commands in a terminal here, to finish by hand. Then the key again. What it
+ * fixed, or what is left in words ("" when nothing was found to name).
+ */
+async function repairKey(
+  window: BrowserWindow,
+  session: Client,
+  password: string,
+  line: string,
+  at: { username: string; host: string; port: number },
+  tryKey: () => Promise<CapabilityResult>,
+): Promise<{ probe?: CapabilityResult; fixed: Cause[]; left: string }> {
+  const diagnose = async () => parseDiagnosis((await execStatus(session, inSh([diagnoseScript(line)]), 30_000, undefined, true)).output);
+  const found = await diagnose();
+  const { fixes } = planFixes(found, line);
+  const fixed: Cause[] = [];
+  const own = fixes.filter((fix) => !fix.sudo);
+  let probe: CapabilityResult | undefined;
+  if (own.length > 0) {
+    await execStatus(session, inSh(own.map((fix) => fix.command)), 30_000, undefined, true);
+    fixed.push(...own.map((fix) => fix.cause));
+    probe = await tryKey();
+    if (probe.ok) return { probe, fixed, left: "" };
+  }
+  const asRoot = fixes.filter((fix) => fix.sudo);
+  let failure = "";
+  if (asRoot.length > 0) {
+    const typeIn = (chosen: Fix[]) => {
+      if (!window.isDestroyed()) window.webContents.send(channels.powerAction, "terminal", terminalFixLine(chosen.map((fix) => fix.command), at));
+    };
+    // The person's own files under the one button; each change to the whole server behind its own unticked box.
+    const server = asRoot.filter((fix) => fix.server);
+    const detail = [
+      t("keyFix.sudoDetail"),
+      ...asRoot.map((fix) => `\n• ${causeText(fix.cause)}${fix.server ? ` ${t("keyFix.serverOnly")}` : ""}\n  ${fix.command}`),
+    ].join("\n");
+    // The password and its session wait only so long: unanswered, the question closes as cancel.
+    const { response, checked = [] } = await appDialog(window, {
+      type: "question",
+      message: t("keyFix.sudoAsk"),
+      detail,
+      buttons: [t("keyFix.fix"), t("keyFix.terminal"), t("common.cancel")],
+      defaultId: 0,
+      cancelId: 2,
+      ...(server.length > 0 ? { checkboxes: server.map((fix) => t(fix.restart ? "keyFix.serverRestart" : "keyFix.server", { what: causeText(fix.cause) })) } : {}),
+    }, AbortSignal.timeout(5 * 60_000));
+    const chosen = asRoot.filter((fix) => !fix.server || checked[server.indexOf(fix)] === true);
+    if (response === 1 && chosen.length > 0) typeIn(chosen);
+    if (response === 0 && chosen.length > 0) {
+      const run = sudoRun(chosen.map((fix) => fix.command), password);
+      const ran = await execStatus(session, run.command, 120_000, run.stdin, true);
+      const verdict = sudoVerdict(ran.code, ran.output);
+      // A failure may still have done it (a Mac: the config changed, no systemctl to restart, launchd reads it anew): the key again.
+      if (verdict === "ok" || verdict === "failed") {
+        if (verdict === "ok") fixed.push(...chosen.map((fix) => fix.cause));
+        else {
+          const lines = ran.output.split("\n").map((text) => text.trim()).filter((text) => text !== "");
+          failure = lines.includes(restartRestored) ? t("keyFix.restartRestored") : lines.find((text) => text.startsWith("lepons:")) ?? lines[0] ?? "";
+        }
+        // sshd restarted under this session: it must still take commands, or what is left cannot be asked.
+        if (chosen.some((fix) => fix.restart) && (await execStatus(session, "true", 10_000, undefined, true).catch(() => ({ code: -1 }))).code !== 0) {
+          failure = [failure, t("keyFix.sessionLost")].filter(Boolean).join("\n");
+        }
+        probe = await tryKey();
+      } else {
+        const again = await appDialog(window, {
+          type: "warning",
+          message: t(verdict === "password" ? "keyFix.sudoPassword" : "keyFix.sudoDenied"),
+          detail: t("keyFix.terminalDetail"),
+          buttons: [t("keyFix.terminal"), t("common.close")],
+          defaultId: 0,
+          cancelId: 1,
+        }, AbortSignal.timeout(5 * 60_000));
+        if (again.response === 0) typeIn(chosen);
+      }
+    }
+  }
+  if (probe?.ok) return { probe, fixed, left: "" };
+  // What is left, asked again: fixed or not, declined, or never ours to change.
+  const left = (await diagnose()).causes;
+  if (left.length === 0 && failure === "") return { ...(probe ? { probe } : {}), fixed, left: "" };
+  return {
+    ...(probe ? { probe } : {}),
+    fixed,
+    left: [t("keyFix.still"), ...left.map((cause) => `• ${causeText(cause)}`), ...(failure ? [`(${failure})`] : [])].join("\n"),
+  };
+}
+
+/** An AuthStep's message, or a connection failure's when it is one. */
+function authError(step: AuthStep, detail: string, host: string, port: number): { error: string; needsPassword?: true } {
+  const advice = authAdvice(step);
+  const error =
+    advice.key === undefined ? connectHint("reason" in step ? step.reason : "unreachable", detail, host, port)
+    : advice.detail ? `${t(advice.key)}\n(${advice.detail})`
+    : t(advice.key);
+  return advice.askPassword ? { error, needsPassword: true } : { error };
 }
 
 function closeBridgeFor(nodeId: string): void {
@@ -1330,7 +1570,7 @@ const delegations: DelegationInfo[] = [];
  * goes over stdin locally to sidestep cmd.exe quoting entirely.
  */
 async function runDelegated(node: NodeConfig, repoPath: string, instructions: string): Promise<string> {
-  return machineOf(node).delegate(node.agent, repoPath, instructions, { ...sanitizedEnv(), ...sessionEnvFor(node), ...await delegateAccountEnv(node) });
+  return machineOf(node).delegate(node.agent, repoPath, instructions, { ...sanitizedRunEnv(), ...sessionEnvFor(node), ...await delegateAccountEnv(node) });
 }
 
 /**
@@ -1344,19 +1584,6 @@ async function delegateAccountEnv(node: NodeConfig): Promise<Record<string, stri
   if (id === DEFAULT_LOGIN || isLoginAccount(id)) return {};
   const launch = await llmHost.secretLaunch(node, id, CLAUDE_TOKEN_ENV);
   return typeof launch === "string" ? {} : { ...launch.env, [ACCOUNT_TAG_ENV]: id };
-}
-
-/**
- * The cockpit may itself have been started from an agent session; those
- * markers would tell the delegated agent it is a nested child and silence
- * its transcript -- which is exactly what check_delegation reads.
- */
-function sanitizedEnv(): NodeJS.ProcessEnv {
-  const env = { ...process.env };
-  for (const name of ["CLAUDE_CODE_CHILD_SESSION", "CLAUDE_CODE_SESSION_ID", "CLAUDE_CODE_BRIDGE_SESSION_ID"]) {
-    delete env[name];
-  }
-  return env;
 }
 
 /**
@@ -1378,6 +1605,45 @@ function askToDelegate(source: string, target: NodeConfig, folder: string, instr
     defaultId: REFUSE,
     cancelId: REFUSE,
   }).then(({ response }) => response);
+}
+
+/** A session's PC and folder name, as the drive questions and the desktop bar give them. */
+function driveFolder(key: string): { node: NodeConfig | undefined; folder: string } {
+  const [nodeId, repoId] = key.split("::");
+  const node = nodes.list().find((candidate) => candidate.id === nodeId);
+  return { node, folder: node?.repos.find((repo) => repo.id === repoId)?.label ?? repoId ?? key };
+}
+
+/**
+ * The question before an AI session first drives the pane browser or this PC's desktop: who asks (the AI, its folder, its PC).
+ * The gate asks once per kind and session and aborts `signal` on stop, session end and timeout.
+ */
+function askToDrive(kind: DriveKind, key: string): ((signal: AbortSignal) => Promise<number>) | undefined {
+  const window = mainWindow;
+  if (!window || window.isDestroyed()) return undefined;
+  const { node, folder } = driveFolder(key);
+  const nodeId = key.split("::")[0];
+  const buttons: string[] = [];
+  buttons[REFUSE] = t("drive.refuse");
+  buttons[ONCE] = t("drive.once");
+  buttons[ALWAYS] = t("drive.always");
+  return (signal) => appDialog(window, {
+    type: "warning",
+    message: kind === "desktop"
+      ? t("desktop.askTitle", { folder, agent: driverLabel(key) })
+      : t("drive.askTitle", { pc: node ? machineLabel(node) : nodeId ?? key, folder, agent: driverLabel(key) }),
+    detail: t(kind === "desktop" ? "desktop.askDetail" : "drive.askDetail"),
+    buttons,
+    defaultId: REFUSE,
+    cancelId: REFUSE,
+  }, signal).then(({ response }) => response);
+}
+
+/** The AI a session runs, as the drive band and question name it. */
+function driverLabel(key: string): string {
+  const executor = sessionExecutor.get(key) ?? nodes.list().find((node) => node.id === key.split("::")[0])?.agent;
+  // A plain terminal may run any AI: named as such.
+  return executor === undefined || executor === "shell" ? "AI" : agentSpec(executor).label;
 }
 
 /**
@@ -1434,7 +1700,7 @@ function askToBot(source: string, bot: Bot, plainOpen: boolean, existing: string
       role: bot.role.trim(),
       jobs: bot.jobs.length === 0 ? t("bot.askNoJobs") : bot.jobs.map((job) => t("bot.askJob", { when: describeWhen(job.when), instructions: job.instructions.trim() })).join("\n"),
       plain: (plainOpen ? t("bot.askPlain") : "") + (bot.linked?.length ? t("bot.askLinked", { jobs: bot.linked.map(osJobName).join(", ") }) : "") +
-        (existing === undefined ? "" : t("bot.askExisting", { text: existing })),
+        driveNotes(bot).map((line) => `\n\n${line}`).join("") + (existing === undefined ? "" : t("bot.askExisting", { text: existing })),
     }),
     buttons,
     defaultId: REFUSE,
@@ -1700,7 +1966,8 @@ async function reportScheduleRuns(): Promise<void> {
 function delegationHub(fromNodeId: string): DelegationHub {
   return {
     delegate: async (wireId, instructions, executor) => {
-      const candidate = candidateRepos().find((repo) => repo.wireId === wireId);
+      // Its own folders, or those shared to it: every connected PC has an endpoint now, lines or none.
+      const candidate = reachableRepo(candidateRepos(), fromNodeId, grants.for(fromNodeId), wireId);
       if (!candidate) return { ok: false, error: `unknown_repo: ${wireId}` };
       if (candidate.kind !== "folder") {
         return { ok: false, error: "not_delegatable: only project folders take delegated work" };
@@ -1970,7 +2237,9 @@ function shareStatusOf(nodeId: string): ShareStatus {
   // A local node reads the endpoint directly; a remote one reaches it through
   // the port the tunnel published on its own loopback.
   const port = share.tunnel?.remotePort ?? share.endpoint.port;
-  const error = registrationErrors.get(nodeId);
+  // Shown as the share's failure only where lines are drawn: a PC with none was never asked to share. Kept in
+  // registrationErrors all the same, so drawing a line retries it.
+  const error = grants.for(nodeId).size > 0 ? registrationErrors.get(nodeId) : undefined;
   const mcp = node && agentSpec(node.agent).can.mcp;
   const command = mcp && "add" in mcp ? mcp.add(`http://127.0.0.1:${port}/`, share.endpoint.token) : undefined;
   return {
@@ -2052,9 +2321,8 @@ function createWindow(): BrowserWindow {
   } catch {
     place = undefined; // first start, or a file that is not ours
   }
-  const zoomFile = join(app.getPath("userData"), "zoom");
   let zoomLevel = 0;
-  try { zoomLevel = Math.min(4, Math.max(-3, Number(readFileSync(zoomFile, "utf8")) || 0)); } catch { /* never zoomed */ }
+  try { zoomLevel = Math.min(4, Math.max(-3, Number(readFileSync(join(app.getPath("userData"), "zoom"), "utf8")) || 0)); } catch { /* never zoomed */ }
   const window = new BrowserWindow({
     width: Math.max(720, Math.min(1680, Math.round(area.width * 0.85))),
     height: Math.max(480, Math.min(1050, Math.round(area.height * 0.9))),
@@ -2083,6 +2351,8 @@ function createWindow(): BrowserWindow {
       // Chromium's built-in PDF viewer is a plugin; without this a PDF preview
       // iframe just shows a download prompt instead of the page.
       plugins: true,
+      // The pane browser's <webview> (pane-browser.ts admits each one). The pet window has none.
+      webviewTag: true,
       zoomFactor: 1.2 ** zoomLevel,
       // The page has to know, to make its headers draggable and to offer the
       // quit button the frame used to. Decided here, once, and handed down.
@@ -2106,14 +2376,12 @@ function createWindow(): BrowserWindow {
   // Ctrl/Cmd + = - 0 scale the whole page, terminals included: a zoom fires
   // the page's resize, which refits them. No View menu carries the usual
   // roles here, so the keys are caught before the page sees them.
+  // A web tab's guest catches the same keys itself (pane-browser.ts) and lands in zoomApp too.
   window.webContents.on("before-input-event", (event, input) => {
-    if (input.type !== "keyDown" || !(mac ? input.meta : input.control) || input.alt) return;
-    const now = window.webContents.getZoomLevel();
-    const level = input.key === "0" ? 0 : input.key === "=" || input.key === "+" ? now + 0.5 : input.key === "-" ? now - 0.5 : undefined;
-    if (level === undefined) return;
+    const kind = appShortcut(input, mac);
+    if (kind === undefined || kind === "forward") return;
     event.preventDefault();
-    window.webContents.setZoomLevel(Math.max(-3, Math.min(4, level)));
-    void writeFile(zoomFile, String(window.webContents.getZoomLevel())).catch(() => undefined);
+    zoomApp(window, kind);
   });
   window.loadFile(join(__dirname, "index.html"));
   if (mac) {
@@ -2127,14 +2395,25 @@ function createWindow(): BrowserWindow {
   return window;
 }
 
+function zoomApp(window: BrowserWindow, kind: "zoomIn" | "zoomOut" | "zoomReset"): void {
+  const now = window.webContents.getZoomLevel();
+  const level = kind === "zoomReset" ? 0 : kind === "zoomIn" ? now + 0.5 : now - 0.5;
+  window.webContents.setZoomLevel(Math.max(-3, Math.min(4, level)));
+  void writeFile(join(app.getPath("userData"), "zoom"), String(window.webContents.getZoomLevel())).catch(() => undefined);
+  paneBrowser?.syncZoom();
+}
+
 // Every window (main, pet, any later one) stays on the page it loaded. Its
 // preload hands the page window.cockpit, so a page it navigated to -- an .html
 // file dropped on it, say -- would get this PC's sessions and disk. Reloads
 // and in-page hash changes do not pass will-navigate; no feature opens a
-// window, a link goes out through openLink.
+// window, a link goes out through openLink. A pane's web tab is a <webview>
+// guest with rules of its own (pane-browser.ts); only the main window may
+// attach one, and only into a partition the pane browser readied.
 app.on("web-contents-created", (_event, contents) => {
+  if (contents.getType() === "webview") return paneBrowser ? paneBrowser.guestCreated(contents) : contents.close();
   contents.on("will-navigate", (event) => event.preventDefault());
-  contents.on("will-attach-webview", (event) => event.preventDefault());
+  contents.on("will-attach-webview", (event, prefs, params) => { if (!paneBrowser?.admitWebview(contents, prefs, params)) event.preventDefault(); });
   contents.setWindowOpenHandler(() => ({ action: "deny" }));
 });
 
@@ -2186,6 +2465,8 @@ app.whenReady().then(() => {
   uncleaned = new IdSetStore(join(userData, "unregister-pending.json"));
   refusedHostKeys = new IdSetStore(join(userData, "refused-host-keys.json"));
   delegationTrust = new IdSetStore(join(userData, "delegation-trust.json"));
+  browserTrust = new IdSetStore(join(userData, "browser-trust.json"));
+  desktopTrust = new IdSetStore(join(userData, "desktop-trust.json"));
   schedules = new ScheduleStore(join(userData, "schedules.json"));
   bots = new BotStore(join(userData, "bots.json"));
   void ownStatusLine().then(async (own) => {
@@ -2236,12 +2517,220 @@ app.whenReady().then(() => {
     pendingPassphrases.delete(requestId);
     resolve?.(value);
   });
-  ipcMain.on(channels.dialogReply, (_event, requestId: string, response: unknown) => pendingDialogs.get(requestId)?.(response));
+  ipcMain.on(channels.dialogReply, (_event, requestId: string, response: unknown, checked: unknown) => pendingDialogs.get(requestId)?.(response, checked));
   ipcMain.on(channels.approvalReply, (_event, requestId: unknown, reply: unknown) => approvals.reply(String(requestId), reply));
   ipcMain.on(channels.approvalEditing, (_event, requestId: unknown) => approvals.editing(String(requestId)));
   // A page gone mid-question answers it, and every request behind it, as no answer.
   window.webContents.on("destroyed", () => approvals.gone());
   window.webContents.on("render-process-gone", () => approvals.gone());
+
+  paneBrowser = registerPaneBrowser({
+    mainWindow: () => mainWindow,
+    node: (id) => nodes.list().find((candidate) => candidate.id === id),
+    ensureKeyReady,
+    sshOptions,
+    zoom: (kind) => {
+      if (mainWindow && !mainWindow.isDestroyed()) zoomApp(mainWindow, kind);
+    },
+  });
+
+  // The pane browser driven by AI sessions (browser-drive.ts): the renderer answers which tabs a folder has,
+  // and opens and closes them; no window or no answer in time is the fallback.
+  const driveAnswers = new Map<string, (answer: unknown) => void>();
+  // An answer of the wrong shape counts as none: the hub trusts what it gets.
+  const askRenderer = <T>(request: DriveRequest, fallback: T, valid: (answer: unknown) => boolean = () => false): Promise<T> => {
+    const contents = mainWindow && !mainWindow.isDestroyed() ? mainWindow.webContents : undefined;
+    if (!contents) return Promise.resolve(fallback);
+    const id = randomUUID();
+    return new Promise<T>((resolve) => {
+      // An open answers after the page's dom-ready, which the renderer gives up on after 15 s.
+      const timer = setTimeout(() => settle(fallback), 20_000);
+      const settle = (answer: unknown) => {
+        clearTimeout(timer);
+        driveAnswers.delete(id);
+        resolve(valid(answer) ? answer as T : fallback);
+      };
+      driveAnswers.set(id, settle);
+      contents.send(channels.driveRequest, id, request);
+    });
+  };
+  ipcMain.on(channels.driveAnswer, (event, id: unknown, answer: unknown) => {
+    if (event.sender === mainWindow?.webContents) driveAnswers.get(String(id))?.(answer);
+  });
+  const isObject = (answer: unknown): answer is Record<string, unknown> => typeof answer === "object" && answer !== null;
+  const noWindow = { error: "no_window: open the Lepons window" };
+  const gate = createToolGate({
+    trust: { browser: browserTrust, desktop: desktopTrust },
+    ask: askToDrive,
+    botAllows: (key, kind) => botAllowsKey(bots.list(), key, kind),
+  });
+  const drive = paneBrowser.drive({
+    tabs: (project) => askRenderer<TabInfo[]>({ op: "tabs", project }, [], (answer) => Array.isArray(answer) && answer.every(isObject)),
+    open: (project, url, newTab, tab) => askRenderer<TabInfo | { error: string }>(
+      { op: "open", project, url, newTab, ...(tab === undefined ? {} : { tab }) }, noWindow,
+      (answer) => isObject(answer) && (typeof answer.error === "string" || typeof answer.tab === "string"),
+    ),
+    close: (tab) => askRenderer<void>({ op: "close", tab }, undefined),
+    focus: (tab, on) => askRenderer<void>({ op: "focus", tab, on }, undefined),
+  }, () => browser);
+  // The tabs with a band up: only their stop and resume buttons count.
+  const banded = new Set<string>();
+  const browser: BrowserHub = createBrowserHub({
+    drive: { ...drive, band: (tab, band) => {
+      if (band) banded.add(tab);
+      else banded.delete(tab);
+      drive.band(tab, band);
+    } },
+    gate,
+    who: driverLabel,
+  });
+  const bandTab = (tab: unknown): tab is string => typeof tab === "string" && banded.has(tab);
+  ipcMain.on(channels.driveStop, (_event, tab: unknown) => bandTab(tab) && browser.stop(tab));
+  ipcMain.on(channels.driveResume, (_event, tab: unknown) => bandTab(tab) && browser.resume(tab));
+  ipcMain.on(channels.driveForget, (_event, project: unknown) => {
+    if (typeof project === "string" && browserTrust.has(project)) gate.forget("browser", project);
+  });
+
+  // Desktop control on this PC: the pinned Cua Driver, installed into userData (never on PATH) from settings.
+  const desktopSupported = process.platform === "win32" && process.arch === "x64";
+  const cuaHome = cuaDir(userData);
+  const cuaExe = join(cuaHome, CUA_PIN.exe);
+  let desktopNow: DesktopState = !desktopSupported ? { kind: "unsupported" } : existsSync(cuaExe) ? { kind: "on" } : { kind: "off" };
+  /** What the hub reads: false the moment turning off starts, while the window still shows on until it is done. */
+  let desktopEnabled = desktopNow.kind === "on";
+  const setDesktop = (state: DesktopState): void => {
+    desktopNow = state;
+    desktopEnabled = state.kind === "on";
+    if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send(channels.desktopState, state);
+  };
+  // The bar: a small always-on-top window, built like the pet's, up while the hub reports an AI at work.
+  const BAR = { width: 560, height: 40 };
+  let desktopBar: BrowserWindow | undefined;
+  let barView: DesktopBarView | null = null;
+  const showBar = (state: DesktopBarState | undefined): void => {
+    barView = state ? {
+      ...state,
+      text: t("desktop.bar", { who: state.who, last: state.last }),
+      stop: t("desktop.stop"),
+      recentLabel: t("desktop.recent"),
+      // The browser band's words: the same choice, taken back the same way.
+      ...(gate.always("desktop", projectOf(state.key)) ? { forget: t("drive.forget") } : {}),
+    } : null;
+    if (!barView) {
+      // Destroyed, not hidden: a hidden window would keep the app running once the main one closes.
+      // Quitting may have closed it already ("closed" let go of it): the key release after this must still run.
+      if (desktopBar && !desktopBar.isDestroyed()) desktopBar.destroy();
+      desktopBar = undefined;
+      return;
+    }
+    if (desktopBar && !desktopBar.isDestroyed()) {
+      desktopBar.webContents.send(channels.desktopBar, barView);
+      desktopBar.moveTop();
+      return;
+    }
+    const area = screen.getPrimaryDisplay().workArea;
+    const bar = desktopBar = new BrowserWindow({
+      ...BAR, x: Math.round(area.x + (area.width - BAR.width) / 2), y: area.y + 8,
+      transparent: true, frame: false, resizable: false, hasShadow: false,
+      // focusable false: a click on 멈추기 never takes the keyboard from the window the user (or the AI) types in.
+      alwaysOnTop: true, skipTaskbar: true, focusable: false, show: false,
+      webPreferences: { preload: join(__dirname, "preload.cjs"), contextIsolation: true, nodeIntegration: false, sandbox: false },
+    });
+    bar.on("closed", () => {
+      if (desktopBar === bar) desktopBar = undefined;
+    });
+    // Above full-screen apps and Cua's own cursor overlay, as the pet.
+    bar.setAlwaysOnTop(true, "screen-saver");
+    bar.loadFile(join(__dirname, "desktop-bar.html"));
+    bar.once("ready-to-show", () => {
+      if (bar.isDestroyed() || bar !== desktopBar) return;
+      bar.webContents.send(channels.desktopBar, barView);
+      bar.showInactive();
+      bar.moveTop();
+    });
+  };
+  const desktop = createDesktopHub({
+    gate,
+    enabled: () => desktopEnabled,
+    async exe() {
+      if (!existsSync(cuaExe)) return { ok: false, error: "desktop_off: ask the user to turn on desktop control in Lepons settings" };
+      if (!(await exeIntact(cuaExe, realInstallDeps.hash))) {
+        return { ok: false, error: "desktop_broken: ask the user to turn desktop control off and on in Lepons settings" };
+      }
+      return { ok: true, path: cuaExe };
+    },
+    start: (exe) => startCuaChild(() => spawnCua(exe), killTree, { version: app.getVersion() }),
+    release: () => releaseStuckInput(),
+    bar: showBar,
+    who: (key) => t("desktop.who", { folder: driveFolder(key).folder, agent: driverLabel(key) }),
+    // Main owns every Lepons window; the renderers and Electron's other children are left out too.
+    ownPids: () => new Set([process.pid, ...app.getAppMetrics().map((metric) => metric.pid)]),
+  });
+  ipcMain.on(channels.desktopStop, (event) => {
+    if (desktopBar && event.sender === desktopBar.webContents) void desktop.stop();
+  });
+  // 이 폴더 항상 허락 취소 on the bar: the folder of the session holding the desktop, never one the page names.
+  ipcMain.on(channels.desktopForget, (event) => {
+    if (!desktopBar || event.sender !== desktopBar.webContents || !barView) return;
+    gate.forget("desktop", projectOf(barView.key));
+    const { forget: _, ...rest } = barView;
+    barView = rest;
+    desktopBar.webContents.send(channels.desktopBar, barView);
+  });
+  ipcMain.on(channels.desktopBarFit, (event, height: unknown) => {
+    if (!desktopBar || event.sender !== desktopBar.webContents || typeof height !== "number" || !Number.isFinite(height)) return;
+    // Bounds, size included, as the pet: setSize alone drifts on a scaled display.
+    desktopBar.setBounds({ ...desktopBar.getBounds(), height: Math.min(640, Math.max(BAR.height, Math.round(height))) });
+  });
+  /** One install at a time: a second 켜기 while one runs waits on it. */
+  let installing: Promise<void> | undefined;
+  /** The last turning off: an install starts only after it has deleted the folder. */
+  let offing = Promise.resolve();
+  ipcMain.handle(channels.desktopState, () => desktopNow);
+  ipcMain.handle(channels.desktopSet, async (event, on: unknown) => {
+    if (!desktopSupported || event.sender !== mainWindow?.webContents || typeof on !== "boolean") return;
+    if (!on) {
+      // Refused at once: a call arriving now gets desktop_off instead of starting the exe being deleted.
+      desktopEnabled = false;
+      const before = installing;
+      offing = (async () => {
+        await before;
+        await desktop.off().catch(() => undefined);
+        const removed = await rm(cuaHome, { recursive: true, force: true }).then(() => true, () => false);
+        // Off means asked again: no folder keeps "always" past it.
+        desktopTrust.dropPrefix("");
+        // Shown off only now, so 켜기 cannot be pressed while the folder is going.
+        setDesktop(removed ? { kind: "off" } : { kind: "failed", error: "install" });
+      })();
+      return offing;
+    }
+    installing ??= (async () => {
+      await offing;
+      // Installing first, so no call starts the exe; then a running driver, which holds it, is stopped.
+      setDesktop({ kind: "installing", fraction: 0 });
+      await desktop.off();
+      // Only a missing or changed exe is installed again: a failed reinstall deletes a working one.
+      if (await exeIntact(cuaExe, realInstallDeps.hash)) return setDesktop({ kind: "on" });
+      let percent = -1;
+      const done = await installCua(cuaHome, realInstallDeps, (fraction) => {
+        // Each whole percent once: the download reports every chunk.
+        if (Math.floor(fraction * 100) === percent) return;
+        percent = Math.floor(fraction * 100);
+        setDesktop({ kind: "installing", fraction });
+      }).catch(() => ({ ok: false as const, error: "install" as const }));
+      setDesktop(done.ok ? { kind: "on" } : { kind: "failed", error: done.error });
+    })().finally(() => { installing = undefined; });
+    await installing;
+  });
+  // A driver left running would outlive the app, maybe with a key held down: stopped, and keys lifted
+  // (a release under way included), before the app goes. Once: the quit asked again then goes through.
+  let desktopReleased = false;
+  app.on("will-quit", (event) => {
+    if (desktopReleased) return;
+    desktopReleased = true;
+    event.preventDefault();
+    void desktop.off().catch(() => undefined).finally(() => app.quit());
+  });
 
   // Cosmetic only: id and path stay put, since they key session keys, grants,
   // the probe cache and the transcript lookup elsewhere. The renderer already
@@ -2313,19 +2802,22 @@ app.whenReady().then(() => {
   const translated = new Map<string, string>();
   const languageName: Record<string, string> = { ko: "Korean", en: "English", zh: "Simplified Chinese" };
   /** One Haiku answer to `input` under `prompt` (no double quotes in it: it goes on a command line); undefined when it failed or said nothing. */
-  const askHaiku = (prompt: string, input: string): Promise<string | undefined> => {
+  const askHaiku = (prompt: string, input: string, env?: Record<string, string>): Promise<string | undefined> => {
+    // Off Windows it runs in an interactive login shell (-lic), whose profile may print to stdout: a marker goes first.
+    const marked = process.platform !== "win32";
     const launch = localLaunch(
-      `claude -p --model haiku --tools "" --strict-mcp-config --no-session-persistence --disable-slash-commands --system-prompt "${prompt}"`,
+      `${marked ? `printf '${DRAFT_MARK}\\n' && ` : ""}claude -p --model haiku --tools "" --strict-mcp-config --no-session-persistence --disable-slash-commands --system-prompt "${prompt}"`,
     );
     return new Promise((resolve) => {
-      const child = spawn(launch.file, launch.args, { cwd: tmpdir(), env: sanitizedEnv(), shell: launch.shell, windowsHide: true });
+      const child = spawn(launch.file, launch.args, { cwd: tmpdir(), env: { ...sanitizedRunEnv(), ...env }, shell: launch.shell, windowsHide: true });
       let output = "";
       const timer = setTimeout(() => child.kill(), 90_000);
       child.stdout.on("data", (chunk: Buffer) => { output += chunk.toString("utf8"); });
       child.on("error", () => resolve(undefined));
       child.on("close", (code) => {
         clearTimeout(timer);
-        resolve(code === 0 && output.trim() !== "" ? output.trim() : undefined);
+        const answer = marked ? afterDraftMark(output) : output;
+        resolve(code === 0 && answer !== undefined && answer.trim() !== "" ? answer.trim() : undefined);
       });
       child.stdin.end(input);
     });
@@ -2544,7 +3036,7 @@ app.whenReady().then(() => {
     return handoffPrompt(workflow, from, t, since, written?.ok ? ".lepons/handoff.md" : undefined);
   };
   // What another AI is told to carry on this folder's conversation; read before the old one is replaced.
-  ipcMain.handle(channels.handoffText, async (_event, nodeId: string, repoId: string, to?: unknown, asked?: unknown): Promise<Handoff> => {
+  ipcMain.handle(channels.handoffText, async (_event, nodeId: string, repoId: string, to?: unknown, asked?: unknown, named?: unknown): Promise<Handoff> => {
     const node = nodes.list().find((candidate) => candidate.id === nodeId);
     const repo = node?.repos.find((candidate) => candidate.id === repoId);
     const key = sessionKey(nodeId, repoId);
@@ -2554,19 +3046,26 @@ app.whenReady().then(() => {
       const text = read?.ok ? await handoffLine(node, repo.path, read.workflow, agents[asked].short) : undefined;
       return text ? { text } : {};
     }
-    const from = sessionExecutor.get(key) ?? node?.agent;
-    if (!node || !repo || !isAgentKind(from)) return {};
+    // The AI the window says ran here, else the one launched here: never the PC's default (handoffSource).
+    const from = handoffSource(named, sessionExecutor.get(key));
+    if (!node || !repo || !from) return {};
     // Moving the chat: the conversation it leaves is kept to come back to, if its AI can be pointed back at it.
     const moving = isAgentKind(to) && to !== from;
     const [read, id] = await Promise.all([
-      workflowOf(nodeId, repoId).catch(() => undefined),
+      workflowOf(nodeId, repoId, false, undefined, undefined, from).catch(() => undefined),
       moving && agentSpec(from).resumeIdCommand ? conversationOf(node, repo.path, from).catch(() => undefined) : undefined,
     ]);
     const left = leftChats.get(key) ?? new Map<AgentKind, { id: string; at: number }>();
     const back = moving ? left.get(to) : undefined;
+    // Only a conversation this session wrote to: the folder's newest record of that AI may be months old (keepLeft).
+    const opened = sessionOpenedAt.get(key);
+    const recordAt = read?.ok && read.workflow.events.length > 0 ? Math.max(...read.workflow.events.map((event) => event.at)) : undefined;
+    const ours = keepLeft(recordAt, opened?.agent === from ? opened.at : undefined);
     // Not known this time: an older one kept would be gone back to with an old "since".
-    if (id !== undefined) leftChats.set(key, left.set(from, { id, at: Date.now() }));
+    if (id !== undefined && ours) leftChats.set(key, left.set(from, { id, at: Date.now() }));
     else if (moving) left.delete(from);
+    // Nothing of this session's to sum up: never an old conversation's. Going back to the new AI's own talk still goes on.
+    if (!ours) return back ? { resume: back.id } : {};
     // Two minutes before the switch: a remote machine's clock, which stamps its record, may run behind this one's.
     const text = read?.ok ? await handoffLine(node, repo.path, read.workflow, agents[from].short, back && back.at - 2 * 60_000) : undefined;
     return { ...(text ? { text } : {}), ...(back ? { resume: back.id } : {}) };
@@ -2577,6 +3076,51 @@ app.whenReady().then(() => {
     const cache = await machineOf(node).read(`${node.home}/.codex/models_cache.json`, 16 * 1024 * 1024).catch(() => undefined);
     return cache ? codexModelList(cache.toString("utf8")) : undefined;
   });
+
+  /**
+   * A `/login` in a folder's own Claude session since its start, read off its record: the account it is on now
+   * (accountAfterLogin) told to the window, and its readings from then counted there (loginMoves). The session's config
+   * folder's `.claude.json` is read once for the e-mail, and the other logins' folders for theirs; nothing else in
+   * them is read, and nothing is kept or written to a log.
+   */
+  const loginHandled = new Map<string, number>();
+  const noticeLogin = async (key: string, node: NodeConfig, record: { tail: string; now: number }, readAt: number): Promise<void> => {
+    const launched = claudeLaunched.get(key);
+    const login = launched && llmHost ? lastLogin(record.tail) : undefined;
+    // The record is stamped by its own PC's clock: the start is put on that clock (record.now is that PC's time of the read).
+    const started = launched ? launched.at + (record.now - readAt) : Infinity;
+    if (!login || !launched || !llmHost || login.at <= started || login.at <= (loginHandled.get(key) ?? 0)) return;
+    loginHandled.set(key, login.at);
+    const host = llmHost;
+    const accounts = host.accounts("claude");
+    const home = node.home.replace(/[\\/]+$/, "");
+    // Only the e-mail comes off another PC: the file may hold an MCP server's secrets (loginEmailScript).
+    const emailOf = async (id: string): Promise<string | undefined> => {
+      const file = `${isLoginAccount(id) ? loginDir("claude", home, id) : home}/.claude.json`;
+      if (node.kind === "local") return loginEmail(await readFile(file, "utf8").catch(() => ""));
+      if (node.kind !== "ssh") return undefined;
+      const ran = await machineOf(node).run(loginEmailScript(file), { timeoutMs: 8000 }).catch(() => undefined);
+      const email = ran && !ran.timedOut && ran.code === 0 ? ran.output.trim().split("\n")[0]?.trim() : undefined;
+      return email || undefined;
+    };
+    // E-mails known: the other logins' own folders, and the PC's own login's unless this /login wrote there.
+    const others = accounts.order.filter((id) => id !== launched.id && (isLoginAccount(id) || (id === DEFAULT_LOGIN && isLoginAccount(launched.id))));
+    const [email, ...known] = await Promise.all([emailOf(launched.id), ...others.map(emailOf)]);
+    const labels = Object.fromEntries(accounts.order.flatMap((id) => {
+      const name = host.accountName("claude", id);
+      return name ? [[id, name]] : [];
+    }));
+    const emails = Object.fromEntries(others.flatMap((id, at) => (known[at] ? [[id, known[at]!]] : [])));
+    // Started again meanwhile (a limit's move, a pick): that start's account stands.
+    if (claudeLaunched.get(key) !== launched) return;
+    const now = accountAfterLogin(launched.id, email, labels, emails);
+    claudeAccountOf.set(key, now.id);
+    if (now.direct === undefined) claudeDirectOf.delete(key);
+    else claudeDirectOf.set(key, now.direct);
+    loginMoves.set(key, { session: login.session, from: launched.id, since: login.at, to: now.direct === undefined ? now.id : null });
+    if (!window.isDestroyed()) window.webContents.send(channels.sessionAccount, key, "claude", now.id, now.direct);
+    void readUsage(node.kind === "local" ? "local" : node.id);
+  };
 
   // Once per quiet (pet.ts), and only the tail: the page goes on meanwhile, and
   // takes "unknown" as output rhythm's own answer.
@@ -2591,7 +3135,14 @@ app.whenReady().then(() => {
     const format = can?.status === "record" ? can.transcript : null;
     if (format === null) return "unknown";
     const owner = slug === undefined ? undefined : botNameOf(nodeId, repoId, slug) ?? slug;
-    return readTurn(() => machineOf(node).recordTail(format, repo.path, owner), format, workedMs);
+    const read = () => machineOf(node).recordTail(format, repo.path, owner);
+    // The folder's own Claude: a /login in it since its start is looked for in the same tail.
+    const key = sessionKey(nodeId, repoId);
+    const own = slug === undefined && executor === "claude" ? () => read().then((record) => {
+      if (record) void noticeLogin(key, node, record, Date.now()).catch(() => undefined);
+      return record;
+    }) : read;
+    return readTurn(own, format, workedMs);
   });
 
   // The session dialog's list of past conversations (spec C-5), newest first.
@@ -2651,7 +3202,11 @@ app.whenReady().then(() => {
   const lastUsage = new Map<string, Usage>();
   const reading = (place: string, now: Usage): Usage => {
     // Within a window the percent never drops: keep this place's own high-water mark (in memory only).
-    const before = lastUsage.get(place);
+    // A conversation a /login moved counts for the account it is on now, not the one its file is named for.
+    const moves = [...loginMoves.values()];
+    const moved = (usage: Usage | undefined): Usage | undefined => usage?.claudeByAccount ? { ...usage, claudeByAccount: movedReadings(usage.claudeByAccount, moves) } : usage;
+    const before = moved(lastUsage.get(place));
+    now = moved(now)!;
     const merged: Usage = { ...before, ...now };
     for (const agent of usageLimitAgents) if (agent !== "claude" && before?.[agent] && now[agent]) merged[agent] = newerReading(before[agent], now[agent]!);
     const accounts = { ...before?.claudeByAccount, ...now.claudeByAccount };
@@ -2816,7 +3371,7 @@ app.whenReady().then(() => {
     [...sessions].some(([key, session]) => key.startsWith(`${localNodeId}::`) && !key.endsWith("::terminal") && sessionExecutor.get(key) === "claude" && session.state.kind === "ready");
   const askClaudeUsage = () => new Promise<void>((done) => {
     const launch = localLaunch(`claude -p --no-session-persistence --strict-mcp-config "/usage"`);
-    const child = spawn(launch.file, launch.args, { cwd: tmpdir(), env: sanitizedEnv(), shell: launch.shell, windowsHide: true });
+    const child = spawn(launch.file, launch.args, { cwd: tmpdir(), env: sanitizedRunEnv(), shell: launch.shell, windowsHide: true });
     let output = "";
     const timer = setTimeout(() => child.kill(), 60_000);
     child.stdout.on("data", (chunk: Buffer) => { output += chunk.toString("utf8"); });
@@ -2863,9 +3418,10 @@ app.whenReady().then(() => {
     async (_event, nodeId: string, repoWireId: string, allowed: boolean): Promise<ShareStatus> => {
       grants.set(nodeId, repoWireId, allowed);
       let openError: string | undefined;
-      // Drawing the connection is the whole gesture: it opens the endpoint
-      // if this node had none, and the last line going takes it away again.
-      // The tools follow either way, so there is nothing else to switch.
+      // The endpoint is every connected PC's, lines or none (the browser tools
+      // need it without a share): a line opens it if this node had none, and
+      // the last line going takes only the tools bridge away (syncBridge), the
+      // endpoint and its registrations staying. What it lists follows grants.
       // A share whose registration failed is retried too: drawing the line
       // again is the one gesture an operator would think to try.
       if (allowed && (!shares.has(nodeId) || registrationErrors.has(nodeId))) {
@@ -2888,18 +3444,11 @@ app.whenReady().then(() => {
           if (running.length > 0) shareChanged(nodeId, [], running);
         }
       }
-      else if (!allowed && grants.for(nodeId).size === 0) {
-        stopShare(nodeId);
-        // The PC keeps lepons and lepons-tools otherwise: a stable port and
-        // token nothing listens on now, which another account there could bind.
-        const node = requireNode(nodeId);
-        // Awaited (it is bounded) so the map shows the cut as in progress until it is done.
-        if (node.kind === "ssh") await unregisterAll(node);
-        // This PC's own agents too: otherwise /mcp lists a "lepons" that only
-        // ever fails to connect. Drawing a line again registers it afresh.
-        else await registerLocalMcp("", "", []);
+      else {
+        await syncBridge(nodeId);
+        // The last line gone: an outage still being shown is no share's any more; the retry goes on quietly.
+        if (grants.for(nodeId).size === 0 && shareOutages.delete(nodeId)) shareChanged(nodeId);
       }
-      else await syncBridge(nodeId);
       const status = shareStatusOf(nodeId);
       return openError !== undefined && !status.enabled ? { ...status, error: openError } : status;
     },
@@ -2947,7 +3496,14 @@ app.whenReady().then(() => {
    * With the share up, a reattached Claude older than it is offered the
    * reconnect instead.
    */
-  const onSessionState = (nodeId: string, key: string, state: SessionState, fresh: boolean): void => {
+  const onSessionState = (nodeId: string, key: string, state: SessionState, fresh: boolean, session: Session): void => {
+    // An ended session's approvals and the tabs it drove go with it -- not a reopened one's, on a late close of the old.
+    const current = sessions.get(key);
+    if (state.kind === "closed" && (current === undefined || current === session)) {
+      gate.endSession(key);
+      browser.endSession(key);
+      void desktop.endSession(key);
+    }
     const outage = shareOutages.get(nodeId);
     if (outage) {
       if (state.kind === "ready") {
@@ -2959,12 +3515,12 @@ app.whenReady().then(() => {
       shareChanged(nodeId);
       return;
     }
-    // A PC left alone at start (autoConnect off) still has lines drawn to it:
-    // its share opens with its first session, retried and told like any outage.
+    // Another PC's endpoint opens with its first session, lines or none (a PC
+    // with lines and autoConnect on opened at start). With lines it is retried
+    // and told like any outage; with none, quietly (beginOutage).
     const node = nodes.list().find((candidate) => candidate.id === nodeId);
-    if (state.kind === "ready" && node?.kind === "ssh" && node.autoConnect === false && grants.for(nodeId).size > 0 && !shares.has(nodeId)) {
-      shareOutages.set(nodeId, { since: Date.now(), attempts: 0, told: false });
-      shareChanged(nodeId);
+    if (state.kind === "ready" && node?.kind === "ssh" && !shares.has(nodeId)) {
+      if (beginOutage(shareOutages, nodeId, grants.for(nodeId).size > 0, Date.now())) shareChanged(nodeId);
       retryShareNow(nodeId);
       return;
     }
@@ -2991,9 +3547,9 @@ app.whenReady().then(() => {
       nodeId,
       setTimeout(() => {
         reopening.delete(nodeId);
-        // Nothing to put back if the operator has since cut the last line, or
-        // if something already reopened it.
-        if (grants.for(nodeId).size === 0 || shares.get(nodeId)?.tunnel !== undefined) {
+        // Nothing to put back if something already reopened it (a PC removed
+        // meanwhile had this timer cleared by stopShare).
+        if (shares.get(nodeId)?.tunnel !== undefined) {
           if (shareOutages.delete(nodeId)) shareChanged(nodeId);
           return;
         }
@@ -3020,7 +3576,12 @@ app.whenReady().then(() => {
   /** One failed try at putting a share back; whether to try again. */
   const keepTrying = (nodeId: string, reason: string | undefined): boolean => {
     const outage = shareOutages.get(nodeId);
-    if (!outage) return true;
+    // No outage: a PC with no lines, retried quietly -- but not after a refusal retrying only repeats (fail2ban).
+    if (!outage) {
+      const retry = quietRetry(reason, hasReadySession(nodeId));
+      console.log(`endpoint for ${nodeId} not up (${reason ?? "unknown"})${retry ? ", retrying" : ""}`);
+      return retry;
+    }
     const { retry, tell } = failedTry(outage, reason, Date.now(), hasReadySession(nodeId));
     shareChanged(nodeId);
     if (tell) void tellShareDown(nodeId, outage.reason, !retry);
@@ -3074,9 +3635,9 @@ app.whenReady().then(() => {
   const enabling = new Map<string, Promise<ShareStatus>>();
   const enableShareFor = (nodeId: string): Promise<ShareStatus> => joinRunning(enabling, nodeId, async () => {
     const status = await openShare(nodeId);
-    // The last line was cut while this was still dialling: stopShare found
+    // The PC was removed while this was still dialling: stopShare found
     // nothing open then, so it is closed now that there is.
-    if (!shares.has(nodeId) || grants.for(nodeId).size > 0) return status;
+    if (!shares.has(nodeId) || nodes.list().some((node) => node.id === nodeId)) return status;
     stopShare(nodeId);
     return shareStatusOf(nodeId);
   });
@@ -3091,6 +3652,12 @@ app.whenReady().then(() => {
     const endpoint = await startMcpEndpoint(buildCatalog(nodeId), delegationHub(nodeId), {
       token: tokens.for(nodeId),
       ...(node.kind === "local" ? { port: wanted } : {}),
+    }, {
+      nodeId,
+      aiSessions: () => [...sessions].filter(([, session]) => session.state.kind === "ready").map(([key]) => key),
+      browser,
+      // This PC's screen only: a remote PC's endpoint never lists desktop_* tools.
+      ...(nodeId === localNodeId && desktopSupported ? { desktop } : {}),
     });
 
     if (node.kind === "local") {
@@ -3106,7 +3673,8 @@ app.whenReady().then(() => {
       // still looks like a live one to everything that asks, including the
       // retry's own "is this already open" check.
       closeShare(nodeId);
-      shareOutages.set(nodeId, { since: Date.now(), attempts: 0, told: false });
+      // With no lines, no outage: retried quietly (keepTrying).
+      beginOutage(shareOutages, nodeId, grants.for(nodeId).size > 0, Date.now());
       shareChanged(nodeId);
       reopenLater(nodeId);
     });
@@ -3138,8 +3706,9 @@ app.whenReady().then(() => {
   // timeout, and one sleeping laptop should not hold up the others.
   grants.prune(new Set(nodes.list().map((node) => node.id)), new Set(candidateRepos().map((repo) => repo.wireId)));
   for (const node of nodes.list()) {
-    // A PC set not to connect at start is left alone until a session there is up; see onSessionState.
-    if (grants.for(node.id).size === 0 || (node.kind === "ssh" && node.autoConnect === false)) continue;
+    // This PC's endpoint always opens. Another PC set not to connect at start, or one with no line to put back, is
+    // left alone until a session there is up; see onSessionState.
+    if (node.kind === "ssh" && (grants.for(node.id).size === 0 || node.autoConnect === false)) continue;
     restoring.set(node.id, enableShareFor(node.id).then((status) => {
       // Back after Lepons itself was away: a Claude left running there in
       // tmux lost its lepons server meanwhile -- see staleClaudeSessions.
@@ -3248,9 +3817,11 @@ app.whenReady().then(() => {
    */
   const downloadNodeFile = async (nodeId: string, path: string): Promise<string | undefined> => {
     const node = requireNode(nodeId);
+    let dir: string;
+    try { dir = app.getPath("downloads"); } catch { dir = app.getPath("home"); }
     const picked = await dialog.showSaveDialog({
       title: t("files.download"),
-      defaultPath: join(app.getPath("downloads"), path.split(/[\\/]/).pop() ?? "file"),
+      defaultPath: join(dir,path.split(/[\\/]/).pop() ?? "file"),
     });
     if (picked.canceled || !picked.filePath) return undefined;
     return machineOf(node).saveCopy(path, picked.filePath);
@@ -3312,7 +3883,7 @@ app.whenReady().then(() => {
       : [];
     const groups: MenuItemConstructorOptions[][] = [
       root && !root.worktree ? [{ label: t("worktree.add"), click: rail("worktree") }, { label: t("compare.menu"), click: rail("compare") }] : [],
-      root ? [{ label: t("rail.openTerminal"), click: rail("terminal") }] : [],
+      root ? [{ label: t("rail.openTerminal"), click: rail("terminal") }, { label: t("changes.tab"), click: rail("changes") }] : [],
       isDirectory
         ? [{ label: t("files.newFile"), click: send("newFile") }, { label: t("files.newFolder"), click: send("newFolder") }, ...reveal]
         : [
@@ -3780,18 +4351,45 @@ app.whenReady().then(() => {
       const key = await ensureKeyReady(draft);
       if (!key.ok) return { ok: false, error: key.reason };
 
-      if (password !== undefined && password !== "") {
-        const authorized = await authorizeWithPassword(draft, password);
-        if (authorized !== undefined) return { ok: false, error: authorized, needsPassword: true };
+      // The key first; the password only when the key is refused, then the key again (see keyFirst).
+      const held: { session?: Client; line?: string } = {};
+      const first = await keyFirst<CapabilityResult, { ok: false; error: string; needsPassword?: true }>(
+        (patient) => probeCapabilities({ ...sshOptions(draft), ...(patient ? { readyTimeoutMs: 15_000 } : {}) }),
+        password,
+        async (typed) => {
+          const done = await authorizeWithPassword(draft, typed);
+          if (done.ok) Object.assign(held, { session: done.session, line: done.line });
+          return done;
+        },
+      );
+      const { installed, failed } = first;
+      let { probe } = first;
+      // Put in and still refused: why, over the same session, and fixed where it can be.
+      let repair: Awaited<ReturnType<typeof repairKey>> | undefined;
+      try {
+        if (!probe.ok && probe.reason === "auth_failed" && held.session && held.line && password) {
+          repair = await repairKey(window, held.session, password, held.line, resolved.identity, () => probeCapabilities({ ...sshOptions(draft), readyTimeoutMs: 15_000 }));
+          probe = repair.probe ?? probe;
+        }
+      } finally {
+        held.session?.end();
       }
-
-      const probe = await probeCapabilities(sshOptions(draft));
       if (!probe.ok) {
+        if (failed) return { ok: false, error: failed.error, ...(failed.needsPassword ? { needsPassword: true } : {}) };
+        if (repair?.left) return { ok: false, error: repair.left };
+        // Nothing answered: what to switch on at that PC, for its OS when known (an earlier connection, or its banner).
+        const kind = failureKind(probe.reason);
+        const { host, port } = resolved.identity;
+        if ((kind === "sshdOff" || kind === "noAnswer") && !localNetworkSuspect(probe.reason, host, process.platform)) {
+          const known = nodes.list().find((node) => node.id === trimmed);
+          const os = known?.kind === "ssh" && known.windows ? "win32" : bannerOs((await readBanner(host, port)) ?? "");
+          const errno = probe.detail && probe.detail !== "connection closed" ? `\n(${probe.detail})` : "";
+          return { ok: false, error: `${t(`setup.${kind}`, { host, port: String(port) })}${errno}`, setup: os ? { os } : {} };
+        }
+        // Not in yet: the one step a password can do. Put in and still refused: the server's setting, said as such.
         return {
           ok: false,
-          error: connectHint(probe.reason, probe.detail, resolved.identity.host, resolved.identity.port),
-          // The key is not on the node yet: the one step a password can do.
-          ...(probe.reason === "auth_failed" ? { needsPassword: true } : {}),
+          ...authError({ stage: "key", reason: probe.reason, installed: installed !== undefined, output: installed }, probe.detail, resolved.identity.host, resolved.identity.port),
         };
       }
 
@@ -3816,6 +4414,7 @@ app.whenReady().then(() => {
         tmux: probe.capabilities.tmux,
         agentVersions: probe.capabilities.agentVersions,
         ...(probe.shellRead ? {} : { shellUnread: true }),
+        ...(repair?.fixed.length ? { repaired: [t("keyFix.fixed"), ...repair.fixed.map((cause) => `• ${causeText(cause)}`)].join("\n") } : {}),
       };
     },
   );
@@ -3980,8 +4579,9 @@ app.whenReady().then(() => {
     for (const consumer of nodes.list()) {
       if (!grants.for(consumer.id).has(wireId)) continue;
       grants.set(consumer.id, wireId, false);
-      if (grants.for(consumer.id).size === 0) stopShare(consumer.id);
-      else void syncBridge(consumer.id);
+      // The endpoint stays (setGrant); only the bridge, and an outage shown, follow grants.
+      void syncBridge(consumer.id);
+      if (grants.for(consumer.id).size === 0 && shareOutages.delete(consumer.id)) shareChanged(consumer.id);
     }
   };
 
@@ -3994,6 +4594,7 @@ app.whenReady().then(() => {
         session.close();
         sessions.delete(key);
         sessionExecutor.delete(key);
+        sessionOpenedAt.delete(key);
       }
     }
     // Its share too: left open it outlived the machine until quit, and a
@@ -4004,6 +4605,7 @@ app.whenReady().then(() => {
     const leaving = requireNode(id);
     if (leaving.kind === "ssh") void unregisterAll(leaving);
     stopShare(id);
+    void paneBrowser?.forgetNode(id);
     // Everything it offered, agent data too: that has no folder entry, so its
     // grant stayed -- holding the reader's share open with nothing behind it,
     // and drawing the line again by itself when the machine was added back.
@@ -4050,6 +4652,7 @@ app.whenReady().then(() => {
         sessions.get(key)?.close();
         sessions.delete(key);
         sessionExecutor.delete(key);
+        sessionOpenedAt.delete(key);
       }
       revokeGrantsOn(wireRepoId(nodeId, repo.path));
     }
@@ -4060,7 +4663,7 @@ app.whenReady().then(() => {
 
   /** Git where the folder is: argument arrays here, quoted POSIX lines over SSH. */
   const worktreeHost = (node: NodeConfig): WorktreeHost =>
-    node.kind === "local" ? localHost : remoteHost((command) => machineOf(node).run(command));
+    node.kind === "local" ? localHost : remoteHost((command, timeoutMs, stdin) => machineOf(node).run(command, { timeoutMs, stdin }));
   const worktreeOf = (nodeId: string, repoId: string) => {
     const node = requireNode(nodeId);
     const repo = node.repos.find((candidate) => candidate.id === repoId);
@@ -4068,8 +4671,17 @@ app.whenReady().then(() => {
     const original = worktree && node.repos.find((candidate) => candidate.id === worktree.of);
     return repo && worktree && original ? { node, repo, worktree, original } : undefined;
   };
-  const worktreeSay = (window: BrowserWindow | undefined, reason: string, detail?: string, values?: Record<string, string>) =>
-    appDialog(window, { type: reason === "failed" ? "error" : "info", message: t(`worktree.${reason}`, values), ...(detail ? { detail } : {}) });
+  /** `at`: the folder whose terminal a "no git" gets its [git 설치] for; the renderer types the line there. */
+  const worktreeSay = async (window: BrowserWindow | undefined, reason: string, detail?: string, values?: Record<string, string>, at?: [nodeId: string, repoId: string]) => {
+    const install = reason === "no_git" && at !== undefined && window !== undefined;
+    const { response } = await appDialog(window, {
+      type: reason === "failed" ? "error" : "info",
+      message: t(`worktree.${reason}`, values),
+      ...(detail ? { detail } : {}),
+      ...(install ? { buttons: [t("changes.installGit"), t("common.close")], defaultId: 0, cancelId: 1 } : {}),
+    });
+    if (install && response === 0 && !window.isDestroyed()) window.webContents.send(channels.repoAction, "installGit", ...at);
+  };
 
   /**
    * The conversation an agent is having in `from`, made one it can continue in
@@ -4101,6 +4713,8 @@ app.whenReady().then(() => {
     const host = worktreeHost(node);
     const ask = { folder: original.path, home: node.home, task: task.trim(), taken: node.repos.map((repo) => repo.path) };
     let made = await addWorktree(host, ask);
+    // As gitChanges: a git installed since the app started is found once PATH is re-read.
+    if (!made.ok && made.reason === "no_git" && node.kind === "local" && await refreshWindowsPath()) made = await addWorktree(host, ask);
     if (!made.ok && made.reason === "not_repo") {
       const { response } = await appDialog(window, {
         type: "question",
@@ -4112,10 +4726,10 @@ app.whenReady().then(() => {
       });
       if (response !== 0) return undefined;
       const started = await startRepo(host.git, original.path);
-      if (!started.ok) return void (await worktreeSay(window, started.reason, started.detail));
+      if (!started.ok) return void (await worktreeSay(window, started.reason, started.detail, undefined, [nodeId, repoId]));
       made = await addWorktree(host, ask);
     }
-    if (!made.ok) return void (await worktreeSay(window, made.reason, made.detail));
+    if (!made.ok) return void (await worktreeSay(window, made.reason, made.detail, undefined, [nodeId, repoId]));
     const worktree: RepoConfig = { id: made.path, label: task.trim() || made.slug, path: made.path, worktree: { of: original.id, branch: made.branch, base: made.base } };
     const fresh = requireNode(nodeId);
     nodes.save({ ...fresh, repos: [...fresh.repos, worktree] });
@@ -4139,6 +4753,7 @@ app.whenReady().then(() => {
       sessions.get(key)?.close();
       sessions.delete(key);
       sessionExecutor.delete(key);
+      sessionOpenedAt.delete(key);
       survivesDisconnect.delete(key);
     }
     const git = worktreeHost(node).git;
@@ -4238,6 +4853,192 @@ app.whenReady().then(() => {
     const found = worktreeOf(nodeId, repoId);
     const left = found && (await pendingWork(worktreeHost(found.node).git, found.repo.path, found.worktree.base));
     return left ? left.commits + left.files : null;
+  });
+
+  // --- the changes tab: git status, diff and writes for one folder ---
+
+  /**
+   * The Git tab's own pool, as the workflow view holds probePool: held while any of its handlers runs and closed when
+   * the last one ends, so the dozens of reads of one refresh (its three calls side by side) share one connection.
+   */
+  const gitPool = new ProbePool();
+  let gitPoolHolds = 0;
+  const holdingGitPool = async <T,>(work: () => Promise<T>): Promise<T> => {
+    if (gitPoolHolds++ === 0) gitPool.start();
+    try { return await work(); } finally { if (--gitPoolHolds === 0) gitPool.stop(); }
+  };
+  /**
+   * Reads where the folder is. Another PC goes over a connection already open; with `dial`, something the operator
+   * did (a click, ⟳, retry, an action), over gitPool when none is, which only dials inside holdingGitPool. A tab
+   * restored or shown, and the badge, never dial.
+   */
+  const gitReader = (node: NodeConfig, dial: boolean): GitRead => node.kind === "local" ? localRead : remoteRead(async (line) => {
+    try {
+      return (await sharedRun.run(node.id, sshOptions(node), line)) ?? (dial ? await gitPool.run(node.id, sshOptions(node), line) : undefined);
+    } catch {
+      return undefined;   // sshOptions throws on a destination it cannot resolve: not reached
+    }
+  });
+  /** The renderer's ids as a known folder; anything else is no folder. */
+  const gitFolder = (nodeId: unknown, repoId: unknown): { node: NodeConfig; repo: RepoConfig } | undefined => {
+    if (typeof nodeId !== "string" || typeof repoId !== "string") return undefined;
+    const node = nodes.list().find((candidate) => candidate.id === nodeId);
+    const repo = node?.repos.find((candidate) => candidate.id === repoId);
+    return node && repo ? { node, repo } : undefined;
+  };
+  /** Checked paths from the renderer: strings only, no more than the tab can list. */
+  const pathList = (value: unknown): string[] | undefined =>
+    Array.isArray(value) && value.length <= LIST_CAP && value.every((item) => typeof item === "string" && item.length <= 4096) ? (value as string[]) : undefined;
+  const noFolder = { ok: false, reason: "failed" } as const;
+  /** Work on another PC throws when sshOptions cannot resolve its destination: not reached, never a rejected call. */
+  const unthrown = async <T,>(work: () => Promise<T>, fallback: T): Promise<T> => {
+    try { return await work(); } catch { return fallback; }
+  };
+  const unreached = { ok: false, reason: "unreachable" } as const;
+
+  ipcMain.handle(channels.gitChanges, async (_event, nodeId: unknown, repoId: unknown, dial: unknown): Promise<GitChanges> => {
+    const found = gitFolder(nodeId, repoId);
+    if (!found) return unreached;
+    const read = () => holdingGitPool(() => readChanges(gitReader(found.node, dial === true), found.repo.path, { base: found.repo.worktree?.base }));
+    const got = await read();
+    // git installed while Lepons runs ([git 설치], then ⟳) is on this PC's PATH only once it is re-read (Windows).
+    return !got.ok && got.reason === "no_git" && found.node.kind === "local" && await refreshWindowsPath() ? read() : got;
+  });
+  ipcMain.handle(channels.gitBadge, async (_event, nodeId: unknown, repoId: unknown): Promise<number | null> => {
+    const found = gitFolder(nodeId, repoId);
+    return found ? badgeCount(gitReader(found.node, false), found.repo.path) : null;
+  });
+  // A worktree's own branch has no upstream of its own; it goes back through 반영, not push and pull.
+  ipcMain.handle(channels.gitFetch, async (_event, nodeId: unknown, repoId: unknown): Promise<boolean> => {
+    const found = gitFolder(nodeId, repoId);
+    return found && !found.repo.worktree ? unthrown(() => fetchOnce(worktreeHost(found.node).git, found.repo.path), false) : false;
+  });
+  ipcMain.handle(channels.gitPush, async (_event, nodeId: unknown, repoId: unknown): Promise<GitDone> => {
+    const found = gitFolder(nodeId, repoId);
+    return found && !found.repo.worktree ? unthrown(() => pushChanges(worktreeHost(found.node).git, { folder: found.repo.path }), unreached) : noFolder;
+  });
+  ipcMain.handle(channels.gitPull, async (_event, nodeId: unknown, repoId: unknown): Promise<GitDone> => {
+    const found = gitFolder(nodeId, repoId);
+    return found && !found.repo.worktree ? unthrown(() => pullChanges(worktreeHost(found.node).git, { folder: found.repo.path }), unreached) : noFolder;
+  });
+  ipcMain.handle(channels.gitCommit, async (_event, nodeId: unknown, repoId: unknown, message: unknown, checked: unknown): Promise<GitDone> => {
+    const found = gitFolder(nodeId, repoId);
+    const paths = pathList(checked);
+    // A NUL cannot ride an argument: execFile throws on it.
+    if (!found || !paths || typeof message !== "string" || message.trim() === "" || message.length > 64 * 1024 || message.includes("\0")) return noFolder;
+    return unthrown(() => holdingGitPool(() => commitChanges(gitReader(found.node, true), worktreeHost(found.node).git, { folder: found.repo.path, message, checked: paths })), unreached);
+  });
+  // discardFile acts only on a path a fresh status lists, so the renderer cannot name any other file.
+  ipcMain.handle(channels.gitDiscard, async (_event, nodeId: unknown, repoId: unknown, path: unknown): Promise<GitDone> => {
+    const found = gitFolder(nodeId, repoId);
+    if (!found || typeof path !== "string" || path === "") return noFolder;
+    const { node, repo } = found;
+    return unthrown(() => holdingGitPool(() => discardFile(gitReader(node, true), worktreeHost(node).git, { folder: repo.path, path, trash: node.kind === "local" ? trash : undefined })), unreached);
+  });
+  ipcMain.handle(channels.gitDraft, async (_event, nodeId: unknown, repoId: unknown, checked: unknown): Promise<GitDraft> => {
+    const found = gitFolder(nodeId, repoId);
+    const paths = pathList(checked);
+    if (!found || !paths) return { ok: false, detail: "" };
+    const { node, repo } = found;
+    return unthrown(async (): Promise<GitDraft> => {
+      const read = gitReader(node, true);
+      const set = await holdingGitPool(() => draftSet(read, repo.path, paths));
+      if (!set) return { ok: false, detail: "" };
+      let answer: string | undefined;
+      let detail = "";
+      const prompt = draftPrompt(currentLocale());
+      if (node.kind === "local") answer = await askHaiku(prompt, await draftInput(read, set), await delegateAccountEnv(node));
+      else {
+        const ran = await machineOf(node).run(draftLine(set, prompt), { login: true, timeoutMs: 90_000 });
+        // Only what claude printed counts: a login profile's lines come before the marker. Without it, claude never ran (cd failed).
+        const after = ran && afterDraftMark(ran.output);
+        const lines = (after ?? ran?.output ?? "").trim().split("\n");
+        detail = ((after !== undefined ? lines[0] : lines.at(-1)) ?? "").trim();
+        // claude saying nothing, or a non-zero exit, is no draft.
+        if (ran && ran.code === 0 && !ran.timedOut && after !== undefined) answer = after;
+      }
+      const text = answer === undefined ? "" : cleanDraft(answer);
+      return text !== "" ? { ok: true, text } : { ok: false, detail };
+    }, { ok: false, detail: "" });
+  });
+  ipcMain.handle(channels.gitAuthor, async (_event, nodeId: unknown, repoId: unknown, dial: unknown): Promise<GitAuthor | null> => {
+    const found = gitFolder(nodeId, repoId);
+    return found ? holdingGitPool(() => readAuthor(gitReader(found.node, dial === true), found.repo.path)) : null;
+  });
+  ipcMain.handle(channels.gitSetAuthor, async (_event, nodeId: unknown, repoId: unknown, name: unknown, email: unknown): Promise<GitDone> => {
+    const found = gitFolder(nodeId, repoId);
+    if (!found || typeof name !== "string" || typeof email !== "string" || name.length > 512 || email.length > 512) return noFolder;
+    return unthrown(() => setAuthor(worktreeHost(found.node).git, { folder: found.repo.path, name, email }), unreached);
+  });
+  ipcMain.handle(channels.gitStart, async (event, nodeId: unknown, repoId: unknown): Promise<GitDone> => {
+    const found = gitFolder(nodeId, repoId);
+    if (!found) return noFolder;
+    return unthrown(async (): Promise<GitDone> => {
+      // Only a folder outside any repository: startRepo's add -A would commit a repository's secrets (only .env is left out).
+      const inside = await holdingGitPool(() => gitReader(found.node, true)(found.repo.path, [...PANEL_FLAGS, "rev-parse", "--show-toplevel"]));
+      if (inside === undefined) return unreached;
+      if (inside.code === 0) return noFolder;
+      if (inside.code === 127) return { ok: false, reason: "no_git" };
+      const window = BrowserWindow.fromWebContents(event.sender) ?? undefined;
+      const { response } = await appDialog(window, {
+        type: "question",
+        message: t("worktree.askInit", { name: found.repo.label }),
+        detail: t("worktree.askInitDetail"),
+        buttons: [t("worktree.init"), t("common.cancel")],
+        defaultId: 0,
+        cancelId: 1,
+      });
+      if (response !== 0) return { ok: false, reason: "cancelled" };
+      return startRepo(worktreeHost(found.node).git, found.repo.path);
+    }, unreached);
+  });
+  ipcMain.handle(channels.gitBranches, async (_event, nodeId: unknown, repoId: unknown, dial: unknown): Promise<GitBranches> => {
+    const found = gitFolder(nodeId, repoId);
+    return found ? holdingGitPool(() => readBranches(gitReader(found.node, dial === true), found.repo.path)) : unreached;
+  });
+  ipcMain.handle(channels.gitWorktrees, async (_event, nodeId: unknown, repoId: unknown, dial: unknown): Promise<GitWorktreeRow[] | null> => {
+    const found = gitFolder(nodeId, repoId);
+    if (!found || found.repo.worktree) return null;
+    const { node, repo } = found;
+    const read = gitReader(node, dial === true);
+    return holdingGitPool(async () => {
+      const listed = await readWorktrees(read, repo.path);
+      if (!listed) return null;
+      const rows: GitWorktreeRow[] = [];
+      // One at a time, as each was one connection before gitPool; the channels share it now.
+      for (const entry of listed.filter((each) => !each.current)) {
+        const own = node.repos.find((r) => r.worktree?.of === repo.id && within(r.path, entry.path));
+        const pending = own?.worktree && (await pendingWork(readAsGit(read), own.path, own.worktree.base));
+        rows.push(own ? { ...entry, repoId: own.id, ...(pending && { pending }) } : entry);
+      }
+      return rows;
+    });
+  });
+  /**
+   * The folder a branch write may act in: never a worktree's (its branch is the worktree's own). The name is the
+   * renderer's: a string git can take as an argument. Whether the folder's AI is working is the renderer's to check:
+   * main knows moods only from the window's own snapshot, never fresher than the click.
+   */
+  const branchFolder = (nodeId: unknown, repoId: unknown, name: unknown) => {
+    const found = gitFolder(nodeId, repoId);
+    const named = typeof name === "string" && name.length >= 1 && name.length <= 255 && !name.includes("\0");
+    return found && !found.repo.worktree && named ? { ...found, name } : undefined;
+  };
+  ipcMain.handle(channels.gitSwitch, async (_event, nodeId: unknown, repoId: unknown, branch: unknown): Promise<GitDone> => {
+    const found = branchFolder(nodeId, repoId, branch);
+    if (!found) return noFolder;
+    return unthrown(() => holdingGitPool(() => switchBranch(gitReader(found.node, true), worktreeHost(found.node).git, { folder: found.repo.path, branch: found.name })), unreached);
+  });
+  ipcMain.handle(channels.gitCreateBranch, async (_event, nodeId: unknown, repoId: unknown, name: unknown): Promise<GitDone> => {
+    const found = branchFolder(nodeId, repoId, name);
+    if (!found) return noFolder;
+    return unthrown(() => holdingGitPool(() => createBranch(gitReader(found.node, true), worktreeHost(found.node).git, { folder: found.repo.path, name: found.name })), unreached);
+  });
+  // The question was the renderer's; -d and the merged check are the guard here.
+  ipcMain.handle(channels.gitDeleteBranch, async (_event, nodeId: unknown, repoId: unknown, branch: unknown): Promise<GitDone> => {
+    const found = branchFolder(nodeId, repoId, branch);
+    if (!found) return noFolder;
+    return unthrown(() => holdingGitPool(() => deleteBranch(gitReader(found.node, true), worktreeHost(found.node).git, { folder: found.repo.path, branch: found.name })), unreached);
   });
 
   /** Once a run per PC: worktrees removed outside Lepons leave the list. This PC at start, another at its first session. */
@@ -4434,7 +5235,14 @@ app.whenReady().then(() => {
     }
     if (launch === "unreachable") return launch;
     claudeAccountOf.set(key, account);
-    if (!window.isDestroyed()) window.webContents.send(channels.sessionAccount, key, agent, account);
+    // A tmux session reattached is the same process: its start, and a /login in it since, stand.
+    if (agent === "claude" && !(mayReattach && !moving && claudeLaunched.has(key))) {
+      claudeLaunched.set(key, { id: account, at: Date.now() });
+      claudeDirectOf.delete(key);
+      // Back on the account a /login moved it off: its file is its own again.
+      if (loginMoves.get(key)?.from === account) loginMoves.delete(key);
+    }
+    if (!window.isDestroyed()) window.webContents.send(channels.sessionAccount, key, agent, account, agent === "claude" ? claudeDirectOf.get(key) : undefined);
     return launch;
   };
   /** Lepons' MCP server for a login's own config folder, as a file it is started with; none while the PC shares nothing. */
@@ -4442,7 +5250,7 @@ app.whenReady().then(() => {
     const share = shares.get(node.id);
     const port = node.kind === "local" ? share?.endpoint.port : share?.tunnel?.remotePort;
     if (!share || port === undefined) return undefined;
-    const body = JSON.stringify({ mcpServers: { lepons: { type: "http", url: `http://127.0.0.1:${port}/`, headers: { Authorization: `Bearer ${share.endpoint.token}` } } } });
+    const body = JSON.stringify({ mcpServers: { lepons: { type: "http", url: `http://127.0.0.1:${port}/`, headers: { Authorization: `Bearer ${share.endpoint.token}`, [SESSION_HEADER]: `\${${SESSION_VARIABLE}}` } } } });
     const file = `${dir}${node.kind === "local" ? sep : "/"}lepons-mcp.json`;
     if (node.kind === "local") {
       try {
@@ -4615,9 +5423,14 @@ app.whenReady().then(() => {
     }
     // A bot's preamble goes only to an AI started now: over tmux an open may reattach one already running.
     if (bot !== undefined && firstPrompt && !fresh && node.kind === "ssh" && node.useTmux) {
-      const there = await machineOf(node).run(`tmux has-session -t ${posixQuote(`=${tmuxSessionName(tmuxScope(key, node.agent))}`)}`, { login: true }).catch(() => undefined);
+      const there = await machineOf(node).run(`tmux has-session -t ${posixQuote(`=${tmuxSessionName(tmuxScope(key, node.agent))}`)}`, { login: true, timeoutMs: probeTimeoutMs }).catch(() => undefined);
       if (!there || there.timedOut || there.code === 0) firstPrompt = undefined;
     }
+    // An AI this open attaches to again (after an app restart, say) was already at work: its talk is this session's (openedStamp).
+    // Asked only when this AI is new to the key: a reconnect keeps its stamp.
+    const reattached = await (!plain && bot === undefined && !fresh && !replace && node.kind === "ssh" && node.useTmux && sessionOpenedAt.get(key)?.agent !== node.agent
+      ? machineOf(node).run(`tmux has-session -t ${posixQuote(`=${tmuxSessionName(tmuxScope(key, node.agent))}`)}`, { login: true, timeoutMs: probeTimeoutMs }).then((there) => there !== undefined && !there.timedOut && there.code === 0, () => false)
+      : Promise.resolve(false));
     const repo = repoId === null ? undefined : node.repos.find((r) => r.id === repoId);
     // The CLI is brought up to date by the first session each machine gets
     // after Lepons starts -- "once per power-on" -- not on every launch.
@@ -4631,6 +5444,7 @@ app.whenReady().then(() => {
     const { session, survives } = buildSession(node, key, cwd, cols, rows, launch, update, plain, bypass === true || bot !== undefined, repo?.label, bot !== undefined);
     sessions.set(key, session);
     sessionExecutor.set(key, plain ? "shell" : node.agent);
+    sessionOpenedAt.set(key, openedStamp(sessionOpenedAt.get(key), plain ? "shell" : node.agent, reattached, Date.now()));
     const screen = { ring: new OutputRing(), cols, rows };
     screens.set(key, screen);
     if (survives) survivesDisconnect.add(key);
@@ -4711,7 +5525,7 @@ app.whenReady().then(() => {
         agentWatch.delete(key);
         setAgentGone(key, false);
       }
-      onSessionState(nodeId, key, state, fresh);
+      onSessionState(nodeId, key, state, fresh, session);
     });
     // Antigravity forks only from inside the conversation, so it is told to
     // once its screen is up. Not where tmux may have reattached a running
@@ -4776,7 +5590,10 @@ app.whenReady().then(() => {
   //
   // Only sessions whose work survives a disconnect are closed; without tmux
   // this would kill what was running rather than park it.
-  const awayGraceMinutes = 120;
+  //
+  // How long is a setting (자리를 오래 비우면 원격 연결 닫기), off until picked:
+  // read when the countdown starts, so off never starts one.
+  const awayStore = new TextMapStore(join(userData, "away-close.json"));
   let awayTimer: NodeJS.Timeout | undefined;
 
   const park = (why: string) => {
@@ -4790,11 +5607,12 @@ app.whenReady().then(() => {
     }
   };
   const startAwayCountdown = (why: string) => {
-    if (awayTimer) return;
+    const minutes = awayCloseMinutes(awayStore.get("after"));
+    if (awayTimer || minutes === 0) return;
     awayTimer = setTimeout(() => {
       awayTimer = undefined;
-      park(why);
-    }, awayGraceMinutes * 60_000);
+      park(`${why} for ${minutes} min`);
+    }, minutes * 60_000);
     awayTimer.unref();
   };
   const cancelAwayCountdown = () => {
@@ -4803,8 +5621,8 @@ app.whenReady().then(() => {
     awayTimer = undefined;
   };
 
-  powerMonitor.on("lock-screen", () => startAwayCountdown("locked for 2h"));
-  powerMonitor.on("suspend", () => startAwayCountdown("suspended for 2h"));
+  powerMonitor.on("lock-screen", () => startAwayCountdown("locked"));
+  powerMonitor.on("suspend", () => startAwayCountdown("suspended"));
   powerMonitor.on("unlock-screen", cancelAwayCountdown);
   powerMonitor.on("resume", cancelAwayCountdown);
   // A remote session in tmux keeps its scrollback in tmux: the pane's scrollbar asks where its view is, and moves it.
@@ -5192,6 +6010,11 @@ app.whenReady().then(() => {
       ...(more?.worktree === true ? [{ label: t("worktree.add"), click: send("worktree") }] : []),
     ];
     Menu.buildFromTemplate([
+      ...(more?.link === true ? [
+        { label: t("web.openInPane"), click: send("linkPane") },
+        { label: t("web.external"), click: send("linkOut") },
+        { type: "separator" as const },
+      ] : []),
       { label: t("files.copy"), enabled: canCopy === true, click: send("copy") },
       { label: t("files.paste"), click: send("paste") },
       ...(below.length > 0 ? [{ type: "separator" as const }, ...below] : []),
@@ -5318,6 +6141,8 @@ app.whenReady().then(() => {
   });
   // The duck goes with the cockpit: left open, it alone would keep the app running.
   window.on("closed", () => petWindow?.destroy());
+  // And so does the desktop bar, with the driver it stands for.
+  window.on("closed", () => void desktop.off());
 
   const choosePet = (theme: string | undefined) => {
     petPrefs = { ...petPrefs, theme };
@@ -5362,6 +6187,18 @@ app.whenReady().then(() => {
 
   // Lepons writes no log of its own; this is where Electron's would go.
   const logsDir = app.getPath("logs");
+  // PowerShell takes seconds to answer, so it is asked at start and after each allow or disallow, not per settings read.
+  let sshNow = process.platform === "win32" ? sshStatus() : undefined;
+  // An older version's allow is open on Public networks too: asked about once per version, never changed unasked.
+  if (process.platform === "win32") {
+    const upgradeAsked = new TextMapStore(join(userData, "allow-upgrade.json"));
+    window.webContents.once("did-finish-load", () => void (async () => {
+      if (upgradeAsked.get("version") === app.getVersion()) return;
+      if (!(await sshNow)?.oldRule && !(await oldSshdEdit())) return;
+      upgradeAsked.set("version", app.getVersion());
+      if (await upgradeAllow(window)) sshNow = sshStatus();
+    })().catch(() => undefined));
+  }
   ipcMain.handle(channels.settingsInfo, async (): Promise<SettingsInfo> => ({
     version: app.getVersion(),
     platform: process.platform,
@@ -5369,6 +6206,8 @@ app.whenReady().then(() => {
     petTheme: petPrefs.theme,
     pets: (await listPets(petsDir).catch(() => [])).map(({ id, name }) => ({ id, name })),
     logsDir,
+    awayClose: awayClose(awayStore.get("after")),
+    ...(await sshInfo(sshNow)),
   }));
   // A remote PC gets the probe a newly added one gets, in one SSH round:
   // which agents are there, then each installed one's sign-in.
@@ -5444,8 +6283,11 @@ app.whenReady().then(() => {
       case "disconnect": void disconnectAll(window); break;
       case "disconnectPc": if (value) void disconnectAll(window, value); break;
       case "checkUpdate": void reportUpdate(window); break;
-      case "allowOn": void allowConnections(window, true); break;
-      case "allowOff": void allowConnections(window, false); break;
+      // Over, whatever came of it: the settings window reads the switch's state again.
+      case "allowOn": case "allowOff": void allowConnections(window, action === "allowOn").catch(() => false).then((guide) => {
+        sshNow = sshStatus();
+        if (!window.isDestroyed()) event.sender.send(channels.powerAction, "allow", guide ? "guide" : undefined);
+      }); break;
       case "copyKey": void copyMyKey(window); break;
       case "phoneMenu": {
         const [x, y] = (value ?? "").split(",").map(Number);
@@ -5462,6 +6304,10 @@ app.whenReady().then(() => {
       case "petDelete": void deletePet(event, value ?? ""); break;
       case "petOpenFolder": void mkdir(petsDir, { recursive: true }).then(() => shell.openPath(petsDir)); break;
       case "openLogs": void mkdir(logsDir, { recursive: true }).then(() => shell.openPath(logsDir)); break;
+      case "awayClose":
+        awayStore.set("after", awayClose(value));
+        if (awayClose(value) === "off") cancelAwayCountdown();
+        break;
     }
   });
 
@@ -5493,6 +6339,7 @@ app.whenReady().then(() => {
     sessions.get(key)?.close();
     sessions.delete(key);
     sessionExecutor.delete(key);
+    sessionOpenedAt.delete(key);
     survivesDisconnect.delete(key);
     return told;
   };
@@ -5639,6 +6486,8 @@ app.whenReady().then(() => {
       fresh: form.fresh === true,
       jobs: Array.isArray(form.jobs) ? form.jobs.map((job) => ({ ...(typeof job?.id === "string" ? { id: job.id } : {}), when: String(job?.when ?? ""), instructions: String(job?.instructions ?? "") })) : [],
       ...(Array.isArray(form.linked) ? { linked: form.linked.map(String) } : {}),
+      ...(form.browser !== undefined ? { browser: form.browser === true } : {}),
+      ...(form.desktop !== undefined ? { desktop: form.desktop === true } : {}),
     }, form.id ? String(form.id) : undefined);
     return saved.ok ? { ok: true } : saved;
   });
@@ -5691,7 +6540,7 @@ app.whenReady().then(() => {
       const launch = localLaunch("codex cloud list --json --limit 20");
       // POSIX: its own process group, so the shell wrapper and codex under it go together on a timeout.
       const windows = process.platform === "win32";
-      const child = spawn(launch.file, launch.args, { cwd: tmpdir(), env: sanitizedEnv(), shell: launch.shell, windowsHide: true, detached: !windows });
+      const child = spawn(launch.file, launch.args, { cwd: tmpdir(), env: sanitizedRunEnv(), shell: launch.shell, windowsHide: true, detached: !windows });
       let output = "";
       let settled = false;
       const settle = (result: { ok: true; tasks: CodexCloudTask[] } | { ok: false; error: string }) => {

@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 
-import { cutOff, livePins, looksOffline, pinKey, savedPins } from "./pins.ts";
+import { cutOff, livePins, looksOffline, pinKey, reattaches, savedPins } from "./pins.ts";
 import type { NodeConfig } from "../shared/ipc.ts";
 import type { SessionState } from "../session/state.ts";
 
@@ -60,4 +60,21 @@ test("a session the network ended keeps its chat and reconnects; one closed on p
   assert.equal(cutOff({ kind: "closed", reason: "closed_by_user" }), false);
   assert.equal(cutOff({ kind: "closed", reason: "node_ended" }), false);
   assert.equal(cutOff({ kind: "ready" }), false);
+});
+
+test("the PC's reconnect attaches a session the network cut off while up, over tmux; anything else starts anew", () => {
+  const tmux = { ...ssh("A", ["r1"]), useTmux: true } as NodeConfig;
+  const plain = ssh("B", ["r1"]);
+  const local = { id: "local", kind: "local", label: "this PC", agent: "claude", repos: [] } as unknown as NodeConfig;
+  for (const reason of ["unreachable", "connect_timeout", "connection_lost", "refused", "no_route", "dns_failed"]) {
+    assert.equal(reattaches({ kind: "closed", reason } as SessionState, tmux, true), true, reason);
+    assert.equal(reattaches({ kind: "closed", reason } as SessionState, plain, true), false, reason);
+    assert.equal(reattaches({ kind: "closed", reason } as SessionState, local, true), false, reason);
+    // A restart (an account move, another AI, a new talk) that failed on its way up: restarted again, not attached to the old AI.
+    assert.equal(reattaches({ kind: "closed", reason } as SessionState, tmux, false), false, reason);
+  }
+  for (const reason of ["closed_by_user", "node_ended", "agent_missing", "spawn_failed", "auth_failed"]) {
+    assert.equal(reattaches({ kind: "closed", reason } as SessionState, tmux, true), false, reason);
+  }
+  assert.equal(reattaches(undefined, tmux, true), false);
 });

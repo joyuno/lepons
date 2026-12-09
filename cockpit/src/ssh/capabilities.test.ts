@@ -1,7 +1,9 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 
-import { readProbe, readTmuxVersion, tmuxVersions } from "./capabilities.ts";
+import type { Client } from "ssh2";
+
+import { execStatus, readProbe, readTmuxVersion, tmuxVersions } from "./capabilities.ts";
 import { remoteCheckCode } from "../agent/delegate.ts";
 
 test("the probe reads through rc noise around its markers", () => {
@@ -60,4 +62,12 @@ test("the agent check tells found, missing and unknown apart", () => {
   assert.equal(remoteCheckCode("lepons-has:no\n"), 1);
   assert.equal(remoteCheckCode(""), 2);
   assert.equal(remoteCheckCode("bash: -lic: invalid option\n"), 2);
+});
+
+// ssh2 throws "Not connected" from exec itself on a session that dropped (a NAT timeout while a dialog was open).
+test("a command on a session that dropped fails with why, rather than throwing", async () => {
+  let ended = false;
+  const dropped = { exec: () => { throw new Error("Not connected"); }, end: () => { ended = true; } } as unknown as Client;
+  assert.deepEqual(await execStatus(dropped, "true", 1000, undefined, true), { code: 1, output: "Not connected" });
+  assert.equal(ended, false, "kept open as asked");
 });

@@ -95,7 +95,7 @@ function pluginHome() {
     "alpha@mkt": record("alpha"),
     "off@mkt": record("off"),
     "banned@mkt": record("banned"),
-    "mine@mkt": record("mine", { scope: "local", projectPath: repo.replace(/\//g, "\\").toUpperCase() }),
+    "mine@mkt": record("mine", { scope: "local", projectPath: (/^[a-z]:/i.test(repo) ? repo.toUpperCase() : repo).replace(/\//g, "\\") }),
     "elsewhere@mkt": record("elsewhere", { scope: "local", projectPath: `${root}/other` }),
   } }, null, 2));
   put(`${home}/.claude/plugins/blocklist.json`, JSON.stringify({ plugins: [{ plugin: "banned@mkt", reason: "security" }] }));

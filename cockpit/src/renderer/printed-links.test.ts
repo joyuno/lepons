@@ -6,6 +6,8 @@ import { runInNewContext } from "node:vm";
 
 import { localPath } from "../shared/image-path.ts";
 import { fileLinkPath, resolvePath } from "../shared/term-paths.ts";
+import { projectOf } from "../shared/ipc.ts";
+import { isDevAddress, withoutCredentials } from "../shared/web-url.ts";
 
 // Exercise the shared terminal/chat routing without launching the desktop app.
 const source = readFileSync(new URL("./main.ts", import.meta.url), "utf8");
@@ -21,7 +23,9 @@ function harness(kind: "local" | "ssh", actual: "file" | "folder") {
   const node = { id: "pc", kind, windows: kind === "ssh", home: "C:/Users/admin", repos: [repo] };
   const calls: unknown[][] = [];
   const { openPrinted, openPrintedUrl } = runInNewContext(routing + "\n({ openPrinted, openPrintedUrl })", {
-    findByKey: () => ({ node, repo }), navigator: { platform: "Win32" }, localPath, fileLinkPath, resolvePath,
+    findByKey: () => ({ node, repo }), navigator: { platform: "Win32" }, localPath, fileLinkPath, resolvePath, isDevAddress, projectOf,
+    openWebTab: (project: string, url: string) => calls.push(["pane", project, url]),
+    sessionForwards: new Map(), renderPanes: () => {}, withoutCredentials, t: (id: string) => id,
     workspace: {
       leaves: () => [{ id: "other", tabs: [] }, { id: "source", tabs: [{ kind: "session", key }] }],
       focus: (id: string) => calls.push(["focus", id]),
@@ -36,7 +40,7 @@ function harness(kind: "local" | "ssh", actual: "file" | "folder") {
     },
     openFileInPane: (_node: unknown, path: string, _name: string, inRepo: unknown) => calls.push(["file", path, inRepo === repo]),
     revealFolder: (_node: unknown, root: unknown, path: string) => (calls.push(["rail", path, root === repo]), true),
-    showTipAt: () => calls.push(["error"]),
+    showTipAt: (text: string) => calls.push(["error", text]),
   });
   return { calls, openPrinted, openPrintedUrl };
 }
@@ -63,6 +67,39 @@ test("an HTTPS link goes straight to the browser route", async () => {
   openPrintedUrl(key, event, "https://example.com/docs/file.md");
   await Promise.resolve();
   assert.deepEqual(calls, [["browser", "pc", "https://example.com/docs/file.md"]]);
+});
+
+test("a dev address opens in a pane; Shift opens it outside", async () => {
+  for (const kind of ["local", "ssh"] as const) {
+    const { calls, openPrintedUrl } = harness(kind, "file");
+    openPrintedUrl(key, {}, "http://localhost:3000/");
+    openPrintedUrl(key, { shiftKey: true }, "http://localhost:3000/");
+    await Promise.resolve();
+    assert.deepEqual(calls, [["pane", "pc::repo", "http://localhost:3000/"], ["browser", "pc", "http://localhost:3000/"]]);
+  }
+});
+
+test("another site opens outside; Shift opens it in a pane", async () => {
+  const { calls, openPrintedUrl } = harness("ssh", "file");
+  openPrintedUrl(key, {}, "https://example.com/");
+  openPrintedUrl(key, { shiftKey: true }, "https://example.com/");
+  await Promise.resolve();
+  assert.deepEqual(calls, [["browser", "pc", "https://example.com/"], ["pane", "pc::repo", "https://example.com/"]]);
+});
+
+test("the menu's choice overrides the address's own way", async () => {
+  const { calls, openPrintedUrl } = harness("local", "file");
+  openPrintedUrl(key, {}, "https://example.com/", true);
+  openPrintedUrl(key, {}, "http://localhost:3000/", false);
+  await Promise.resolve();
+  assert.deepEqual(calls, [["pane", "pc::repo", "https://example.com/"], ["browser", "pc", "http://localhost:3000/"]]);
+});
+
+test("a pane tab gets no credentials and no address it cannot show", () => {
+  const { calls, openPrintedUrl } = harness("local", "file");
+  openPrintedUrl(key, {}, "http://user:pass@localhost:3000/");
+  openPrintedUrl(key, { shiftKey: true }, "file:///%E0");
+  assert.deepEqual(calls, [["pane", "pc::repo", "http://localhost:3000/"], ["error", "link.bad"]]);
 });
 
 test("a Windows folder link expands the existing row despite case differences and a trailing slash", () => {

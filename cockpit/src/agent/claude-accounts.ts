@@ -1,4 +1,5 @@
 import type { AgentUsage, Usage } from "./usage.ts";
+import { limitOnScreen } from "../phone/push.ts";
 /**
  * An AI's accounts, in the order the person set in 설정 → AI 계정. Claude's: the login `claude` has on each PC ("" here),
  * the sign-in tokens kept in 내 API 키 (`claude setup-token`), each by its key's id, and logins of their own
@@ -117,6 +118,15 @@ export function limitUntil(reading: { fiveHour?: Window; week?: Window } | undef
   return until > now ? until : now + 5 * 60 * 60 * 1000;
 }
 
+/**
+ * An account's limit mark as the account picker shows it: none once past its end, else its end and whether that is only
+ * a guess -- no window of the account's own reading resets then (limitUntil's five hours, or a failed sign-in's hour).
+ */
+export function limitMark(until: number | undefined, windows: ReadonlyArray<{ resetsAt?: number } | undefined>, now: number): { until: number; guessed: boolean } | undefined {
+  if (until === undefined || until <= now) return undefined;
+  return { until, guessed: !windows.some((window) => window?.resetsAt !== undefined && window.resetsAt * 1000 === until) };
+}
+
 /** A failed sign-in is not a limit: tried again in an hour, in case it was fixed meanwhile. */
 export const SIGN_IN_RETRY_MS = 60 * 60 * 1000;
 
@@ -148,6 +158,20 @@ const modelBarred = /\bAPI Error\b.{0,80}\bmodel\b.{0,60}\b(?:not available|isn'
 // ponytail: a fixed 30 s, not the turn's own end in its record; a move whose go-on line is typed later than that may misread.
 export const ownScreenLine = (movedAt: number | undefined, activity: { working: boolean; workSince: number }, now: number): boolean =>
   movedAt === undefined || (activity.workSince > movedAt && !activity.working) || now - movedAt >= 30_000;
+
+/** The limit and sign-in lines on a screen (limitOnScreen, accountTrouble), trimmed: what a session showed when the network cut it off. */
+export const accountLines = (lines: readonly string[]): string[] =>
+  lines.map((line) => line.trim()).filter((line) => limitOnScreen([line]) || accountTrouble([line]) !== undefined);
+
+/**
+ * The screen a session came back to after a drop, without the lines accountLines took when it was cut off: those are
+ * news already had, however long ago. `still`: whether any of them is on it yet; once none is, it is read whole again.
+ */
+// ponytail: by text; the same words again while the old ones show (same limit, same reset time) are taken as the old ones.
+export function pastDrop(lines: readonly string[], stale: readonly string[]): { lines: string[]; still: boolean } {
+  const kept = lines.filter((line) => !stale.includes(line.trim()));
+  return { lines: kept, still: kept.length < lines.length };
+}
 
 export function accountTrouble(lines: readonly string[]): "auth" | "model" | undefined {
   const foot = lines.filter((line) => line.trim() !== "").slice(-8);
@@ -233,4 +257,76 @@ export function usageWindows(reading: AgentUsage, seenBefore: readonly string[])
     if (window || seen.has(label)) windows.push({ label, ...(window ? { window } : {}) });
   }
   return { windows, seen: [...seen] };
+}
+
+/**
+ * The newest `/login` that went through in a Claude record (or its tail): when, and the conversation's id -- the
+ * `session_id` its status line saves. Claude Code writes the command as a user entry, then its own output as the next:
+ * "<local-command-stdout>Login successful". The talk, a tool's output or a subagent saying so is not one.
+ */
+export function lastLogin(tail: string): { at: number; session: string } | undefined {
+  let asked = false;
+  let found: { at: number; session: string } | undefined;
+  for (const line of tail.split("\n")) {
+    if (!line.includes("/login</command-name>") && !line.includes("<local-command-stdout>Login successful")) continue;
+    let entry: { type?: unknown; isSidechain?: unknown; message?: { content?: unknown }; timestamp?: unknown; sessionId?: unknown };
+    try {
+      entry = JSON.parse(line) as typeof entry;
+    } catch {
+      continue;
+    }
+    const text = entry.message?.content;
+    if (entry.type !== "user" || entry.isSidechain === true || typeof text !== "string") continue;
+    if (text.trimStart().startsWith("<command-name>/login</command-name>")) asked = true;
+    else if (asked && text.startsWith("<local-command-stdout>Login successful")) {
+      asked = false;
+      const at = typeof entry.timestamp === "string" ? Date.parse(entry.timestamp) : NaN;
+      if (Number.isFinite(at) && typeof entry.sessionId === "string") found = { at, session: entry.sessionId };
+    }
+  }
+  return found;
+}
+
+/** The e-mail a Claude config folder's `.claude.json` is signed in with (oauthAccount.emailAddress); nothing else is read. */
+export function loginEmail(text: string): string | undefined {
+  try {
+    const email = (JSON.parse(text) as { oauthAccount?: { emailAddress?: unknown } }).oauthAccount?.emailAddress;
+    return typeof email === "string" && email !== "" ? email : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * The account a Claude session is on after a `/login` in it, which wins over the token it was started with (Claude
+ * Code's auth precedence). One whose name (`labels`, by id) or known e-mail (`emails`) is that e-mail, else the one its
+ * config folder now holds: a login's own folder keeps its id, a token's or the PC login's session is on the PC's own
+ * login (`/login` wrote there). That one is then a login by hand (`direct`: its e-mail, "" unread), no account set up.
+ */
+export function accountAfterLogin(launched: string, email: string | undefined, labels: Readonly<Record<string, string>>, emails: Readonly<Record<string, string>>): { id: string; direct?: string } {
+  const same = (one: string | undefined) => email !== undefined && one !== undefined && one.trim().toLowerCase() === email.trim().toLowerCase();
+  const named = Object.keys(labels).find((id) => same(labels[id])) ?? Object.keys(emails).find((id) => same(emails[id]));
+  if (named !== undefined) return { id: named };
+  return { id: isLoginAccount(launched) ? launched : DEFAULT_LOGIN, direct: email ?? "" };
+}
+
+/**
+ * The POSIX line that prints the e-mail a Claude config folder's `.claude.json` (`file`) is signed in with, and nothing
+ * else of it: the file may hold an MCP server's secrets, so only that one value ever leaves the PC. By the first of
+ * python3, node or plutil there, else by its key's own line (the file is written one key a line); nothing without one.
+ */
+export function loginEmailScript(file: string): string {
+  const q = (text: string) => `'${text.replace(/'/g, `'\\''`)}'`;
+  const py = `import json,sys\ntry: print((json.load(open(sys.argv[1])).get("oauthAccount") or {}).get("emailAddress") or "")\nexcept Exception: pass`;
+  const js = `try{const a=JSON.parse(require("fs").readFileSync(process.argv[1],"utf8")).oauthAccount;console.log(a&&a.emailAddress||"")}catch(e){}`;
+  const sed = String.raw`s/^[[:space:]]*"emailAddress"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p`;
+  return [
+    `f=${q(file)}`,
+    `[ -f "$f" ] || exit 0`,
+    `if command -v python3 >/dev/null 2>&1; then python3 -c ${q(py)} "$f"`,
+    `elif command -v node >/dev/null 2>&1; then node -e ${q(js)} "$f"`,
+    `elif command -v plutil >/dev/null 2>&1; then plutil -extract oauthAccount.emailAddress raw -o - "$f"`,
+    `else sed -n ${q(sed)} "$f" | head -n 1`,
+    `fi 2>/dev/null`,
+  ].join("\n");
 }

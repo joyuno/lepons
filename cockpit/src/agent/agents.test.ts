@@ -107,7 +107,7 @@ test("Antigravity's lines are the ones its docs name", () => {
   assert.equal(agents.agy.loginStatusCommand, undefined);
   assert.deepEqual(agents.agy.mcpServeCommand, []);
   assert.deepEqual(agents.agy.sessionEnv("tok"), {});
-  assert.deepEqual(agents.agy.can.mcp, { file: ".gemini/config/mcp_config.json", urlKey: "serverUrl" });
+  assert.deepEqual(agents.agy.can.mcp, { file: ".gemini/config/mcp_config.json", urlKey: "serverUrl", session: null });
   assert.equal(agents.claude.forkCommand, undefined, "the others fork on their own launch line");
 });
 
@@ -129,7 +129,7 @@ test("Cursor's lines are the ones its docs name", () => {
   assert.equal(agents.agent.loginStatusCommand, "cursor-agent status");
   assert.deepEqual(agents.agent.mcpServeCommand, []);
   assert.deepEqual(agents.agent.sessionEnv("tok"), {});
-  assert.deepEqual(agents.agent.can.mcp, { file: ".cursor/mcp.json", urlKey: "url" });
+  assert.deepEqual(agents.agent.can.mcp, { file: ".cursor/mcp.json", urlKey: "url", session: "${env:LEPONS_SESSION}" });
   assert.deepEqual(agents.agent.remoteEnv, { NO_OPEN_BROWSER: "1" });
   assert.equal(agents.claude.remoteEnv, undefined);
 });
@@ -144,8 +144,8 @@ test("Grok reads the token from the environment, which the shell leaves for Grok
 
   assert.match(command, /^grok mcp add --transport http lepons 'http:\/\/127\.0\.0\.1:41880\/' --header /);
   assert.doesNotMatch(command, /tok-123/, "the token must not be in the command line");
-  const seen = execFileSync("sh", ["-c", `LEPONS_TOKEN=leak; printf '%s\\n' ${command.slice(command.indexOf("--header ") + 9)}`], { encoding: "utf8" });
-  assert.equal(seen, "Authorization: Bearer ${LEPONS_TOKEN}\n");
+  const seen = execFileSync("sh", ["-c", `LEPONS_TOKEN=leak; LEPONS_SESSION=leak; printf '%s\\n' ${command.slice(command.indexOf("--header ") + 9)}`], { encoding: "utf8" });
+  assert.equal(seen, "Authorization: Bearer ${LEPONS_TOKEN}\n--header\nx-lepons-session: ${LEPONS_SESSION}\n");
   assert.deepEqual(agents.grok.sessionEnv("tok-123"), { [codexTokenVariable]: "tok-123" });
   assert.deepEqual(agents.grok.mcpServeCommand, []);
 });
@@ -309,17 +309,60 @@ const url = "http://127.0.0.1:41880/";
 test("registering: a chosen agent is written, an unchosen one taken off, each its own way", () => {
   assert.deepEqual(mcpCalls(mcpRegisterScript("lepons", url, "t", ["claude", "codex", "grok"])).filter((call) => !call.startsWith("claude mcp get")), [
     "claude mcp remove lepons -s user",
-    `claude mcp add --scope user --transport http lepons ${url} --header Authorization: Bearer t`,
+    `claude mcp add --scope user --transport http lepons ${url} --header Authorization: Bearer t --header x-lepons-session: \${LEPONS_SESSION}`,
     `codex mcp add lepons --url ${url} --bearer-token-env-var LEPONS_TOKEN`,
     "grok mcp remove lepons",
-    `grok mcp add --transport http lepons ${url} --header Authorization: Bearer \${LEPONS_TOKEN}`,
+    `grok mcp add --transport http lepons ${url} --header Authorization: Bearer \${LEPONS_TOKEN} --header x-lepons-session: \${LEPONS_SESSION}`,
   ]);
   assert.deepEqual(mcpCalls(mcpRegisterScript("lepons", url, "t", [])), ["claude mcp remove lepons -s user", "codex mcp remove lepons", "grok mcp remove lepons"]);
 });
 
 test("registering: a registration that agrees is left alone", () => {
-  const agrees = `claude() { case "$*" in "mcp get"*) printf 'URL: ${url}\nAuthorization: Bearer t\n';; *) echo "claude $*" >&3;; esac; };`;
+  const agrees = `claude() { case "$*" in "mcp get"*) printf 'URL: ${url}\nAuthorization: Bearer t\nx-lepons-session: \${LEPONS_SESSION}\n';; *) echo "claude $*" >&3;; esac; };`;
   assert.deepEqual(mcpCalls(mcpRegisterScript("lepons", url, "t", ["claude"]), agrees), ["codex mcp remove lepons", "grok mcp remove lepons"]);
+  // One written before the session header is rewritten once.
+  const old = `claude() { case "$*" in "mcp get"*) printf 'URL: ${url}\nAuthorization: Bearer t\n';; *) echo "claude $*" >&3;; esac; };`;
+  assert.ok(mcpCalls(mcpRegisterScript("lepons", url, "t", ["claude"]), old).some((call) => call.startsWith("claude mcp add ")));
+});
+
+// Outcome C (task-0 spike): which form of the variable each CLI expands in an MCP header.
+test("claude and grok registrations carry the session header for the CLI to expand", () => {
+  for (const kind of ["claude", "grok"] as const) assert.match(mcpAdd(kind, url, "tok"), / --header 'x-lepons-session: \$\{LEPONS_SESSION\}'/, kind);
+  assert.doesNotMatch(mcpAdd("codex", url, "tok"), /lepons-session/i, "codex mcp add has no header flag");
+});
+
+test("codex gets the session header in its config.toml, under the table mcp add wrote", () => {
+  const mcp = agents.codex.can.mcp;
+  assert.ok("add" in mcp && mcp.sessionFile);
+  assert.equal(mcp.sessionFile.file, ".codex/config.toml");
+  const added = 'model = "x"\n\n[mcp_servers.lepons]\nurl = "u"\nbearer_token_env_var = "LEPONS_TOKEN"\n\n[mcp_servers.other]\ncommand = "a"\n';
+  const edited = mcp.sessionFile.edit(added)!;
+  assert.equal(edited, added.replace("[mcp_servers.lepons]\n", '[mcp_servers.lepons]\nenv_http_headers = { "x-lepons-session" = "LEPONS_SESSION" }\n'));
+  assert.equal(mcp.sessionFile.edit(edited), undefined, "nothing to write when it is there");
+  assert.equal(mcp.sessionFile.edit('model = "x"\n'), undefined, "no lepons table: not registered, nothing to add to");
+  assert.equal(mcp.sessionFile.edit(undefined), undefined);
+  // A quoted table name is the same table.
+  assert.match(mcp.sessionFile.edit('[mcp_servers."lepons"]\nurl = "u"\n')!, /^\[mcp_servers\."lepons"\]\nenv_http_headers = /);
+  // Some other form already there: a second key would be invalid TOML, and Codex would not start.
+  for (const there of [
+    '[mcp_servers.lepons]\nurl = "u"\nenv_http_headers = { "X-Other" = "OTHER" }\n',
+    '[mcp_servers.lepons]\nurl = "u"\n"env_http_headers" = {}\n',
+    '[mcp_servers.lepons]\nurl = "u"\nenv_http_headers.x = "Y"\n',
+    '[mcp_servers.lepons]\nurl = "u"\n[mcp_servers.lepons.env_http_headers]\nx = "Y"\n',
+  ]) assert.equal(mcp.sessionFile.edit(there), undefined, there);
+});
+
+test("file-registered agents carry the session header in their own variable syntax; agy, which sends it literally, none", () => {
+  const entry = { url: "u", token: "t" };
+  const header = (kind: "agy" | "agent" | "opencode") => {
+    const mcp = agents[kind].can.mcp;
+    assert.ok("file" in mcp);
+    const file = JSON.parse(mcpFileWith(undefined, entry, mcp.urlKey, mcp.opencode === true, mcp.session)!);
+    return (mcp.opencode ? file.mcp : file.mcpServers).lepons.headers["x-lepons-session"];
+  };
+  assert.equal(header("agent"), "${env:LEPONS_SESSION}");
+  assert.equal(header("opencode"), "{env:LEPONS_SESSION}");
+  assert.equal(header("agy"), undefined);
 });
 
 test("registering: the tools bridge reaches only the agents that can hold it", () => {

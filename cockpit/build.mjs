@@ -38,6 +38,7 @@ await build({
 });
 copyFileSync("src/renderer/index.html", "dist/index.html");
 copyFileSync("src/renderer/pet.html", "dist/pet.html");
+copyFileSync("src/renderer/desktop-bar.html", "dist/desktop-bar.html");
 copyFileSync("build/icon.png", "dist/lepons.png");
 cpSync("src/renderer/fonts", "dist/fonts", { recursive: true });
 cpSync("src/renderer/pet", "dist/pet", { recursive: true });
