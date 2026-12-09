@@ -1603,6 +1603,15 @@
         display: flex; flex-wrap: wrap; align-items: center; gap: 10px; max-width: 440px; margin: 6px 0; padding: 9px 12px;
         border: 1px solid var(--line); border-radius: 8px; background: var(--ground);
       }
+      #settingsPanel .setSkel { max-width: none; min-height: 46px; }
+      #settingsPanel .skelBar {
+        display: block; width: 42%; height: 10px; border-radius: 4px; background: var(--raise);
+        animation: skelPulse 1.1s var(--ease) infinite alternate;
+      }
+      #settingsPanel .skelShort { width: 64px; margin-left: auto; }
+      #settingsPanel .skelPlot { width: 100%; height: 140px; border-radius: 6px; }
+      @keyframes skelPulse { from { opacity: .45; } to { opacity: 1; } }
+      @media (prefers-reduced-motion: reduce) { #settingsPanel .skelBar { animation: none; } }
       :is(#settingsPanel, .autoSet) .setAccount .setButtons { margin: 0 0 0 auto; }
       :is(#settingsPanel, .autoSet) .setAccount .setMoney { margin-left: auto; font-weight: 600; font-variant-numeric: tabular-nums; }
       :is(#settingsPanel, .autoSet) .setAccount .setButtons button { padding: 5px 12px; }

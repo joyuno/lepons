@@ -37,3 +37,22 @@ test("the question shows the start of long instructions", () => {
   assert.equal(instructionsPreview("  fix the build \n"), "fix the build");
   assert.equal(instructionsPreview("x".repeat(301)), `${"x".repeat(300)}…`);
 });
+
+test("the question closes when the wait ends, and when it no longer counts", async () => {
+  let signal: AbortSignal | undefined;
+  const never = (s: AbortSignal) => { signal = s; return new Promise<number>(() => {}); };
+  assert.equal(await approveDelegation(false, never, () => {}, 20), "unanswered");
+  assert.equal(signal?.aborted, true, "timed out: the window closes");
+  assert.equal(await approveDelegation(false, async (s) => { signal = s; return ONCE; }, () => {}), "allowed");
+  assert.equal(signal?.aborted, true, "answered: nothing left open");
+});
+
+test("a yes given to another question from the same machine lets this one through and closes it", async () => {
+  let signal: AbortSignal | undefined;
+  let release!: () => void;
+  const released = new Promise<void>((resolve) => { release = resolve; });
+  const asked = approveDelegation(false, (s) => { signal = s; return new Promise<number>(() => {}); }, () => {}, 60_000, released);
+  release();
+  assert.equal(await asked, "allowed");
+  assert.equal(signal?.aborted, true);
+});

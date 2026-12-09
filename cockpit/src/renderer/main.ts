@@ -2192,6 +2192,7 @@ function chatFor(key: string): ChatView {
     toTerminal: () => {
       answeringInTerminal.set(key, { menuSeen: asksNow(key), typedAt: Date.now() });
       renderPanes();
+      refitVisiblePanes();
       terminals.get(key)?.term.focus();
     },
     // The prompt's footer read before the line goes in: the "/" list the paste opens under it is not the prompt.
@@ -4097,6 +4098,8 @@ function refitVisiblePanes(): void {
     if (!entry || !entry.element.offsetWidth) continue;
     const { cols, rows } = entry.term;
     entry.fit.fit();
+    // Its rows painted again too: a terminal under a chat (or behind a sleep) shows what it holds now.
+    entry.term.refresh(0, entry.term.rows - 1);
     // The session takes the pane's size even when the pane kept it: onResize fires only on a change, so a size
     // pushed while the PC slept (or the panel was hidden) left Claude drawing in a dozen columns of a wide pane.
     // A size that did change went already, by onResize: sent twice, Claude redraws twice.
@@ -8123,6 +8126,9 @@ initSettings({
   setChatView: (on) => {
     localStorage.setItem("chatView", on ? "1" : "0");
     renderPanes();
+    // The terminals the chats covered show again: each session is told its pane's size, as after sleep, so one
+    // that drew at another width while covered draws again (it took 크게 보기 and back before).
+    if (!on) refitVisiblePanes();
     // Asked in the settings window, over the panes: once it closes, the focused pane's keys go to what it shows now.
     document.getElementById("settingsDialog")?.addEventListener("close", () => {
       if (terminalPanel.hidden === false) focusPane(workspace.focused);

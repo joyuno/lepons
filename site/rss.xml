@@ -6,7 +6,14 @@
     <atom:link href="https://lepons.app/rss.xml" rel="self" type="application/rss+xml"/>
     <description>여러 PC의 AI 코딩 세션(Claude Code, Codex 등)을 한 화면에서 보고 폰으로 이어서 답하는 무료 앱 Lepons의 소식이에요.</description>
     <language>ko</language>
-    <lastBuildDate>Mon, 07 Dec 2026 23:30:00 +0900</lastBuildDate>
+    <lastBuildDate>Wed, 09 Dec 2026 16:00:00 +0900</lastBuildDate>
+    <item>
+      <title>Lepons 1.14.1: 설정 스크롤 튕김과 대화 화면 끈 뒤 터미널 깨짐 수정</title>
+      <link>https://lepons.app/#download</link>
+      <guid isPermaLink="false">lepons-1.14.1</guid>
+      <pubDate>Wed, 09 Dec 2026 16:00:00 +0900</pubDate>
+      <description>설정의 AI 계정 탭이 스크롤 중에 위로 튕기지 않아요. 대화 화면을 끄면 터미널이 바로 제대로 보여요. 다른 PC가 맡긴 작업 허락 창은 10분 기다린 뒤 거절로 닫혀요. 불러오는 동안에는 회색 자리가 보여요.</description>
+    </item>
     <item>
       <title>Lepons 1.14.0: 칸 안 Git 탭과 브라우저, AI의 브라우저·데스크톱 조작</title>
       <link>https://lepons.app/#download</link>

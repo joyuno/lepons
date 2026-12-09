@@ -193,6 +193,8 @@ let uncleaned: IdSetStore;
 let refusedHostKeys: IdSetStore;
 /** PCs whose delegated tasks run without asking ("항상 허용"); dropped when the PC is removed or moved. */
 let delegationTrust: IdSetStore;
+/** Delegation questions open now, by the machine asking: an "always" to one lets the rest through. */
+const delegationsAsking = new Map<string, Set<() => void>>();
 /** Folders whose sessions may always drive the pane browser ("이 폴더는 항상"). */
 let browserTrust: IdSetStore;
 /** Folders whose sessions may always control this PC's desktop: asked and kept apart from the browser's. */
@@ -1590,21 +1592,21 @@ async function delegateAccountEnv(node: NodeConfig): Promise<Record<string, stri
  * The question for a task another machine hands over, in the app window like
  * every other one; undefined without a window, which then counts as no answer.
  */
-function askToDelegate(source: string, target: NodeConfig, folder: string, instructions: string): (() => Promise<number>) | undefined {
+function askToDelegate(source: string, target: NodeConfig, folder: string, instructions: string): ((signal: AbortSignal) => Promise<number>) | undefined {
   const window = mainWindow;
   if (!window || window.isDestroyed()) return undefined;
   const buttons: string[] = [];
   buttons[REFUSE] = t("delegate.askRefuse");
   buttons[ONCE] = t("delegate.askOnce");
   buttons[ALWAYS] = t("delegate.askAlways", { source });
-  return () => appDialog(window, {
+  return (signal) => appDialog(window, {
     type: "warning",
     message: t("delegate.askTitle", { source }),
     detail: t("delegate.askDetail", { target: machineLabel(target), folder, instructions: instructionsPreview(instructions) }),
     buttons,
     defaultId: REFUSE,
     cancelId: REFUSE,
-  }).then(({ response }) => response);
+  }, signal).then(({ response }) => response);
 }
 
 /** A session's PC and folder name, as the drive questions and the desktop bar give them. */
@@ -1993,12 +1995,23 @@ function delegationHub(fromNodeId: string): DelegationHub {
       // says yes first. This PC's own agents are the operator's and need not.
       const source = nodes.list().find((node) => node.id === fromNodeId);
       if (source?.kind !== "local") {
-        const answer = await approveDelegation(
-          delegationTrust.has(fromNodeId),
-          askToDelegate(source ? machineLabel(source) : fromNodeId, owner, repo.path, instructions),
-          () => delegationTrust.set(fromNodeId, true),
-        );
+        const ask = askToDelegate(source ? machineLabel(source) : fromNodeId, owner, repo.path, instructions);
+        // 10 minutes: an AI's client keeps a long tool call going in the background, so a late yes still runs the task.
+        let release!: () => void;
+        const released = new Promise<void>((resolve) => { release = resolve; });
+        const asking = delegationsAsking.get(fromNodeId) ?? new Set<() => void>();
+        delegationsAsking.set(fromNodeId, asking.add(release));
+        const answer = await approveDelegation(delegationTrust.has(fromNodeId), ask, () => {
+          delegationTrust.set(fromNodeId, true);
+          for (const other of asking) other();
+        }, APPROVAL_CEILING_MS, released).finally(() => {
+          asking.delete(release);
+          if (asking.size === 0 && delegationsAsking.get(fromNodeId) === asking) delegationsAsking.delete(fromNodeId);
+        });
         if (answer === "refused") return { ok: false, error: `refused: the operator on ${hostname()} said no to this task` };
+        if (answer === "unanswered" && ask) {
+          return { ok: false, error: `refused: no one on ${hostname()} answered within ${APPROVAL_CEILING_MS / 60_000} minutes, so the task was not approved. Do not retry it unless the user asks.` };
+        }
         if (answer === "unanswered") {
           return { ok: false, error: `approval_needed: this task needs a yes on ${hostname()} (the Lepons window there), and none came. Ask the operator, then try again.` };
         }

@@ -185,6 +185,9 @@ export function openSettings(tab?: SettingsTab): void {
 /** Redraws the tabs that show remote PCs' lamps, if one is shown, as they change -- not under an open menu. */
 export function remotesChanged(): void {
   if (!dialog.open || (current !== "remotes" && current !== "agents")) return;
+  // The rail redraws on nearly everything (a session working, a usage line); each panel redraw cut a scroll
+  // short. Only a change in the PCs it shows draws it again.
+  if (JSON.stringify(deps?.remotes()) === remotesDrawn) return;
   if (closeMenu || typing()) heldRedraw = true;
   else render();
 }
@@ -225,10 +228,13 @@ export function refreshSettings(): void {
 
 /** The tab render() last drew. */
 let lastShown: SettingsTab | undefined;
+/** The PCs as render() last drew them, so a rail redraw that changed none of them leaves the panel be. */
+let remotesDrawn = "";
 
 function render(): void {
   if (!deps || !info) return;
   const { t } = deps;
+  remotesDrawn = JSON.stringify(deps.remotes());
   const tabs = settingsTabs();
   if (!current || !tabs.includes(current)) current = tabs[0]!;
   const shown = current;
@@ -277,6 +283,35 @@ function render(): void {
   panel.replaceChildren(withIcon(title, shown), ...body);
   if (focused) panel.querySelector<HTMLElement>(`[data-focus="${CSS.escape(focused)}"]`)?.focus({ preventScroll: true });
   panel.scrollTop = top;
+}
+
+/**
+ * Grey stand-ins shaped like what is coming (account rows, or a chart and its rows), while main is asked: the panel
+ * keeps about its height, so the scroll does not jump when the answer lands. Screen readers hear the words.
+ */
+function skeleton(said: string, rows: number, chart = false): HTMLElement {
+  const box = document.createElement("div");
+  box.setAttribute("role", "status");
+  box.setAttribute("aria-busy", "true");
+  box.setAttribute("aria-label", said);
+  const bar = (className = "skelBar") => {
+    const span = document.createElement("span");
+    span.className = className;
+    return span;
+  };
+  if (chart) {
+    const plot = document.createElement("div");
+    plot.className = "setChart setSkel";
+    plot.append(bar("skelBar skelPlot"));
+    box.append(plot);
+  }
+  for (let i = 0; i < rows; i++) {
+    const row = document.createElement("div");
+    row.className = "setAccount setSkel";
+    row.append(bar(), bar("skelBar skelShort"));
+    box.append(row);
+  }
+  return box;
 }
 
 /** A heading, and its section's refresh at the line's right end if it has one. The tab's own section's is on the title. */
@@ -914,7 +949,7 @@ function accountsPanel(deps: SettingsDeps, agent: AccountAgent): HTMLElement[] {
   const start = () => {
     const seen = accountsSeen.get(agent);
     if (seen) fill(...seen);
-    else list.append(line(t("settings.agents.checking")));
+    else list.append(skeleton(t("settings.agents.checking"), 2));
     redraw();
   };
   if (agent !== "claude") {
@@ -1451,7 +1486,8 @@ const panels: Record<SettingsSection, (deps: SettingsDeps, info: SettingsInfo) =
   tokens: ({ t }) => {
     if (!tokens && !tokensLoading && !tokensFailed) loadTokens();
     const nodes: HTMLElement[] = [line(t("settings.tokens.coverage"))];
-    if (tokensLoading) nodes.push(line(t("settings.tokens.loading")));
+    // First load: shaped like the chart and its table. A refresh keeps the old numbers up with a line.
+    if (tokensLoading) nodes.push(tokens ? line(t("settings.tokens.loading")) : skeleton(t("settings.tokens.loading"), 3, true));
     else if (tokensFailed) nodes.push(line(t("settings.tokens.error")));
     if (!tokens) return nodes;
 
@@ -1602,7 +1638,7 @@ const panels: Record<SettingsSection, (deps: SettingsDeps, info: SettingsInfo) =
     );
     const seen = checkedSeen.get(pc.id);
     if (seen) draw(seen);
-    else list.append(line(t("settings.agents.checking")));
+    else list.append(skeleton(t("settings.agents.checking"), 3));
     void asked.then((accounts) => {
       checkedSeen.set(pc.id, accounts);
       draw(accounts);
@@ -1621,7 +1657,7 @@ const panels: Record<SettingsSection, (deps: SettingsDeps, info: SettingsInfo) =
         : [line(t("keys.empty"))]));
     };
     if (keysSeen) draw(keysSeen);
-    else list.append(line(t("settings.agents.checking")));
+    else list.append(skeleton(t("settings.agents.checking"), 2));
     void Promise.all([cockpit.llmList(), cockpit.phoneSettings()]).then((read) => {
       keysSeen = read;
       draw(read);
