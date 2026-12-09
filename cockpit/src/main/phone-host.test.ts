@@ -27,7 +27,7 @@ const until = async (ok: () => boolean) => {
 /** A fake machine: a real temp folder for a local PC, recorded scripts for an SSH one. */
 function setup(t: TestContext, options: { kind?: "local" | "ssh"; saved?: object; overrides?: Partial<PhoneHostDeps>; reach?: Partial<MachineReach> } = {}) {
   const dir = mkdtempSync(join(tmpdir(), "phone-host-"));
-  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  t.after(() => rmSync(dir, { recursive: true, force: true, maxRetries: 5 }));
   const root = join(dir, "repo");
   const other = join(dir, "other");
   const outside = join(dir, "outside");
