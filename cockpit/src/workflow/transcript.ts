@@ -214,6 +214,11 @@ function actionLabel(name: string, input: Record<string, unknown>): string | und
       return typeof input["url"] === "string" ? `WebFetch ${clip(input["url"], 50)}` : name;
     case "Skill":
       return typeof input["skill"] === "string" ? `Skill ${input["skill"]}` : name;
+    // Lepons' own reads of another PC's shared folder; its other tools stay out of the story.
+    case "mcp__lepons__read_file":
+      return `Lepons read ${base(input["path"])}`.trim();
+    case "mcp__lepons__search_repo":
+      return typeof input["pattern"] === "string" ? `Lepons search ${clip(input["pattern"], 40)}` : "Lepons search";
     default:
       return undefined;
   }

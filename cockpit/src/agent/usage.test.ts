@@ -17,6 +17,7 @@ import {
   claudeStatusLineSettings,
   claudeUsageFile,
   localUsage,
+  newerReading,
   newestUsage,
   ownStatusLine,
   parseAgyUsage,
@@ -409,6 +410,16 @@ test("within one window the newest reading never lowers the percent", () => {
   assert.equal(usage.claudeByAccount?.b0f2?.week?.usedPercent, 13);
   assert.equal(usage.claude?.fiveHour?.usedPercent, 99);
   assert.equal(usage.claude?.at, 2, "the newest reading stays the base");
+});
+
+test("a drop to a real percent in the same window is an admin's reset, taken as is", () => {
+  // A company admin reset the account's credits: Claude kept the reset time and now says 51%, not the 87% before.
+  const before = { at: 1, week: { usedPercent: 87, resetsAt: W1 } };
+  const after = { at: 2, week: { usedPercent: 51, resetsAt: W1 } };
+  assert.equal(newerReading(before, after).week?.usedPercent, 51);
+  const usage = newestUsage([{ claude: before, claudeByAccount: { a6c3: before } }, { claude: after, claudeByAccount: { a6c3: after } }]);
+  assert.equal(usage.claudeByAccount?.a6c3?.week?.usedPercent, 51);
+  assert.equal(usage.claude?.week?.usedPercent, 51);
 });
 
 test("a new window (another resetsAt) starts over, and a window only the older one has stays out", () => {

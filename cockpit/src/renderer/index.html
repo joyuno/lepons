@@ -163,8 +163,18 @@
       .footName { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
       .footLoad { flex-basis: 100%; order: 3; padding-left: 15px; color: var(--muted); font-size: 11.5px; white-space: normal; overflow-wrap: anywhere; }
       .footRow:has(.footLoad) { flex-wrap: wrap; row-gap: 0; padding-top: 4px; padding-bottom: 4px; }
-      .footCheck { color: var(--live); }
       .footNote { padding: 6px 10px; color: var(--muted); font-size: 11.5px; }
+      .footHead { padding: 6px 10px 4px; color: var(--muted); font-size: 11.5px; font-weight: 600; }
+      .footRadio { flex: none; width: 12px; height: 12px; border: 1.5px solid var(--muted); border-radius: 50%; box-sizing: border-box; }
+      .footRadio.on { border-color: var(--live); background: var(--live); box-shadow: inset 0 0 0 2px var(--panel); }
+      .footSwitch { flex: none; position: relative; width: 28px; height: 16px; border-radius: 8px; background: var(--muted); transition: background .15s; }
+      .footSwitch::after { content: ""; position: absolute; top: 2px; left: 2px; width: 12px; height: 12px; border-radius: 50%; background: #fff; transition: transform .15s; }
+      .footRow[aria-checked="true"] .footSwitch { background: var(--live); }
+      .footRow[aria-checked="true"] .footSwitch::after { transform: translateX(12px); }
+      .footRow[aria-busy="true"] .footSwitch { opacity: .5; }
+      .footHint { padding-top: 0; }
+      .footSep { height: 1px; margin: 4px 6px; background: var(--line); }
+      .footRow:disabled { cursor: default; opacity: .7; }
       .footAct { flex: none; height: 24px; padding: 0 8px; border: 1px solid var(--line); border-radius: 6px; background: none; cursor: pointer; }
       .footAct:hover { background: var(--raise); }
       .footPcDot { flex: none; width: 7px; height: 7px; border-radius: 50%; background: var(--idle); }
@@ -628,9 +638,10 @@
       .paneHeader { flex: 0 0 24px; display: flex; align-items: center; padding: 0 8px; user-select: none; }
       .paneHeader.movable { cursor: grab; }
       /* A 2px band across the top, one colour per project; inset, so no size changes. */
-      .paneHeader { --band-l: 58%; box-shadow: inset 0 2px 0 hsl(var(--band-h, 0) 65% var(--band-l) / var(--band-a, 0)); }
+      :root { --band-l: 58%; }
+      :root[data-theme="light"] { --band-l: 42%; }
+      .paneHeader { box-shadow: inset 0 2px 0 hsl(var(--band-h, 0) 65% var(--band-l) / var(--band-a, 0)); }
       .paneHeader[style*="--band-h"] { --band-a: 1; }
-      :root[data-theme="light"] .paneHeader { --band-l: 42%; }
       /* The name takes what the buttons leave, and gives way first: buttons keep their size and their one line. */
       .paneHeader .name { flex: 1 1 auto; min-width: 2em; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; margin-right: 6px; }
       .paneHeader .paneBtn { flex-shrink: 0; white-space: nowrap; }
@@ -702,6 +713,75 @@
       .paneHandle-row { width: 6px; cursor: col-resize; }
       .paneHandle-column { height: 6px; cursor: row-resize; }
       .paneHandle:hover { background: var(--line); }
+      /* The read trail (read-trail.ts): a pane's AI reading another PC's shared folder. Values from the approved mockup
+         (docs/superpowers/specs/assets/2026-12-11-read-trail-mock.html); --read-h is the read folder's band hue. */
+      .readBadge, .readTint, .readFlash, .paneLeaf.readSource, .readLayer > * { --pc: hsl(var(--read-h) 65% var(--band-l, 58%)); }
+      .paneHeader { position: relative; }
+      /* With badges the name stops taking the free space; the last badge takes it, so the buttons stay put. */
+      .paneHeader:has(.readBadges) .name { flex-grow: 0; }
+      .readBadges { display: contents; }
+      .readBadges > :last-child { margin-right: auto; }
+      .readBadge {
+        flex: 0 1 auto; min-width: 0; height: 16px; display: inline-flex; align-items: center; gap: 4px; padding: 0 6px; margin-right: 6px;
+        border-radius: 999px; white-space: nowrap; overflow: hidden; font: inherit;
+        color: var(--pc); background: color-mix(in srgb, var(--pc) 14%, transparent); border: 1px solid color-mix(in srgb, var(--pc) 40%, transparent);
+        opacity: 0; transform: translateX(-4px); transition: opacity 180ms var(--ease), transform 180ms var(--ease);
+      }
+      .readBadge.on { opacity: 1; transform: none; }
+      .readBadge.off { opacity: 0; transform: none; transition-timing-function: cubic-bezier(0.3, 0, 1, 1); transition-duration: 140ms; }
+      .readBadge.in { cursor: pointer; }
+      .readBadge.in:hover { background: color-mix(in srgb, var(--pc) 26%, transparent); }
+      .readBadge .t { overflow: hidden; text-overflow: ellipsis; min-width: 0; }
+      .readBadge .f { color: var(--text); opacity: .85; }
+      /* No room: the coloured icon alone. */
+      .readBadge.mini { flex: none; padding: 0 4px; gap: 0; }
+      .readBadge.mini .t { display: none; }
+      .readRun { position: relative; width: 14px; height: 8px; flex: none; overflow: hidden; mask-image: linear-gradient(90deg, transparent, #000 35%, #000 65%, transparent); }
+      .readRun::before {
+        content: ""; position: absolute; left: -8px; top: 0; width: 40px; height: 8px; background: currentColor; will-change: transform; animation: readRun .5s linear infinite;
+        mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='8' height='8'%3E%3Cpath d='M2.5,1 L5.5,4 L2.5,7' fill='none' stroke='black' stroke-width='1.4' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E") repeat-x 0 0 / 8px 8px;
+      }
+      @keyframes readRun { to { transform: translateX(8px); } }
+      .readPulse { width: 6px; height: 6px; margin: 0 1px; border-radius: 50%; background: currentColor; flex: none; animation: readPulse 1.2s ease-in-out infinite; }
+      @keyframes readPulse { 0%, 100% { opacity: .35; } 50% { opacity: 1; } }
+      /* The read pane: light runs along its band while a request is out, and its border breathes. */
+      .paneLeaf.readSource .paneHeader::after {
+        content: ""; position: absolute; left: 0; top: 0; width: 35%; height: 2px; background: linear-gradient(90deg, transparent, #fffc, transparent);
+        transform: translateX(-100%); opacity: 0; will-change: transform; pointer-events: none;
+      }
+      .paneLeaf.readSending .paneHeader::after { opacity: 1; animation: readSheen 1.3s linear infinite; }
+      @keyframes readSheen { to { transform: translateX(290%); } }
+      .paneLeaf.readSource { position: relative; }
+      /* inset 0, not -1px: the pane clips at its border. The glow goes inward for the same reason. */
+      #terminal:not(.tabDragging) .paneLeaf.readSource::after {
+        content: ""; position: absolute; inset: 0; z-index: 3; border-radius: 5px; border: 1px solid var(--pc); box-shadow: inset 0 0 12px -3px var(--pc);
+        opacity: 0; pointer-events: none; will-change: opacity; animation: readBreathe 1.6s ease-in-out infinite;
+      }
+      @keyframes readBreathe { 0%, 100% { opacity: .25; } 50% { opacity: .75; } }
+      /* The reader's band in the read folder's colour, from where the tail came in. */
+      .readTint, .readFlash { position: absolute; left: 0; right: 0; top: 0; height: 2px; pointer-events: none; will-change: transform, opacity; }
+      .readTint { background: var(--pc); }
+      .readFlash { background: color-mix(in srgb, var(--pc) 45%, #fff); opacity: 0; }
+      /* A badge's click lands on the read pane: it flashes once. */
+      #terminal:not(.tabDragging) .paneLeaf.readJump { position: relative; }
+      #terminal:not(.tabDragging) .paneLeaf.readJump::before {
+        content: ""; position: absolute; inset: 0; border-radius: 5px; border: 2px solid var(--live); pointer-events: none; z-index: 3; animation: readJump .9s var(--ease) forwards;
+      }
+      @keyframes readJump { 0% { opacity: 0; } 20% { opacity: 1; } 100% { opacity: 0; } }
+      /* The light tail, over the panel: once per request, through the gutters. */
+      .readLayer { position: fixed; z-index: 5; pointer-events: none; overflow: hidden; }
+      .readLayer > * { position: absolute; inset: 0; }
+      .readSeg { position: absolute; height: 8px; transform-origin: 0 50%; overflow: hidden; }
+      .readBeam {
+        position: absolute; left: 0; top: 3px; width: 56px; height: 2px; border-radius: 1px; background: linear-gradient(90deg, transparent, var(--pc) 70%, #fff);
+        box-shadow: 0 0 6px var(--pc); will-change: transform; transform: translateX(-60px);
+      }
+      .readHoverLine { position: absolute; left: 0; right: 0; top: 3px; height: 2px; background: var(--pc); opacity: .7; }
+      @media (prefers-reduced-motion: reduce) {
+        .readBadge { transition: none; }
+        .readRun::before, .readPulse, .paneLeaf.readSending .paneHeader::after { animation: none; }
+        #terminal:not(.tabDragging) .paneLeaf.readSource::after { animation: none; opacity: .6; }
+      }
       .paneSlot { flex: 1; min-height: 0; padding: 4px 6px 6px; }
       /* Why this session is not running, over its terminal. */
       .paneSlot.noted { display: flex; flex-direction: column; gap: 8px; }

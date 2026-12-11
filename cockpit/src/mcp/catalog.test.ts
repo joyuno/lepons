@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 
-import { reachableRepo, selectSharedRepos, wireRepoId, type CandidateRepo } from "./catalog.ts";
+import { reachableRepo, readSource, selectSharedRepos, wireRepoId, type CandidateRepo } from "./catalog.ts";
 
 const candidate = (ownerNodeId: string, path: string, label: string): CandidateRepo => ({
   ownerNodeId,
@@ -87,4 +87,12 @@ test("a node reaches only its own repositories and those granted to it", () => {
   assert.equal(reachableRepo(all, "C", new Set([web]), web)?.label, "web");
   assert.equal(reachableRepo(all, "A", new Set(), web)?.label, "web", "its own");
   assert.equal(reachableRepo(all, "C", new Set(["r-deadbeefdead"]), "r-deadbeefdead"), undefined);
+});
+
+test("a read names the folder's project; agent data has none", () => {
+  const folder: CandidateRepo = { ...candidate("srv", "/srv/api", "api-server"), repoId: "r1", nodeLabel: "build-server" };
+  const data: CandidateRepo = { ...candidate("srv", "/home/.claude", "Claude data"), kind: "agentData", nodeLabel: "build-server" };
+  assert.deepEqual(readSource([folder, data], folder.wireId), { source: "srv::r1", sourceNode: "build-server", sourceLabel: "api-server" });
+  assert.deepEqual(readSource([folder, data], data.wireId), { sourceNode: "build-server", sourceLabel: "Claude data" });
+  assert.equal(readSource([folder, data], "r-unknown"), undefined);
 });

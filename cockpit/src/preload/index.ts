@@ -3,6 +3,7 @@ import { clipboard, contextBridge, ipcRenderer, webUtils } from "electron";
 import { channels } from "../shared/ipc.ts";
 import type { EntryAction } from "../browse/entry-ops.ts";
 import type {
+  RepoRead,
   AgentKind,
   Executor,
   BrowseResult,
@@ -140,6 +141,13 @@ const api: CockpitApi = {
   onSessionAccount: (handler: (key: string, agent: "claude" | "codex", account: string, direct?: string) => void) => {
     ipcRenderer.on(channels.sessionAccount, (_event, key: string, agent: "claude" | "codex", account: string, direct?: string) =>
       handler(key, agent, account, typeof direct === "string" ? direct : undefined));
+  },
+  onRepoRead: (handler: (read: RepoRead) => void) => {
+    ipcRenderer.on(channels.repoRead, (_event, read: RepoRead) => {
+      if (read && typeof read.id === "string" && (read.phase === "start" || read.phase === "end") && typeof read.reader === "string"
+        && (read.kind === "file" || read.kind === "search") && typeof read.target === "string"
+        && typeof read.sourceNode === "string" && typeof read.sourceLabel === "string") handler(read);
+    });
   },
   llmKeyRemove: (id: string) => ipcRenderer.invoke(channels.llmKeyRemove, id),
   llmKeyUnlock: (code: string) => ipcRenderer.invoke(channels.llmKeyUnlock, code),
@@ -287,6 +295,8 @@ const api: CockpitApi = {
   appMetrics: () => ipcRenderer.invoke(channels.appMetrics),
   keepAwake: () => ipcRenderer.invoke(channels.keepAwake),
   setKeepAwake: (mode: KeepAwake, busy: boolean) => ipcRenderer.invoke(channels.setKeepAwake, mode, busy),
+  lidAwake: () => ipcRenderer.invoke(channels.lidAwake),
+  setLidAwake: (on: boolean) => ipcRenderer.invoke(channels.setLidAwake, on),
   onUsage: (handler: (usage: import("../agent/usage.ts").Usage) => void) => {
     ipcRenderer.on(channels.usageChanged, (_event, usage: import("../agent/usage.ts").Usage) => handler(usage));
   },

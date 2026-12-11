@@ -7,7 +7,7 @@ import { t } from "../i18n/i18n.ts";
 /**
  * The guide ("문서 가이드"): what each kind of connection needs, one short
  * section each, in the order people set them up -- this PC, another PC,
- * the phone, the pet.
+ * what a pane's buttons open, the phone, the pet, desktop control (Windows).
  *
  * Checked where this PC can check: installed agents, the SSH key. The other PC cannot be checked from here, so its part is a paste
  * block that reports on itself. Every command has its own copy button.
@@ -31,7 +31,7 @@ export function renderGuide(host: HTMLElement, info: SetupInfo, actions: GuideAc
   lead.textContent = t("guide.lead");
   page.append(title, lead);
 
-  page.append(thisPc(info), otherPc(info), phone(actions), pet(), caveats());
+  page.append(thisPc(info), otherPc(info), pane(), phone(actions), pet(), ...(windows ? [desktop()] : []), caveats());
 }
 
 const kinds = Object.keys(agents) as AgentKind[];
@@ -213,9 +213,15 @@ function sshServer(): HTMLElement {
   return box;
 }
 
+function pane(): HTMLElement {
+  const element = section("pane", 3, t("guide.paneHead"));
+  element.append(bullets(["guide.pane.git", "guide.pane.web", "guide.pane.drive", "guide.pane.limit"]));
+  return element;
+}
+
 function phone(actions: GuideActions): HTMLElement {
   // On macOS the phone icon sits in the title bar's right end, not the rail head (main.ts).
-  const element = section("phone", 3, t("guide.phoneHead"), t(window.cockpit.trafficLights ? "guide.phoneIntroMac" : "guide.phoneIntro"));
+  const element = section("phone", 4, t("guide.phoneHead"), t(window.cockpit.trafficLights ? "guide.phoneIntroMac" : "guide.phoneIntro"));
   const open = document.createElement("button");
   open.type = "button";
   open.className = "guideButton";
@@ -226,11 +232,16 @@ function phone(actions: GuideActions): HTMLElement {
 }
 
 function pet(): HTMLElement {
-  return section("pet", 4, t("guide.petHead"), t("guide.petIntro"));
+  return section("pet", 5, t("guide.petHead"), t("guide.petIntro"));
+}
+
+/** Windows only, as its settings section is (settings-tabs.ts). */
+function desktop(): HTMLElement {
+  return section("desktop", 6, t("guide.desktopHead"), t("guide.desktopIntro"));
 }
 
 function caveats(): HTMLElement {
-  const element = section("notes", 5, t("guide.caveatsHead"));
+  const element = section("notes", windows ? 7 : 6, t("guide.caveatsHead"));
   element.append(bullets(["guide.caveat.root", "guide.caveat.tmux", "guide.caveat.grant", "guide.caveat.agentData"]));
   return element;
 }

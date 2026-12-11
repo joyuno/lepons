@@ -208,6 +208,21 @@ export interface GitWorktree { path: string; branch: string | null; current: boo
 /** repoId: registered in Lepons as a worktree of this folder; pending: pendingWork, absent when git could not say. */
 export type GitWorktreeRow = GitWorktree & { repoId?: string; pending?: { commits: number; files: number } };
 
+/** One read of a shared folder by an AI session; `start` and `end` share an `id`. */
+export interface RepoRead {
+  id: string;
+  phase: "start" | "end";
+  /** The reading session's key. */
+  reader: string;
+  kind: "file" | "search";
+  target: string;
+  ok?: boolean;
+  /** The folder's project key; absent for agent data. */
+  source?: string;
+  sourceNode: string;
+  sourceLabel: string;
+}
+
 /**
  * Identifies one terminal: a node, optionally scoped to a repository. A
  * folder's plain terminal, opened beside its agent, is a session of its own,
@@ -1126,6 +1141,10 @@ export interface CockpitApi {
   keepAwake(): Promise<KeepAwake>;
   /** `busy`: some session is working now. Main blocks sleep per the mode; an unknown mode is ignored. */
   setKeepAwake(mode: KeepAwake, busy: boolean): Promise<void>;
+  /** Whether closing the lid leaves this PC awake, as the OS has it now; undefined with no lid. */
+  lidAwake(): Promise<boolean | undefined>;
+  /** Asks for admin rights where the OS wants them, then returns what the OS now says. */
+  setLidAwake(on: boolean): Promise<boolean | undefined>;
   /** The usage after any read, the ones main makes by itself included (this PC's status line saved a new one). */
   onUsage(handler: (usage: import("../agent/usage.ts").Usage) => void): void;
   /**
@@ -1133,6 +1152,8 @@ export interface CockpitApi {
    * it: `direct` its e-mail ("" unread) when that login is no account set up.
    */
   onSessionAccount(handler: (key: string, agent: import("../agent/claude-accounts.ts").AccountAgent, account: string, direct?: string) => void): void;
+  /** An AI session's read of a shared folder began (`start`) or ended (`end`, with `ok`). */
+  onRepoRead(handler: (read: RepoRead) => void): void;
   /** A folder's AI moves to its next account; `why` "auth" when its sign-in failed rather than its limit. */
   claudeSwitch(nodeId: string, repoId: string, why?: "limit" | "auth"): Promise<{ resume?: string; account: string } | { none: true }>;
   /** The folder's AI onto the first account in its order not at its limit, the same conversation going on; none when already there. */
@@ -1326,6 +1347,8 @@ export const channels = {
   appMetrics: "app:app-metrics",
   keepAwake: "app:keep-awake",
   setKeepAwake: "app:set-keep-awake",
+  lidAwake: "app:lid-awake",
+  setLidAwake: "app:set-lid-awake",
   usageChanged: "app:usage-changed",
   setMcpAgents: "share:mcp-agents",
   pasteImage: "app:paste-image",
@@ -1426,6 +1449,7 @@ export const channels = {
   claudeAccountsSet: "claude:accounts-set",
   accountAdd: "accounts:add",
   sessionAccount: "accounts:session",
+  repoRead: "share:repoRead",
   accountRename: "accounts:rename",
   accountRemove: "accounts:remove",
   claudeSwitch: "claude:switch",

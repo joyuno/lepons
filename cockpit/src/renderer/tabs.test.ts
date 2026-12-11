@@ -1,7 +1,8 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 
-import { bandOf, botTabName, dropAllowed, dropZone, place, projectOf, projectOfFile, type LeafView } from "./tabs.ts";
+import { BAND_HUES, bandOf, bands, botTabName, dropAllowed, dropZone, place, projectOf, projectOfFile, type LeafView } from "./tabs.ts";
+import { MAX_PANES } from "./pane-size.ts";
 
 test("a bot's tab says Bot, with its name when it has one", () => {
   assert.equal(botTabName("라피드-마케팅"), "Bot · 라피드-마케팅");
@@ -58,7 +59,39 @@ test("never takes another project's pane: blocked when nothing can split", () =>
 
 test("a project keeps its band colour", () => {
   assert.equal(bandOf("pc::a"), bandOf("pc::a"));
-  for (const id of ["pc", "pc::a", "srv::b", "x"]) assert.ok(bandOf(id) >= 0 && bandOf(id) < 6);
+  for (const id of ["pc", "pc::a", "srv::b", "x"]) assert.ok(bandOf(id) >= 0 && bandOf(id) < BAND_HUES.length);
+});
+
+test("the first band is not tied to the name's letters: odd and even names both reach every colour", () => {
+  const seen = new Set(Array.from({ length: 200 }, (_, i) => bandOf(`pc::project-${i}`)));
+  assert.equal(seen.size, BAND_HUES.length);
+});
+
+test("as many bands as a screen has panes, so the projects on screen never share one", () => {
+  assert.equal(BAND_HUES.length, MAX_PANES);
+  const eight = ["pc::a", "pc::b", "pc::c", "pc::d", "srv::a", "srv::b", "mac::x", "mac::y"];
+  assert.equal(new Set(bands(eight, new Map()).values()).size, 8);
+});
+
+test("a project keeps the band it had while no other project on screen wears it", () => {
+  const kept = new Map<string, number>();
+  const first = bands(["pc::a", "pc::b"], kept);
+  const again = bands(["pc::b", "pc::c", "pc::a"], kept);
+  assert.equal(again.get("pc::a"), first.get("pc::a"));
+  assert.equal(again.get("pc::b"), first.get("pc::b"));
+  assert.equal(new Set(again.values()).size, 3);
+});
+
+test("two projects that once had the same band: the first on screen keeps it, the other moves", () => {
+  const kept = new Map([["pc::a", 2], ["pc::b", 2]]);
+  const got = bands(["pc::a", "pc::b"], kept);
+  assert.equal(got.get("pc::a"), 2);
+  assert.notEqual(got.get("pc::b"), 2);
+  assert.equal(kept.get("pc::b"), got.get("pc::b"));
+});
+
+test("one project in two panes is one band", () => {
+  assert.equal(bands(["pc::a", "pc::a", "pc::b"], new Map()).size, 2);
 });
 
 const rect = { left: 0, top: 0, width: 400, height: 200 };

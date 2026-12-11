@@ -63,8 +63,9 @@ import { statusFrom } from "../phone/status.ts";
 import { layoutOf, leaves, readLayout, restorable, type SavedLayout } from "./restore.ts";
 import { bottomLine, chatAgent, createChatView, dropChat, handoffStep, leaveTakenScreen, leaveTerminal, liveLine, promptBack, TAKEN_SETTLE_MS, readAfterSwitch, typeLine, type ChatView, type Switch } from "./chat-view.ts";
 import { answerCard, chatCard, PC_KEYS, type ChatCard } from "./chat-ask.ts";
+import { createReadTrail } from "./read-trail.ts";
 import { canSplit, dragSizes, MAX_PANES, MAX_TABS, paneFits, splitOrder } from "./pane-size.ts";
-import { bandOf, botTabName, dropAllowed, dropZone, projectOf, projectOfFile, type Zone } from "./tabs.ts";
+import { BAND_HUES, bands, botTabName, dropAllowed, dropZone, projectOf, projectOfFile, type Zone } from "./tabs.ts";
 import { editedPaths, outside, overlap } from "./worktree-files.ts";
 import { homeTerminal, leafView, projectZone, shownFile, shownKey, shownTab, shownWeb, Workspace, type Direction, type PaneChanges, type PaneFile, type PaneWeb, type PaneLeaf, type PaneNode, type PaneSplit, type PaneTab, type Landing, type ProjectZone } from "./workspace.ts";
 import { canTypeInto, ghLoginLine, gitInstallLine, installLine, installQuestion, terminalShell, tmuxInstallLine, type MissingAgent } from "../agent/install.ts";
@@ -161,6 +162,24 @@ function terminalFont(): string {
 }
 
 const workspace = new Workspace();
+/** Who is reading which shared folder, drawn on the panes. */
+const readTrail = createReadTrail({
+  panel: terminalPanel,
+  leaves: () => workspace.leaves(),
+  bandKey,
+  // The band the folder wears on screen; off screen, one no pane on screen wears (while there are eight or fewer).
+  hueOf: (projectKey) => {
+    const key = bandKey(projectKey);
+    return BAND_HUES[paneBands.get(key) ?? bands([...paneBands.keys(), key], keptBands).get(key)!]!;
+  },
+  focus: focusPane,
+  label: (key) => {
+    const found = findByKey(key);
+    const whole = projectLabel(projectOf(key));
+    return found ? { node: machineLabel(found.node), name: found.repo.label } : { node: whole, name: whole };
+  },
+});
+cockpit.onRepoRead((read) => readTrail.onRead(read));
 /** Set while a tab or a pane is dragged: renders wait, so the pane under the pointer stays put. */
 let dragging = false;
 let renderPending = false;
@@ -1918,7 +1937,8 @@ function chatCapable(key: string): boolean {
 const switching = new Map<string, Switch>();
 
 function showsChat(key: string): boolean {
-  return chatCapable(key) && (states.get(key)?.kind === "ready" || lostChats.has(key) || switching.has(key)) && chatViewOn(localStorage.getItem("chatView")) && !answeringInTerminal.has(key);
+  // Moving to another account restarts the session too: its chat stays up meanwhile, not the old screen's limit line.
+  return chatCapable(key) && (states.get(key)?.kind === "ready" || lostChats.has(key) || switching.has(key) || accountMoves.has(key)) && chatViewOn(localStorage.getItem("chatView")) && !answeringInTerminal.has(key);
 }
 
 /**
@@ -2853,6 +2873,15 @@ function terminalFor(key: string) {
   return created;
 }
 
+/** Which band each project on screen wears this render, and the band each project had last (kept from one layout to the next). */
+let paneBands = new Map<string, number>();
+const keptBands = new Map<string, number>();
+/** A worktree wears its project's colour. */
+function bandKey(projectKey: string): string {
+  const project = findByKey(projectKey);
+  return project?.repo.worktree ? sessionKey(project.node.id, project.repo.worktree.of) : projectKey;
+}
+
 /**
  * Rebuilds #terminal from workspace.tree. Every pane has its header, a lone one
  * too: the header is where a session is named and restarted (splitting is
@@ -2869,6 +2898,7 @@ function renderPanes(): void {
   terminalPanel.replaceChildren();
   const multiPane = workspace.leaves().length > 1;
   terminalPanel.classList.toggle("zoomed", workspace.zoomed !== null);
+  paneBands = bands(workspace.leaves().flatMap((leaf) => (leaf.project ? [bandKey(leaf.project)] : [])), keptBands);
   terminalPanel.append(renderPaneNode(workspace.tree, multiPane));
   for (const key of workspace.visibleSessions()) sessionSeenAt.set(key, Date.now());
   // A terminal whose tab is hidden is left out of the new tree: back off-screen.
@@ -2903,6 +2933,7 @@ function renderPanes(): void {
   showFocusMoved(was.focused);
   showTabsMoved(was.strips);
   if (change) movePanes(was, change, carried && !("added" in change) && !("gone" in change) ? carried : undefined);
+  readTrail.paint();
 }
 
 interface PanesBefore {
@@ -3269,7 +3300,7 @@ function renderPaneNode(node: PaneNode, multiPane: boolean): HTMLElement {
   shell.addEventListener(
     "pointerdown",
     (event) => {
-      if ((event.target as HTMLElement).closest(".paneBtn, .paneTab")) return;
+      if ((event.target as HTMLElement).closest(".paneBtn, .paneTab, button.readBadge")) return;
       // In a chat the press keeps its own target: a redraw now moved it mid-press, and the click (a card's option,
       // the chip's menu, a "/" row) never came. The pane is marked focused only; the press focuses what it hit.
       if ((event.target as HTMLElement).closest(".chatView") && node.id !== workspace.focused) markFocused(node.id);
@@ -3323,9 +3354,8 @@ function renderPaneNode(node: PaneNode, multiPane: boolean): HTMLElement {
   label.textContent = node.project ? projectLabel(node.project) : "";
   attachHover(label, () => [label.scrollWidth > label.clientWidth ? label.textContent : "", workspace.canDragPane() ? t("pane.drag") : ""].filter(Boolean).join(" · "));
   const project = node.project ? findByKey(node.project) : undefined;
-  // A worktree wears its project's colour.
-  const band = project?.repo.worktree ? sessionKey(project.node.id, project.repo.worktree.of) : node.project;
-  if (band) header.style.setProperty("--band-h", String([35, 190, 140, 275, 340, 60][bandOf(band)]));
+  const band = node.project ? paneBands.get(bandKey(node.project)) : undefined;
+  if (band !== undefined) header.style.setProperty("--band-h", String(BAND_HUES[band]));
   header.append(label);
   if (file) {
     const textButton = (text: string, run: () => void): HTMLButtonElement => {
@@ -3482,7 +3512,8 @@ function renderPaneNode(node: PaneNode, multiPane: boolean): HTMLElement {
   });
   // A blank web tab in this pane, its address box ready to type in.
   const globe = document.createElement("button");
-  globe.className = "paneBtn";
+  // paneWeb: the tour points at it.
+  globe.className = "paneBtn paneWeb";
   globe.append(lucideIcon("globe"));
   globe.title = t("web.open");
   globe.addEventListener("click", (event) => {
@@ -8411,6 +8442,17 @@ const accountsSpent = new Set<string>();
 const signInMarks = new Set<string>();
 
 /** Claude or Codex at its limit (or signed out), on to the next account in the order, the same conversation going on there. */
+/**
+ * A move to another account has begun: the old screen's limit line is not the new account's (read afresh from its own
+ * screen), and its note goes now. Kept, the note would fill the pane on its own while the session restarts.
+ */
+function leaveLimit(key: string): void {
+  const meta = sessionMeta.get(key);
+  if (meta) sessionMeta.set(key, { ...meta, limited: false, trouble: undefined });
+  if (sessionNotes.get(key) === limitNoted.get(key)?.note) sessionNotes.delete(key);
+  limitNoted.delete(key);
+}
+
 async function nextClaudeAccount(nodeId: string, repoId: string, why: "limit" | "auth" = "limit"): Promise<void> {
   const key = sessionKey(nodeId, repoId);
   if (accountMoves.has(key)) return;
@@ -8434,16 +8476,15 @@ async function nextClaudeAccount(nodeId: string, repoId: string, why: "limit" | 
     // Its tab says the new account at once, not only once the restart is through.
     sessionAccounts.set(key, { agent, id: moved.account });
     if (from?.agent === agent) limitLeft.set(key, { agent, id: from.id, marked: false });
+    leaveLimit(key);
     renderPanes();
-    // The old screen's limit line is not the new account's: read afresh from its own screen.
-    const meta = sessionMeta.get(key);
-    if (meta) sessionMeta.set(key, { ...meta, limited: false, trouble: undefined });
     movedAt.set(key, Date.now());
     // Read again once ownScreenLine gives in: a quiet screen brings no capture of its own.
     setTimeout(() => capturePreview(key), 30_500);
     await restartPaneSession(nodeId, repoId, { executor: agent, resume: moved.resume ?? true, firstPrompt: t("accounts.goOn") });
   } finally {
     accountMoves.delete(key);
+    renderPanes();
   }
 }
 
@@ -8545,19 +8586,19 @@ async function moveToTop(key: string): Promise<void> {
     // Its tab says the new account at once, not only once the restart is through.
     sessionAccounts.set(key, { agent: executor, id: moved.account });
     limitLeft.delete(key);
+    leaveLimit(key);
     renderPanes();
     if (picked !== undefined) void readClaudeAccounts();
     showToast(picked !== undefined
       ? t("accounts.moved", { account: accountLabel(executor, moved.account) })
       : t("accounts.movedTop", { folder: found.repo.label, account: accountLabel(executor, moved.account) }), 5000);
-    const meta = sessionMeta.get(key);
-    if (meta) sessionMeta.set(key, { ...meta, limited: false, trouble: undefined });
     movedAt.set(key, Date.now());
     // Read again once ownScreenLine gives in: a quiet screen brings no capture of its own.
     setTimeout(() => capturePreview(key), 30_500);
     await restartPaneSession(found.node.id, found.repo.id, { executor, resume: moved.resume ?? true });
   } finally {
     accountMoves.delete(key);
+    renderPanes();
   }
 }
 
@@ -8878,6 +8919,8 @@ const footer = mountFooter(el("footerRight"), {
   appMetrics: () => cockpit.appMetrics(),
   keepAwake: () => cockpit.keepAwake(),
   setKeepAwake: (mode, busy) => cockpit.setKeepAwake(mode, busy),
+  lidAwake: () => cockpit.lidAwake(),
+  setLidAwake: (on) => cockpit.setLidAwake(on),
 });
 
 // The search window: Ctrl+Shift+P (Cmd+P on a Mac) or the rail's 검색 tab.
@@ -9543,6 +9586,7 @@ async function startTour(): Promise<void> {
       step("guide", byId("openGuide"), true),
       step("rail", byId("workspaces")),
       step("split", () => splitRightButton),
+      step("pane", () => document.querySelector(".paneWeb")),
       step("map", byId("openMap")),
       step("workflow", byId("openWorkflow")),
       step("broadcast", byId("listBroadcast")),

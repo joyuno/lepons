@@ -1,4 +1,5 @@
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
+import { randomUUID } from "node:crypto";
 import { z } from "zod";
 
 import { sharedReads } from "../machine/machine.ts";
@@ -6,7 +7,7 @@ import type { RepoCatalog } from "./catalog.ts";
 import { delegateAgents, type AgentKind } from "../agent/agents.ts";
 import { MAX_SCHEDULE_TEXT, parseWhen, type When } from "../agent/schedule.ts";
 import type { BrowserHub } from "../main/browser-drive.ts";
-import { DRIVE_RULES, registerBrowserTools } from "./browser-tools.ts";
+import { callerOf, DRIVE_RULES, registerBrowserTools } from "./browser-tools.ts";
 import { registerDesktopTools, type DesktopHub } from "./desktop-tools.ts";
 
 /** The desktop tools' rules, in the instructions of this PC's endpoint only. */
@@ -86,6 +87,41 @@ export interface DriveTools {
   browser?: BrowserHub;
   /** Only on this PC's endpoint. */
   desktop?: DesktopHub;
+  /** Told when a known session's read_file/search_repo starts and ends. */
+  onRead?(event: RepoReadEvent): void;
+}
+
+/** One read of a shared folder by an AI session; `start` and `end` share an `id`, `ok` is on `end` only. */
+export interface RepoReadEvent {
+  id: string;
+  phase: "start" | "end";
+  reader: string;
+  wireId: string;
+  kind: "file" | "search";
+  target: string;
+  ok?: boolean;
+}
+
+type ToolExtra = Parameters<typeof callerOf>[1];
+type ToolOut = { isError?: boolean };
+
+/** Runs a read and reports it to drive.onRead; an unknown caller reads unreported. */
+async function reported<T extends ToolOut>(
+  drive: DriveTools | undefined, extra: ToolExtra, wireId: string, kind: RepoReadEvent["kind"], target: string, run: () => Promise<T>,
+): Promise<T> {
+  const caller = drive?.onRead ? callerOf(drive, extra) : undefined;
+  if (!drive?.onRead || !caller?.ok) return run();
+  const id = randomUUID();
+  const base = { id, reader: caller.key, wireId, kind, target };
+  drive.onRead({ ...base, phase: "start" });
+  let ok = false;
+  try {
+    const result = await run();
+    ok = !result.isError;
+    return result;
+  } finally {
+    drive.onRead({ ...base, phase: "end", ok });
+  }
 }
 
 /** A schedule_task call, its `when` already checked by parseWhen. */
@@ -182,7 +218,8 @@ export function createMcpServer(catalog: RepoCatalog, hub: DelegationHub, drive?
         path: z.string().describe("Repository-relative path, using / as the separator"),
       },
     },
-    async ({ repo, path }) => {
+    (args, extra) => reported(drive, extra, args.repo, "file", args.path, async () => {
+      const { repo, path } = args;
       const shared = catalog.find(repo);
       if (!shared) {
         // Naming an unregistered repository is refused without touching any
@@ -233,7 +270,7 @@ export function createMcpServer(catalog: RepoCatalog, hub: DelegationHub, drive?
       return {
         content: [{ type: "text" as const, text: `${header}\nsha256=${entry.as_of.content_hash}\n\n${body}` }],
       };
-    },
+    }),
   );
 
   server.registerTool(
@@ -249,7 +286,8 @@ export function createMcpServer(catalog: RepoCatalog, hub: DelegationHub, drive?
         path: z.string().optional().describe("Optional subdirectory, repository-relative"),
       },
     },
-    async ({ repo, pattern, path }) => {
+    (args, extra) => reported(drive, extra, args.repo, "search", args.pattern, async () => {
+      const { repo, pattern, path } = args;
       const shared = catalog.find(repo);
       if (!shared) {
         return {
@@ -289,7 +327,7 @@ export function createMcpServer(catalog: RepoCatalog, hub: DelegationHub, drive?
         .map((match) => `${match.path}:${match.line}: ${match.text}`)
         .join("\n");
       return { content: [{ type: "text" as const, text: `${header}\n\n${body}` }] };
-    },
+    }),
   );
 
   server.registerTool(

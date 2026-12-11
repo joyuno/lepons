@@ -74,11 +74,13 @@ import { removeFoldersAsk, validateRepoLabel } from "../repo/label.ts";
 import { currentLocale, dictionaries, setLocale, isLocale, t, formatDate, inEnglish, type Locale } from "../i18n/i18n.ts";
 import { startMcpEndpoint, type McpEndpoint } from "../mcp/http.ts";
 import { startRepoBridge, type RepoBridge } from "../mcp/bridge.ts";
+import { readRelay } from "../mcp/read-relay.ts";
 import { SESSION_HEADER, SESSION_VARIABLE } from "../mcp/caller.ts";
 import { OutputRing } from "../phone/screen.ts";
 import { usageSummary } from "../phone/server.ts";
 import {
   reachableRepo,
+  readSource,
   selectSharedRepos,
   wireRepoId,
   type CandidateRepo,
@@ -154,6 +156,7 @@ import {
 } from "../shared/ipc.ts";
 import { heldPictures, parseTranscript, projectSlug, transcriptDir, transcriptId } from "../workflow/transcript.ts";
 import { startLlmHost, type LlmHost, type LlmLaunch } from "./llm-host.ts";
+import { readLidAwake, setLidAwake } from "./lid-awake.ts";
 import { LLM_KEY_ENV } from "../agent/local-llm.ts";
 import { afterDraftMark, badgeCount, cleanDraft, commitChanges, createBranch, deleteBranch, discardFile, DRAFT_MARK, draftInput, draftLine, draftPrompt, draftSet, fetchOnce, LIST_CAP, localRead, PANEL_FLAGS, pullChanges, pushChanges, readAsGit, readAuthor, readBranches, readChanges, readWorktrees, remoteRead, setAuthor, switchBranch, type GitRead } from "./git-panel.ts";
 import { addWorktree, goneWorktrees, localHost, mergeWorktree, movedTranscript, pendingWork, remoteHost, removeWorktree, startRepo, within, type WorktreeHost } from "./worktree.ts";
@@ -1081,8 +1084,8 @@ function buildSession(
  */
 function candidateRepos(): CandidateRepo[] {
   return nodes.list().flatMap((node) => {
-    const roots: Array<{ id: string; label: string; path: string; kind: RepoKind }> = node.repos.map(
-      (repo) => ({ ...repo, kind: "folder" }),
+    const roots: Array<{ id: string; label: string; path: string; kind: RepoKind; repoId?: string }> = node.repos.map(
+      (repo) => ({ ...repo, kind: "folder", repoId: repo.id }),
     );
 
     // Agent data is offered without asking, because it is where the session
@@ -1106,6 +1109,7 @@ function candidateRepos(): CandidateRepo[] {
       nodeLabel: node.label,
       root: repo.path,
       kind: repo.kind,
+      ...(repo.repoId === undefined ? {} : { repoId: repo.repoId }),
       salt: salts.for(wireRepoId(node.id, repo.path)),
       // Worked out on use: listing every repo at startup (to prune grants)
       // read each PC's key, and one PC with no key threw before any handler
@@ -3214,7 +3218,7 @@ app.whenReady().then(() => {
   // used until that place has a new one.
   const lastUsage = new Map<string, Usage>();
   const reading = (place: string, now: Usage): Usage => {
-    // Within a window the percent never drops: keep this place's own high-water mark (in memory only).
+    // Within a window a drop to 0 is a bad reading: keep this place's last real one (in memory only).
     // A conversation a /login moved counts for the account it is on now, not the one its file is named for.
     const moves = [...loginMoves.values()];
     const moved = (usage: Usage | undefined): Usage | undefined => usage?.claudeByAccount ? { ...usage, claudeByAccount: movedReadings(usage.claudeByAccount, moves) } : usage;
@@ -3325,6 +3329,17 @@ app.whenReady().then(() => {
     awakeBusy = busy === true;
     applyAwake();
   });
+  ipcMain.handle(channels.lidAwake, () => readLidAwake());
+  // The lid actions from before on was turned on here, so off puts the user's own choice back.
+  const lidStore = new TextMapStore(join(userData, "lid-awake.json"));
+  const lidMemory = {
+    get: (): [number, number] | undefined => {
+      const [ac, dc] = [lidStore.get("ac"), lidStore.get("dc")].map((text) => (text === undefined ? NaN : Number(text)));
+      return Number.isInteger(ac) && Number.isInteger(dc) ? [ac!, dc!] : undefined;
+    },
+    set: (values: [number, number] | undefined) => { lidStore.set("ac", values ? String(values[0]) : ""); lidStore.set("dc", values ? String(values[1]) : ""); },
+  };
+  ipcMain.handle(channels.setLidAwake, (_event, on: unknown) => (typeof on === "boolean" ? setLidAwake(on, lidMemory) : readLidAwake()));
   // Coalesce simultaneous PC and phone requests; a refresh otherwise reads disk again.
   let tokenStatsRead: Promise<TokenStats> | undefined;
   const readTokenStats = (): Promise<TokenStats> => {
@@ -3671,6 +3686,11 @@ app.whenReady().then(() => {
       browser,
       // This PC's screen only: a remote PC's endpoint never lists desktop_* tools.
       ...(nodeId === localNodeId && desktopSupported ? { desktop } : {}),
+      onRead: readRelay(
+        (wireId) => buildCatalog(nodeId).find(wireId) !== undefined,
+        (wireId) => readSource(candidateRepos(), wireId),
+        (read) => { if (!window.isDestroyed()) window.webContents.send(channels.repoRead, read); },
+      ),
     });
 
     if (node.kind === "local") {

@@ -334,15 +334,16 @@ export function newestUsage(readings: Usage[]): Usage {
 
 /**
  * The newer of two readings of one account, with any window it shares with the
- * older one (the same resetsAt) never lower than the older's: within a window
- * the used percent only rises, so a drop is a bad reading (a session started
- * after the limit was hit writes 0). Another resetsAt is a real start-over.
+ * older one (the same resetsAt) never dropped to 0 below the older's: a session
+ * started after the limit was hit writes 0, a bad reading. A drop to any other
+ * percent is real -- a company admin's credit reset keeps the reset time -- and
+ * so is another resetsAt, a start-over.
  */
 export function newerReading(a: AgentUsage | undefined, b: AgentUsage): AgentUsage {
   if (!a) return b;
   const [older, newer] = (b.at ?? -1) >= (a.at ?? -1) ? [a, b] : [b, a];
   const raise = (now?: UsageWindow, was?: UsageWindow) =>
-    now && was && now.resetsAt !== undefined && now.resetsAt === was.resetsAt && was.usedPercent > now.usedPercent ? was : now;
+    now && was && now.resetsAt !== undefined && now.resetsAt === was.resetsAt && now.usedPercent === 0 && was.usedPercent > 0 ? was : now;
   const fiveHour = raise(newer.fiveHour, older.fiveHour);
   const week = raise(newer.week, older.week);
   return fiveHour === newer.fiveHour && week === newer.week

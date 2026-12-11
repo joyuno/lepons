@@ -54,11 +54,45 @@ export function place(
   return beside !== undefined ? { split: beside } : { blocked: true };
 }
 
-/** One of six band colours, the same for a project every time. */
+/** The band hues: as many as a screen has panes (MAX_PANES), so the projects on one screen never share one. */
+export const BAND_HUES = [35, 190, 140, 275, 320, 60, 220, 0];
+
+/**
+ * A project's first choice of band. Mixed (FNV-1a, then an avalanche) rather than `hash * 31 + char`: that
+ * one's parity was the parity of the name's letters, so half the names only ever got the even bands.
+ */
 export function bandOf(project: string): number {
-  let hash = 0;
-  for (const char of project) hash = (hash * 31 + char.charCodeAt(0)) >>> 0;
-  return hash % 6;
+  let hash = 0x811c9dc5;
+  for (const char of project) hash = Math.imul(hash ^ char.charCodeAt(0), 0x01000193) >>> 0;
+  hash = Math.imul(hash ^ (hash >>> 16), 0x45d9f3b) >>> 0;
+  return ((hash ^ (hash >>> 16)) >>> 0) % BAND_HUES.length;
+}
+
+/**
+ * Each project on screen (`onScreen`, in pane order) and its band: the one it had (`kept`) while no project
+ * before it on screen wears it, else the least worn one, tried from its own first choice. `kept` learns the
+ * new ones, so a project keeps its colour from one layout to the next.
+ */
+export function bands(onScreen: readonly string[], kept: Map<string, number>): Map<string, number> {
+  const out = new Map<string, number>();
+  const worn = (band: number): number => [...out.values()].filter((each) => each === band).length;
+  const projects = [...new Set(onScreen)];
+  for (const project of projects) {
+    const had = kept.get(project);
+    if (had !== undefined && had < BAND_HUES.length && worn(had) === 0) out.set(project, had);
+  }
+  for (const project of projects) {
+    if (out.has(project)) continue;
+    const first = bandOf(project);
+    let best = first;
+    for (let step = 1; step < BAND_HUES.length; step++) {
+      const band = (first + step) % BAND_HUES.length;
+      if (worn(band) < worn(best)) best = band;
+    }
+    out.set(project, best);
+    kept.set(project, best);
+  }
+  return out;
 }
 
 export type Zone = "center" | "right" | "bottom";

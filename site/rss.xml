@@ -6,7 +6,14 @@
     <atom:link href="https://lepons.app/rss.xml" rel="self" type="application/rss+xml"/>
     <description>여러 PC의 AI 코딩 세션(Claude Code, Codex 등)을 한 화면에서 보고 폰으로 이어서 답하는 무료 앱 Lepons의 소식이에요.</description>
     <language>ko</language>
-    <lastBuildDate>Wed, 09 Dec 2026 16:00:00 +0900</lastBuildDate>
+    <lastBuildDate>Fri, 11 Dec 2026 13:00:00 +0900</lastBuildDate>
+    <item>
+      <title>Lepons 1.14.2: 다른 PC 폴더를 읽는 순간이 칸에 보여요</title>
+      <link>https://lepons.app/#download</link>
+      <guid isPermaLink="false">lepons-1.14.2</guid>
+      <pubDate>Fri, 11 Dec 2026 13:00:00 +0900</pubDate>
+      <description>AI가 공유받은 다른 PC 폴더를 읽으면 칸 사이로 빛 꼬리가 지나가고, 두 칸 이름 옆에 무엇을 읽는지 보여요. 노트북 덮개를 덮어도 깨어 있게 할 수 있어요. 칸 8개까지 띠 색이 모두 달라요. 회사 관리자가 크레딧을 초기화하면 사용량에 바로 반영돼요.</description>
+    </item>
     <item>
       <title>Lepons 1.14.1: 설정 스크롤 튕김과 대화 화면 끈 뒤 터미널 깨짐 수정</title>
       <link>https://lepons.app/#download</link>

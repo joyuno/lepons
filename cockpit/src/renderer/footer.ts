@@ -25,6 +25,10 @@ export interface FooterDeps {
   appMetrics(): Promise<AppMetrics>;
   keepAwake(): Promise<KeepAwake>;
   setKeepAwake(mode: KeepAwake, busy: boolean): void | Promise<void>;
+  /** Closing the lid leaves this PC awake, as the OS has it; undefined with no lid. */
+  lidAwake(): Promise<boolean | undefined>;
+  /** May show the OS admin prompt; resolves to what the OS then says. */
+  setLidAwake(on: boolean): Promise<boolean | undefined>;
 }
 
 const POLL_MS = 5000;
@@ -92,6 +96,8 @@ export function mountFooter(right: HTMLElement, deps: FooterDeps): { tick(): voi
   let mode: KeepAwake = "off";
   let busy = false;
   let loaded = false; // until the saved mode is read, "off" is only a guess and must not be sent
+  let lid: boolean | undefined; // read from the OS each time the menu opens; undefined hides the row
+  let lidBusy = false; // an admin prompt may be up
   const loads = new Map<string, PcResources | null>();
 
   const poller = pcResourcePoller(deps, (id, resources) => {
@@ -162,10 +168,11 @@ export function mountFooter(right: HTMLElement, deps: FooterDeps): { tick(): voi
       paintApp();
       return sigOf("sessions");
     }
+    pop.append(node("div", "footHead", t("footer.awakeTip")));
     for (const choice of ["off", "working", "on"] as const) {
       const line = row();
       line.setAttribute("aria-pressed", String(mode === choice));
-      line.append(node("span", "footName", t(awakeKey[choice])), node("span", "footCheck", mode === choice ? "✓" : ""));
+      line.append(node("span", `footRadio${mode === choice ? " on" : ""}`), node("span", "footName", t(awakeKey[choice])));
       line.onclick = () => {
         mode = choice;
         void deps.setKeepAwake(mode, busy);
@@ -175,7 +182,36 @@ export function mountFooter(right: HTMLElement, deps: FooterDeps): { tick(): voi
       };
       pop.append(line);
     }
+    if (lid !== undefined) {
+      const line = row();
+      line.setAttribute("role", "switch");
+      line.setAttribute("aria-checked", String(lid));
+      line.disabled = lidBusy;
+      line.setAttribute("aria-busy", String(lidBusy));
+      line.title = t("footer.lidTip");
+      line.append(node("span", "footName", t("footer.lid")), node("span", "footSwitch"));
+      line.onclick = () => {
+        lidBusy = true;
+        fill();
+        const done = (now: boolean | undefined) => {
+          lid = now;
+          lidBusy = false;
+          refill();
+          if (open === "awake" && !pop?.contains(document.activeElement)) pop?.querySelector<HTMLElement>('[role="switch"]')?.focus(); // it was disabled while waiting
+        };
+        deps.setLidAwake(!lid).then(done, () => done(lid));
+      };
+      pop.append(node("div", "footSep"), line, node("div", "footNote footHint", t("footer.lidHint")));
+    }
     return mode;
+  };
+
+  /** Redraws the awake menu if it is open, keeping the keyboard on the same button (a rebuild would drop it). */
+  const refill = () => {
+    if (open !== "awake" || !pop) return;
+    const at = [...pop.querySelectorAll("button")].indexOf(document.activeElement as HTMLButtonElement);
+    fill();
+    if (at >= 0) pop.querySelectorAll<HTMLElement>("button")[at]?.focus();
   };
 
   const wrap = (line: HTMLElement, extra: HTMLElement): HTMLElement => {
@@ -233,6 +269,7 @@ export function mountFooter(right: HTMLElement, deps: FooterDeps): { tick(): voi
     document.addEventListener("pointerdown", onPointerDown, true);
     document.addEventListener("keydown", onKey, true);
     if (kind === "pcs") poller.open();
+    if (kind === "awake" && !lidBusy) deps.lidAwake().then((now) => { if (now !== lid && !lidBusy) { lid = now; refill(); } }, () => {});
     (pop.querySelector<HTMLElement>(`.footRow[aria-pressed="true"]`) ?? pop.querySelector<HTMLElement>("button"))?.focus();
   };
   for (const kind of ["pcs", "sessions", "awake"] as const) items[kind].onclick = () => show(kind);

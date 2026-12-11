@@ -44,6 +44,9 @@ a { color: var(--link); text-underline-offset: 3px; }
 .top nav { display: flex; gap: 24px; }
 .top nav a { color: var(--ink); text-decoration: none; font-weight: 500; }
 .top nav a:hover { text-decoration: underline; }
+.top nav { align-items: center; }
+.top nav .gh { display: inline-flex; align-items: center; gap: 6px; padding: 5px 12px; border: 1.5px solid var(--ink); border-radius: 999px; font-size: .875rem; font-weight: 600; line-height: 1.2; }
+.top nav .gh:hover { text-decoration: none; background: var(--ink); color: var(--ground); }
 .herotext { display: grid; gap: 20px clamp(32px, 4vw, 64px); align-items: end; max-width: 1360px; margin: clamp(16px, 2.6vw, 36px) auto 0; }
 @media (min-width: 1041px) { .herotext { grid-template-columns: auto minmax(0, 1fr); } }
 h1 { margin: 0; font-size: clamp(2.3rem, 5.6vw, 5.25rem); line-height: 1.14; font-weight: 800; letter-spacing: -.035em; text-wrap: balance; }
@@ -52,6 +55,23 @@ html[lang=en] h1 { font-size: clamp(2.1rem, 4.5vw, 4.125rem); }
 .act { display: flex; flex-wrap: wrap; align-items: center; gap: 12px 18px; margin: 18px 0 0; color: var(--on-block); font-size: .9375rem; }
 .btn { display: inline-block; padding: 12px 22px; border-radius: 12px; background: var(--ink); color: var(--ground); font-weight: 700; text-decoration: none; }
 .btn:hover { background: color-mix(in srgb, var(--ink) 84%, var(--pipe)); }
+
+/* ---------- The hero's feature clips: tabs over the player's top right */
+.demo { max-width: 1360px; margin: clamp(14px, 2vw, 24px) auto 0; padding-bottom: 20px; }
+.dtabs { display: flex; gap: 4px; width: fit-content; max-width: 100%; margin: 0 0 12px auto; padding: 4px; overflow-x: auto; scrollbar-width: none; border: 1px solid var(--on-block); border-radius: 12px; }
+.dtabs::-webkit-scrollbar { display: none; }
+.dtabs button { flex: none; padding: 7px 14px; border: 1.5px solid transparent; border-radius: 9px; background: none; color: var(--on-block); font: inherit; font-size: .9375rem; font-weight: 600; white-space: nowrap; cursor: pointer; }
+.dtabs button:hover { color: var(--ink); }
+.dtabs button[aria-selected="true"] { border-color: var(--ink); background: var(--sheet); color: var(--ink); }
+.dtabs button:focus-visible { outline: 3px solid var(--link); outline-offset: 1px; }
+.dframe { overflow: hidden; border: 1px solid var(--line); border-radius: 14px; background: #12161d; box-shadow: 0 18px 50px rgba(17, 22, 29, .22); }
+.dframe video { display: block; width: 100%; height: auto; aspect-ratio: 1920 / 1200; }
+.dcap { margin: 14px 0 0; color: var(--ink); font-weight: 500; }
+@media (max-width: 720px) {
+  .dtabs { margin-left: 0; }
+  .dframe { border-radius: 12px; }
+  .dframe video { aspect-ratio: 4 / 5; }
+}
 
 /* ---------- The map */
 .mapfig { display: flex; flex-direction: column; max-width: 1360px; margin: clamp(14px, 2vw, 24px) auto 0; padding-bottom: 20px; }
@@ -148,7 +168,6 @@ body:has(#still:checked) :is(.ubar, .ubar i) { transition: none; }
 
 figcaption { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 20px; margin-top: 12px; font-size: .875rem; color: var(--on-block); }
 .key { display: inline-flex; align-items: center; color: var(--ink); font-weight: 500; }
-.drawn { margin-left: auto; }
 /* Narrow: the key comes first, and the phone rises from the block's bottom edge. */
 @media (max-width: 1040px) {
   .map.wide { display: none; }
@@ -156,7 +175,7 @@ figcaption { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 20px;
   .mapfig { padding-bottom: 0; }
   figcaption { order: 1; margin: 0 0 16px; }
 }
-.pause { padding: 6px 12px; border: 1px solid var(--on-block); border-radius: 8px; color: var(--ink); cursor: pointer; }
+.pause { margin-left: auto; padding: 6px 12px; border: 1px solid var(--on-block); border-radius: 8px; color: var(--ink); cursor: pointer; }
 #still:focus-visible ~ .pause { outline: 3px solid var(--link); outline-offset: 2px; }
 #still:checked ~ .pause { background: var(--ink); color: var(--ground); }
 @media (prefers-reduced-motion: reduce) { .pause, #still { display: none; } }
@@ -237,7 +256,7 @@ label.ptab:hover { color: var(--ink); }
 #u0:checked ~ .uchips [for=u0], #u1:checked ~ .uchips [for=u1], #u2:checked ~ .uchips [for=u2], #u3:checked ~ .uchips [for=u3] { border-color: var(--link); background: color-mix(in srgb, var(--link) 10%, var(--ground)); font-weight: 600; }
 #u0:focus-visible ~ .uchips [for=u0], #u1:focus-visible ~ .uchips [for=u1], #u2:focus-visible ~ .uchips [for=u2], #u3:focus-visible ~ .uchips [for=u3] { outline: 3px solid var(--link); outline-offset: 2px; }
 .uchart { padding: 14px 16px 12px; border: 1px solid var(--line); border-radius: 10px; }
-.uhead { display: flex; gap: 8px; margin: 0 0 8px; font-size: .75rem; }
+.uhead { display: flex; justify-content: flex-end; gap: 8px; margin: 0 0 8px; font-size: .75rem; }
 .uhead span { flex: 1; color: var(--muted); }
 .uhead b, .umoney { font-weight: 600; }
 .uhead b, .uaxis, .udays, .umoney { font-variant-numeric: tabular-nums; }
@@ -304,6 +323,10 @@ label.ptab:hover { color: var(--ink); }
 .shot { display: block; width: 100%; height: auto; border: 1px solid var(--line); border-radius: 14px; background: var(--sheet); }
 .leg > .shot { margin-top: clamp(24px, 3vw, 36px); }
 .copy > .shot { margin-top: 20px; }
+.copy > .shot + h2 { margin-top: clamp(48px, 5vw, 72px); }
+.copy > .usage { margin-top: 20px; }
+.leg > .shot + .twin { margin-top: clamp(64px, 7vw, 104px); }
+.ico { width: 1em; height: 1em; vertical-align: -0.125em; }
 .shotnote { margin: 10px 0 0; font-size: .875rem; line-height: 1.5; color: var(--muted); }
 .leg > .shotnote + .twin { margin-top: clamp(48px, 6vw, 88px); }
 .leg.big { grid-template-columns: minmax(0, 3fr) minmax(0, 2fr); }
@@ -349,7 +372,6 @@ label.ptab:hover { color: var(--ink); }
   .plat + .plat { padding-left: 0; border-left: 0; }
   .plat:nth-child(even) { padding-left: 16px; border-left: 2px solid var(--on-amber); }
   .plat:nth-child(n+3) { border-top: 2px solid var(--on-amber); }
-  .drawn { margin-left: 0; flex-basis: 100%; }
   .leg.left:last-of-type { padding-bottom: 56px; }
 }
 @media (max-width: 460px) {

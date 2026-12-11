@@ -217,6 +217,22 @@ test("tool calls pool into one action row, flushed when narration resumes", () =
   assert.equal("paths" in parseTranscript(jsonl, true).events[0]!, false);
 });
 
+test("Lepons shared reads get a label, its other tools stay unlabelled", () => {
+  const jsonl = line({
+    type: "assistant",
+    timestamp: "2026-08-04T01:00:00.000Z",
+    message: {
+      role: "assistant",
+      content: [
+        { type: "tool_use", id: "t1", name: "mcp__lepons__read_file", input: { repo: "r", path: "src/api/orders.ts" } },
+        { type: "tool_use", id: "t2", name: "mcp__lepons__search_repo", input: { repo: "r", pattern: "orders" } },
+        { type: "tool_use", id: "t3", name: "mcp__lepons__list_repos", input: {} },
+      ],
+    },
+  });
+  assert.deepEqual((parseTranscript(jsonl).events[0] as { labels: string[] }).labels, ["Lepons read orders.ts", "Lepons search orders"]);
+});
+
 test("long text clips at a sentence boundary, not mid-word", () => {
   const first = "이 문장은 온전히 살아남아야 한다.";
   const jsonl = line({

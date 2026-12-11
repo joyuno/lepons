@@ -526,3 +526,13 @@ test("a rollout's thread id is its session_meta's, when its first line is whole"
   assert.equal(rolloutId(`ion_meta","payload":{"id":"${id}"}}\n{"type":"event_msg"}`), undefined, "a cut first line and nothing naming the thread");
   assert.equal(rolloutId(JSON.stringify({ type: "session_meta", payload: { id: "not-an-id" } })), undefined);
 });
+
+test("Lepons MCP calls keep the generic MCP label, whichever tool", () => {
+  const jsonl = [
+    line("session_meta", { cwd: "/home/me/app" }),
+    done({ type: "McpToolCall", server: "lepons", tool: "read_file" }),
+    done({ type: "McpToolCall", server: "lepons", tool: "list_repos" }),
+  ].join("\n");
+  const action = parseCodexRollout(jsonl).events[0];
+  assert.deepEqual(action?.kind === "action" && action.labels, ["MCP lepons.read_file", "MCP lepons.list_repos"]);
+});
