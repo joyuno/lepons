@@ -165,6 +165,12 @@ Remote-SSH는 원격에 VS Code Server를 설치해 개발 환경을 만듭니�
 **무료인가요?**
 네, 무료입니다. Lepons는 MIT 라이선스로 공개한 오픈소스 프로젝트이고, 소스 코드는 이 저장소에 있습니다.
 
+## 소스에서 빌드 / 기여하기
+
+**소스에서 빌드 / Build from source** — Node.js 22 이상에서 `cd cockpit && npm install && npm start`. 자세한 순서와 테스트 방법은 [CONTRIBUTING.md](CONTRIBUTING.md)에 있습니다.
+
+**기여하기 / Contributing** — 버그 수정과 화면 개선 PR을 환영합니다. 규칙과 PR이 흘러가는 방식은 [CONTRIBUTING.md](CONTRIBUTING.md), 코드 구조(특히 대화 화면)는 [ARCHITECTURE.md](ARCHITECTURE.md)를 봐 주세요.
+
 ## 지원
 
 - 개인정보처리방침: https://lepons.app/privacy

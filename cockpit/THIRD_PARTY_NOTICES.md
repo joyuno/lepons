@@ -90,6 +90,15 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
 
+## Fonts are not MIT-licensed
+
+The fonts bundled with the desktop app (`cockpit/src/renderer/fonts/`, copied to
+`dist/fonts/` by the build) are not covered by this repository's MIT License. Each
+keeps its own license, SIL Open Font License 1.1, included beside the font files
+as `LICENSE-*.txt`. The UI fonts are Pretendard Variable (Copyright (c) 2021, Kil
+Hyung-jin, https://github.com/orioncactus/pretendard) and a subset of Noto Sans SC
+(`LICENSE-NotoSansSC.txt`); the code fonts follow.
+
 ## Code fonts
 
 The code fonts offered in Settings are bundled in `fonts/`, unmodified, each

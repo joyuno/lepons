@@ -165,6 +165,12 @@ Remote-SSH installs VS Code Server on the remote machine to build a dev environm
 **Is it free?**
 Yes. Lepons is an open-source project under the MIT License, and its source code is in this repository.
 
+## Build from source / Contributing
+
+**Build from source** — with Node.js 22 or newer: `cd cockpit && npm install && npm start`. Full steps and how to run the tests are in [CONTRIBUTING.md](CONTRIBUTING.md).
+
+**Contributing** — pull requests for bug fixes and UI improvements are welcome. See [CONTRIBUTING.md](CONTRIBUTING.md) for the rules and how a PR flows, and [ARCHITECTURE.md](ARCHITECTURE.md) for how the code is organized (the chat view in particular).
+
 ## Support
 
 - Privacy policy: https://lepons.app/privacy

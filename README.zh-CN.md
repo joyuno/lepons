@@ -165,6 +165,12 @@ Remote-SSH 会在远程机器上安装 VS Code Server 来搭建开发环境。Le
 **免费吗？**
 免费。Lepons 是采用 MIT 许可证的开源项目，源代码就在本仓库中。
 
+## 从源码构建 / 参与贡献
+
+**从源码构建 / Build from source** — 需要 Node.js 22 或更高版本：`cd cockpit && npm install && npm start`。详细步骤和测试方法见 [CONTRIBUTING.md](CONTRIBUTING.md)（韩语，开头有英文摘要）。
+
+**参与贡献 / Contributing** — 欢迎提交修复 bug 和改进界面的 PR。规则与 PR 流程见 [CONTRIBUTING.md](CONTRIBUTING.md)，代码结构（尤其是聊天视图）见 [ARCHITECTURE.md](ARCHITECTURE.md)（英文）。
+
 ## 支持
 
 - 隐私政策：https://lepons.app/privacy
