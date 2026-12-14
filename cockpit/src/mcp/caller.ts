@@ -10,6 +10,22 @@ export const SESSION_VARIABLE = "LEPONS_SESSION";
  */
 export const NO_SESSION_KEY = "-";
 
+/**
+ * The session key as its variable carries it, for the header it goes into: a header takes printable ASCII only, and a
+ * key holding a folder's name in Korean made Claude refuse the server ("Header 'x-lepons-session' has invalid value").
+ * callerSession reads it back.
+ */
+export const sessionHeaderValue = (key: string): string => encodeURIComponent(key);
+
+/** A header value read back as the key: encoded (sessionHeaderValue), or as sent before it was. */
+function decoded(value: string): string {
+  try {
+    return decodeURIComponent(value);
+  } catch {
+    return value;
+  }
+}
+
 const UNKNOWN = "session_unknown: start this agent from a Lepons session";
 
 /**
@@ -28,6 +44,6 @@ export function callerSession(
   const value = Array.isArray(header) ? header[0] : header;
   const named = value && !value.includes(SESSION_VARIABLE) ? value : undefined;
   const mine = aiSessions.filter((key) => key === endpointNodeId || key.startsWith(`${endpointNodeId}::`));
-  const key = named === undefined ? (mine.length === 1 ? mine[0] : undefined) : mine.find((k) => k === named);
+  const key = named === undefined ? (mine.length === 1 ? mine[0] : undefined) : (mine.find((k) => k === named) ?? mine.find((k) => k === decoded(named)));
   return key === undefined ? { ok: false, error: UNKNOWN } : { ok: true, key };
 }

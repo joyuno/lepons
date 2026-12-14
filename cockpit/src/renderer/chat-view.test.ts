@@ -670,12 +670,45 @@ test("a screen-taking slash command is one alone, of that AI's: with words after
   assert.equal(takesScreen("claude", "/plugin"), true);
   assert.equal(takesScreen("claude", "  /Resume "), true);
   assert.equal(takesScreen("claude", "/model sonnet"), false, "a model named switches in place");
+  for (const line of ["/config theme=dark", "/mcp reconnect x", "/resume x"]) assert.equal(takesScreen("claude", line), false, line);
   assert.equal(takesScreen("claude", "/compact"), false, "it only works");
   assert.equal(takesScreen("claude", "/plugins:do-thing"), false, "a plugin's command");
   assert.equal(takesScreen("codex", "/plugins"), true);
   assert.equal(takesScreen("codex", "/plugin"), false, "Claude's name, not Codex's");
   assert.equal(takesScreen(undefined, "/resume"), false);
   assert.equal(takesScreen("grok", "/resume"), false);
+});
+
+import { chatCommand } from "./chat-view.ts";
+test("/model and /resume alone are the chat's own; with words, a file, or an AI with no list, they go as typed", () => {
+  assert.equal(chatCommand("claude", "/model"), "model");
+  assert.equal(chatCommand("grok", "  /MODEL "), "model", "any AI the chip has");
+  assert.equal(chatCommand(undefined, "/model"), undefined);
+  assert.equal(chatCommand("claude", "/resume"), "resume");
+  assert.equal(chatCommand("codex", " /Resume  "), "resume");
+  assert.equal(chatCommand("grok", "/resume"), undefined, "its past conversations are not listed");
+  assert.equal(chatCommand("claude", "/resume 1234"), undefined);
+  assert.equal(chatCommand("claude", "/model sonnet"), undefined);
+  assert.equal(chatCommand("claude", "/models"), undefined);
+  assert.equal(chatCommand("claude", "/resume", 1), undefined, "a file with it");
+  assert.equal(chatCommand("claude", " /MCP "), "mcp");
+  assert.equal(chatCommand("codex", "/mcp"), undefined, "Codex's goes as before");
+  assert.equal(chatCommand("claude", "/mcp reconnect lepons"), undefined);
+  assert.equal(chatCommand("claude", "/mcp", 1), undefined);
+  assert.equal(chatCommand("claude", "/rewind"), "rewind");
+  assert.equal(chatCommand("codex", "/rewind"), undefined, "Claude's only");
+  assert.equal(chatCommand("claude", "/rewind to the start"), undefined);
+  assert.equal(chatCommand("claude", "/rewind", 1), undefined);
+});
+
+import { resumable } from "./chat-view.ts";
+test("a chat's /resume lists its AI's past conversations, not the one it reads now", () => {
+  const a = "11111111-1111-4111-8111-111111111111";
+  const b = "22222222-2222-4222-8222-222222222222";
+  const found = [{ agent: "claude" as const, id: a, title: "", at: 2 }, { agent: "claude" as const, id: b, title: "", at: 1 }, { agent: "codex" as const, id: b, title: "", at: 1 }];
+  assert.deepEqual(resumable(found, "claude", `/home/u/.claude/projects/x/${a}.jsonl`).map((past) => past.id), [b]);
+  assert.deepEqual(resumable(found, "claude").map((past) => past.id), [a, b], "no record known: all of its");
+  assert.deepEqual(resumable(found, "codex", `/home/u/.codex/sessions/rollout-2026-12-14T10-00-00-${b}.jsonl`), []);
 });
 
 test("the prompt is back when the screen's last line shares a part with its footer before; a dialog's hints share none", () => {
@@ -701,13 +734,109 @@ test("the prompt is back when the screen's last line shares a part with its foot
   assert.equal(promptBack("⏵⏵ accept edits on (shift+tab to cycle)", ""), true, "nothing read before");
 });
 
-test("leaveTakenScreen: back once the dialog closed and the prompt is there again, or at once if nothing came up", () => {
-  const closed = { menuNow: false, quietMs: 2000, changed: true, promptBack: true, sinceMs: 30_000 };
+test("leaveTakenScreen: back only once the screen changed and the prompt is there again", () => {
+  const closed = { menuNow: false, quietMs: 2000, changed: true, promptBack: true };
   assert.equal(leaveTakenScreen(closed), true);
   assert.equal(leaveTakenScreen({ ...closed, promptBack: false }), false, "still in the dialog, whatever it shows");
   assert.equal(leaveTakenScreen({ ...closed, menuNow: true }), false);
   assert.equal(leaveTakenScreen({ ...closed, quietMs: 800 }), false, "a key just now");
-  // Nothing came up: back after 8 s, not before (a dialog that loads first may still be on its way).
-  assert.equal(leaveTakenScreen({ ...closed, changed: false, promptBack: true, sinceMs: 5000 }), false);
-  assert.equal(leaveTakenScreen({ ...closed, changed: false, promptBack: true, sinceMs: 8500 }), true);
+  assert.equal(leaveTakenScreen({ ...closed, changed: false }), false, "a picker that keeps the footer: stays, however long");
+});
+import { ESC_CLEAR_MS, escClears, historyCaret, historyKey, historyRows, historyStep, promptHistory, restoredOut, restoredPrompt } from "./chat-view.ts";
+import { chatKey } from "./tmux-bar.ts";
+
+test("after a stop, a prompt row holding the start of the line sent is that line put back; any other is the person's", () => {
+  const sent = "fix the login bug and\n  add a test for it";
+  assert.equal(restoredPrompt("fix the login bug and add a", sent), true, "wrapped: the row holds its start");
+  assert.equal(restoredPrompt("fix   the login", sent), true, "spaces collapsed");
+  assert.equal(restoredPrompt("fix the login bug and add a test for it", sent), true, "the whole of it");
+  assert.equal(restoredPrompt("hi   ", " hi"), true, "the same words");
+  assert.equal(restoredPrompt("okay now refactor the parser", "ok"), false, "more than was sent: the person's words after it");
+  assert.equal(restoredPrompt("[Pasted text #1 +12 lines]", "a\nlong\npaste"), true, "Claude's placeholder for a paste: the line went in as one");
+  assert.equal(restoredPrompt("[Pasted text #3]", "x"), false, "a one-line chat line is never a paste placeholder: that one is someone else's paste");
+  assert.equal(restoredPrompt("[Pasted text #1 +2 lines] and more", "x"), false, "words beside it are the person's");
+  assert.equal(restoredPrompt("fix the logout", sent), false, "the person's own words");
+  assert.equal(restoredPrompt("", sent), false, "an empty prompt");
+  assert.equal(restoredPrompt(undefined, sent), false, "no prompt on screen");
+  assert.equal(restoredPrompt("anything", "  "), false, "nothing sent");
+});
+
+test("the ↑ history: the record's prompts newest first, then lines sent from here not in it yet, none twice in a row; a cleared draft in its place", () => {
+  const prompts = [{ at: 10, text: "one" }, { at: 20, text: "two" }, { at: 30, text: "two" }];
+  assert.deepEqual(promptHistory(prompts, [], []), ["two", "one"], "the same twice in a row: once");
+  assert.deepEqual(promptHistory(prompts, [{ id: 1, text: "three" }], []), ["three", "two", "one"], "a line on its way is the newest");
+  assert.deepEqual(promptHistory(prompts, [{ id: 1, text: "two" }], []), ["two", "one"]);
+  assert.deepEqual(promptHistory(prompts, [], [{ text: "draft", after: 30, behind: 0 }]), ["draft", "two", "one"], "a draft Esc Esc cleared: the newest then");
+  assert.deepEqual(promptHistory(prompts, [{ id: 1, text: "three" }], [{ text: "draft", after: 30, behind: 1 }]), ["draft", "three", "two", "one"], "cleared after a line still on its way");
+  assert.deepEqual(promptHistory(prompts, [{ id: 2, text: "three" }], [{ text: "draft", after: 30, behind: 1 }]), ["three", "draft", "two", "one"], "a line sent after the clear");
+  assert.deepEqual(promptHistory([...prompts, { at: 40, text: "three" }], [], [{ text: "draft", after: 30, behind: 1 }]), ["three", "draft", "two", "one"], "and once the record has it");
+  assert.deepEqual(promptHistory(prompts, [], [{ text: "early", after: 10, behind: 0 }]), ["two", "early", "one"], "between the prompts it came between");
+  assert.deepEqual(promptHistory([{ at: 1, text: "  " }], [], []), [], "no words: no entry");
+});
+
+test("↑ goes back through the history, ↓ forward, and past the newest gives back the draft", () => {
+  assert.equal(historyStep(-1, 2, "older"), 0);
+  assert.equal(historyStep(0, 2, "older"), 1);
+  assert.equal(historyStep(1, 2, "older"), undefined, "the oldest: stays");
+  assert.equal(historyStep(1, 2, "newer"), 0);
+  assert.equal(historyStep(0, 2, "newer"), -1, "the draft back");
+  assert.equal(historyStep(-1, 2, "newer"), undefined, "on the draft: the caret's own move");
+  assert.equal(historyStep(-1, 0, "older"), undefined, "no history");
+});
+
+test("↑ on the first line recalls (or takes back lines still queued), ↓ on the last goes forward; never with a modifier or an IME", () => {
+  const up = { key: "ArrowUp", shiftKey: false, isComposing: false };
+  const down = { ...up, key: "ArrowDown" };
+  const one = { first: true, last: true };
+  assert.equal(historyKey(up, one, false), "older");
+  assert.equal(historyKey(up, one, true), "back", "a line still queued: taken back, as Claude Code's ↑ edits a queued message");
+  assert.equal(historyKey(up, { first: false, last: true }, false), undefined, "the caret's own move to the line above");
+  assert.equal(historyKey(down, one, true), "newer");
+  assert.equal(historyKey(down, { first: true, last: false }, false), undefined);
+  assert.equal(historyKey({ ...up, isComposing: true }, one, false), undefined, "the IME's");
+  assert.equal(historyKey({ ...up, keyCode: 229 }, one, false), undefined, "the IME's");
+  assert.equal(historyKey({ ...up, shiftKey: true }, one, false), undefined, "a selection");
+  assert.equal(historyKey({ ...up, ctrlKey: true }, one, false), undefined);
+  assert.equal(historyKey({ ...up, key: "Enter" }, one, false), undefined);
+});
+
+test("a second Esc soon after the first clears the composer", () => {
+  assert.equal(escClears(1000, 1000 + ESC_CLEAR_MS), true);
+  assert.equal(escClears(1000, 1001 + ESC_CLEAR_MS), false, "too late: a first Esc again");
+  assert.equal(escClears(-Infinity, 5), false, "no Esc before");
+});
+
+test("Ctrl+R lists the history entries holding the composer's words, any case, newest first; a pick is the entry whole", () => {
+  const history = ["Fix the bug", "add tests\nfor login", "fix later"];
+  assert.deepEqual(historyRows(history, " FIX "), [{ insert: "Fix the bug", label: "Fix the bug" }, { insert: "fix later", label: "fix later" }]);
+  assert.deepEqual(historyRows(history, "").map((row) => row.label), ["Fix the bug", "add tests for login", "fix later"], "nothing typed: every one, each on one line");
+  assert.deepEqual(historyRows(history, "zzz"), []);
+});
+
+test("a key the chat types by itself goes out of copy mode first, never over a question, and only while `may` holds right before it", async () => {
+  const run = async (asks: boolean[], may: boolean, leave?: () => Promise<boolean>) => {
+    const pressed: string[] = [];
+    const ok = await chatKey(leave, { asking: () => asks.shift() ?? false, may: () => may, press: (key) => pressed.push(key) }, "\x03");
+    return { ok, pressed };
+  };
+  assert.deepEqual(await run([false, false], true), { ok: true, pressed: ["\x03"] });
+  assert.deepEqual(await run([false, false], false), { ok: false, pressed: [] }, "no longer wanted: nothing typed");
+  assert.deepEqual(await run([true], true, () => assert.fail("left copy mode for a question")), { ok: false, pressed: [] });
+  assert.deepEqual(await run([false], true, async () => false), { ok: false, pressed: [] }, "still in copy mode");
+  assert.deepEqual(await run([false, true], true, async () => true), { ok: false, pressed: [] }, "a question came up meanwhile");
+});
+
+test("a put-back line whose Ctrl+C did not go comes out of the composer again, unless the person changed it", () => {
+  assert.equal(restoredOut("fix it\nmy draft", "fix it\n"), "my draft");
+  assert.equal(restoredOut("fix it", "fix it"), "");
+  assert.equal(restoredOut("fix it now\nmy draft", "fix it\n"), "fix it now\nmy draft", "edited: left as it is");
+});
+
+test("↑/↓ reach the history from the first or last line; in a text that wraps, only from its very start or end", () => {
+  assert.deepEqual(historyCaret("one\ntwo", 2, 2, false), { first: true, last: false });
+  assert.deepEqual(historyCaret("one\ntwo", 5, 5, false), { first: false, last: true });
+  const long = "a line long enough to wrap in the box";
+  assert.deepEqual(historyCaret(long, 5, 5, true), { first: false, last: false }, "the caret's own move to the row above or below");
+  assert.deepEqual(historyCaret(long, 0, 0, true), { first: true, last: false });
+  assert.deepEqual(historyCaret(long, long.length, long.length, true), { first: false, last: true });
 });

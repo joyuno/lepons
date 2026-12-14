@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 
-import { callerSession, NO_SESSION_KEY } from "./caller.ts";
+import { callerSession, NO_SESSION_KEY, sessionHeaderValue } from "./caller.ts";
 
 const unknown = "session_unknown: start this agent from a Lepons session";
 
@@ -32,4 +32,15 @@ test("the no-session key is never a session, even with one open", () => {
   assert.equal(NO_SESSION_KEY, "-");
   assert.deepEqual(callerSession(NO_SESSION_KEY, "local", ["local::r1"]), { ok: false, error: unknown });
   assert.deepEqual(callerSession([NO_SESSION_KEY], "local", ["local::r1"]), { ok: false, error: unknown });
+});
+
+test("a key with letters a header cannot carry (a Korean folder) goes encoded, and is read back as the key", () => {
+  const key = "mac::/Users/admin/Downloads/마케팅자동화";
+  const sent = sessionHeaderValue(key);
+  assert.match(sent, /^[\x21-\x7e]+$/, "only printable ASCII in the header");
+  assert.deepEqual(callerSession(sent, "mac", [key]), { ok: true, key });
+  // A session started before the encoding: its raw key still names it.
+  assert.deepEqual(callerSession("local::r1", "local", ["local::r1", "local::r2"]), { ok: true, key: "local::r1" });
+  assert.deepEqual(callerSession("local::100%", "local", ["local::100%", "local::r2"]), { ok: true, key: "local::100%" });
+  assert.equal(sessionHeaderValue(NO_SESSION_KEY), NO_SESSION_KEY);
 });

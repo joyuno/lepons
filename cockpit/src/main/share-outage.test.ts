@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 
-import { beginOutage, failedTry, joinRunning, olderThanTunnel, quietRetry, retryable, tellAfterMs, type Outage } from "./share-outage.ts";
+import { beginOutage, cutOff, failedTry, joinRunning, olderThanTunnel, quietRetry, retryable, tellAfterMs, type Outage } from "./share-outage.ts";
 
 // A PC with no lines drawn still gets an endpoint (browser tools), but nobody asked it to share: its endpoint going
 // down or not coming up is no share outage to show or tell about, only a quiet retry.
@@ -75,6 +75,11 @@ test("only an agent older than the tunnel is offered the reconnect", () => {
   ].join("\n");
   assert.deepEqual(olderThanTunnel(listing, ["lepons-api-1a2b3c4d", "lepons-web-5e6f7a8b", "lepons-gone-00000000"], 60), ["lepons-api-1a2b3c4d"]);
   assert.deepEqual(olderThanTunnel(listing.replace("@now 2000", ""), ["lepons-api-1a2b3c4d"], 60), [], "no clock reading, no claim");
+});
+
+test("a session not seen at its endpoint since the share came back is cut off; one seen since is not", () => {
+  const seen = new Map([["pc::a", 900], ["pc::b", 1000], ["pc::c", 1500]]);
+  assert.deepEqual(cutOff(["pc::a", "pc::b", "pc::c", "pc::never"], seen, 1000), ["pc::a", "pc::never"]);
 });
 
 test("a share asked for while one is opening joins it rather than opening a second", async () => {

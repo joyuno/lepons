@@ -54,6 +54,10 @@ export function recordFits(agent: string, path: string): boolean {
   return /^rollout-.*\.jsonl$/.test(path.split(/[\\/]/).pop() ?? "") === (agent === "codex");
 }
 
+/** The conversation a record is, by its file's name (Claude's `<id>.jsonl`); none for no record, or another AI's. */
+export const recordedId = (path: string | undefined, agent: string): string | undefined =>
+  path !== undefined && recordFits(agent, path) ? path.split(/[\\/]/).pop()!.replace(/\.jsonl$/, "") : undefined;
+
 /** Codex's SessionStart hook scripts, beside hook.curl (ensureRegistered writes the one its PC runs). */
 export const CODEX_START_SH = ".lepons/codex-session-start.sh";
 export const CODEX_START_CMD = ".lepons/codex-session-start.cmd";

@@ -9,6 +9,8 @@ import { MAX_SCHEDULE_TEXT, parseWhen, type When } from "../agent/schedule.ts";
 import type { BrowserHub } from "../main/browser-drive.ts";
 import { callerOf, DRIVE_RULES, registerBrowserTools } from "./browser-tools.ts";
 import { registerDesktopTools, type DesktopHub } from "./desktop-tools.ts";
+import { lineRange } from "./read-lines.ts";
+import { sessionsText, type SessionRow } from "./sessions.ts";
 
 /** The desktop tools' rules, in the instructions of this PC's endpoint only. */
 export const DESKTOP_RULES =
@@ -89,6 +91,8 @@ export interface DriveTools {
   desktop?: DesktopHub;
   /** Told when a known session's read_file/search_repo starts and ends. */
   onRead?(event: RepoReadEvent): void;
+  /** The AI sessions open in folders this PC may reach; absent where the endpoint has no session list. */
+  sessions?(): SessionRow[];
 }
 
 /** One read of a shared folder by an AI session; `start` and `end` share an `id`, `ok` is on `end` only. */
@@ -172,6 +176,7 @@ export function createMcpServer(catalog: RepoCatalog, hub: DelegationHub, drive?
         "read_file and search_repo read; they cannot change anything. To have " +
         "a file edited on the machine that owns it, use delegate_task. To run a " +
         "task on a timetable -- one that goes on while this PC is off -- use schedule_task." +
+        (drive?.sessions ? "\n\nTo see what the AI sessions on those machines are doing, call list_sessions before reading files to work it out." : "") +
         (drive?.browser ? `\n\n${DRIVE_RULES}` : "") +
         (drive?.desktop ? `\n\n${DESKTOP_RULES}` : ""),
     },
@@ -212,10 +217,18 @@ export function createMcpServer(catalog: RepoCatalog, hub: DelegationHub, drive?
       title: "Read a file from a shared repository",
       description:
         "Reads the current bytes of one file in a shared repository on another machine. " +
-        "Secrets are masked before they leave that machine; the response states when that happened.",
+        "Secrets are masked before the content reaches you; the response states when that happened. " +
+        "Pass lines for a range only (search_repo gives line numbers), and if_hash with the sha256 of an " +
+        "earlier read to get one line back when the file has not changed.",
       inputSchema: {
         repo: z.string().describe("Repository id from list_repos"),
         path: z.string().describe("Repository-relative path, using / as the separator"),
+        lines: z.string().optional().describe(
+          'Line range to return, 1-based and inclusive: "120-180", or "120-" to the end. search_repo gives line numbers.',
+        ),
+        if_hash: z.string().optional().describe(
+          "The sha256 an earlier read of this file returned. When the file is unchanged the reply is one line with no body.",
+        ),
       },
     },
     (args, extra) => reported(drive, extra, args.repo, "file", args.path, async () => {
@@ -260,15 +273,30 @@ export function createMcpServer(catalog: RepoCatalog, hub: DelegationHub, drive?
         };
       }
 
-      const body = Buffer.from(entry.content_base64, "base64").toString("utf8");
+      const hash = entry.as_of.content_hash;
+      if (args.if_hash === hash) {
+        return {
+          content: [{ type: "text" as const, text: `[lepons] ${shared.nodeLabel}/${shared.label}/${path} — unchanged since sha256=${hash}` }],
+        };
+      }
+
+      let body = Buffer.from(entry.content_base64, "base64").toString("utf8");
+      let range = "";
+      if (args.lines !== undefined) {
+        // Cut from the masked body, so masked values stay masked.
+        const cut = lineRange(body, args.lines);
+        if (!cut.ok) return { isError: true, content: [{ type: "text" as const, text: cut.error }] };
+        body = cut.text;
+        range = ` · lines ${cut.from}-${cut.to} of ${cut.total}`;
+      }
       // The label goes first: a masked file read as if it were complete is the
       // failure this contract exists to prevent.
       const header =
         entry.fidelity === "masked"
-          ? `[lepons] ${shared.nodeLabel}/${shared.label}/${path} — secrets masked (values shown as ***…)`
-          : `[lepons] ${shared.nodeLabel}/${shared.label}/${path} — exact`;
+          ? `[lepons] ${shared.nodeLabel}/${shared.label}/${path} — secrets masked (values shown as ***…)${range}`
+          : `[lepons] ${shared.nodeLabel}/${shared.label}/${path} — exact${range}`;
       return {
-        content: [{ type: "text" as const, text: `${header}\nsha256=${entry.as_of.content_hash}\n\n${body}` }],
+        content: [{ type: "text" as const, text: `${header}\nsha256=${hash}\n\n${body}` }],
       };
     }),
   );
@@ -279,7 +307,7 @@ export function createMcpServer(catalog: RepoCatalog, hub: DelegationHub, drive?
       title: "Search a shared repository",
       description:
         "Searches file contents in a shared repository on another machine and returns matching " +
-        "lines. Secrets are masked before they leave that machine, exactly as in read_file.",
+        "lines. Secrets are masked before the content reaches you, exactly as in read_file.",
       inputSchema: {
         repo: z.string().describe("Repository id from list_repos"),
         pattern: z.string().describe("Regular expression to search for"),
@@ -515,6 +543,25 @@ export function createMcpServer(catalog: RepoCatalog, hub: DelegationHub, drive?
       return outcome.ok ? { content: text(outcome.report) } : { isError: true, content: text(outcome.error) };
     },
   );
+
+  if (drive?.sessions) {
+    server.registerTool(
+      "list_sessions",
+      {
+        title: "List AI sessions",
+        description:
+          "Lists the AI sessions working in the folders you can reach (your machine's and those shared with it): the machine, the folder, the agent, " +
+          "whether it is working, waiting or done, and a short summary of its goal, current step and result. " +
+          "Call this before reading files to work out what a session over there is doing. " +
+          "Only sessions open in this Lepons window; each summary is from that session's last change.",
+        inputSchema: {},
+      },
+      async (_args, extra) => {
+        const caller = callerOf(drive, extra);
+        return { content: text(sessionsText(drive.sessions!(), caller.ok ? caller.key : undefined)) };
+      },
+    );
+  }
 
   if (drive?.browser) registerBrowserTools(server, { ...drive, browser: drive.browser });
   if (drive?.desktop) registerDesktopTools(server, { ...drive, desktop: drive.desktop });

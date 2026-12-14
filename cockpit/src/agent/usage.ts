@@ -91,9 +91,11 @@ const claudeHooks = {
   PermissionRequest: [{ hooks: [{ type: "command", command: claudePermissionHookCommand, timeout: HOOK_WAIT_S + 10 }] }],
   SessionStart: [{ hooks: [{ type: "command", command: claudeSessionStartCommand, timeout: 5 }] }],
 };
+// Teammates in-process: inside Lepons' tmux, Claude would split its window for each, panes a click cannot reach.
+const claudeOwn = { teammateMode: "in-process", hooks: claudeHooks };
 /** The hook alone, for a PC whose own settings keep a status line Lepons leaves alone. */
-export const claudeAskHookSettings = JSON.stringify({ hooks: claudeHooks });
-export const claudeStatusLineSettings = JSON.stringify({ statusLine: { type: "command", command: claudeStatusLineCommand }, hooks: claudeHooks });
+export const claudeAskHookSettings = JSON.stringify(claudeOwn);
+export const claudeStatusLineSettings = JSON.stringify({ statusLine: { type: "command", command: claudeStatusLineCommand }, ...claudeOwn });
 
 export type StatusLine = { command: string } & Record<string, unknown>;
 
@@ -120,7 +122,7 @@ export function statusLineIn(text: string): StatusLine | undefined {
 /** Settings for the sessions Lepons starts: save the input, then run the operator's own status line on it. */
 export function statusLineSettings(own: StatusLine | undefined): string {
   if (!own) return claudeStatusLineSettings;
-  return JSON.stringify({ statusLine: { ...own, command: `${claudeStatusLineCommand}; printf '%s' "$t" | {\n${own.command}\n}` }, hooks: claudeHooks });
+  return JSON.stringify({ statusLine: { ...own, command: `${claudeStatusLineCommand}; printf '%s' "$t" | {\n${own.command}\n}` }, ...claudeOwn });
 }
 /** Where another PC keeps those settings: they have spaces, so they travel as a file. */
 export const remoteStatusLineFile = "~/.lepons-statusline.json";
@@ -134,16 +136,29 @@ const window = (raw: unknown): UsageWindow | undefined => {
   return { usedPercent: used, ...(typeof reset === "number" ? { resetsAt: reset } : {}) };
 };
 
-/** A saved Claude status-line input, as JSON text. */
+/**
+ * When a session last asked the API, which is when its rate_limits were true: its prompt cache expires one ttl after.
+ * The file's own time will not do: an idle session's status line runs again (a redraw, a hook) and saves what it heard
+ * hours ago as if now, over the reading of the session really using the account.
+ */
+const CACHE_TTL_S: Record<string, number> = { "5m": 300, "1h": 3600 };
+function lastRequestAt(cache: unknown): number | undefined {
+  const { ttl, expires_at: expiresAt } = (cache ?? {}) as { ttl?: unknown; expires_at?: unknown };
+  const life = typeof ttl === "string" ? CACHE_TTL_S[ttl] : undefined;
+  return life !== undefined && typeof expiresAt === "number" ? expiresAt - life : undefined;
+}
+
+/** A saved Claude status-line input, as JSON text: `at` only when the input says when it last asked (lastRequestAt). */
 export function parseClaudeUsage(text: string): AgentUsage | undefined {
   try {
-    const input = JSON.parse(text) as { rate_limits?: Record<string, unknown>; session_id?: unknown };
+    const input = JSON.parse(text) as { rate_limits?: Record<string, unknown>; session_id?: unknown; prompt_cache?: unknown };
     const limits = input.rate_limits;
     if (!limits) return undefined;
     const fiveHour = window(limits["five_hour"]);
     const week = window(limits["seven_day"]);
     const session = typeof input.session_id === "string" ? { session: input.session_id } : {};
-    return fiveHour || week ? { ...(fiveHour ? { fiveHour } : {}), ...(week ? { week } : {}), ...session } : undefined;
+    const at = lastRequestAt(input.prompt_cache);
+    return fiveHour || week ? { ...(at !== undefined ? { at } : {}), ...(fiveHour ? { fiveHour } : {}), ...(week ? { week } : {}), ...session } : undefined;
   } catch {
     return undefined;
   }
@@ -257,7 +272,8 @@ export async function localUsage(home = homedir()): Promise<Usage> {
     const text = await readFile(join(home, file), "utf8").catch(() => undefined);
     const reading = text === undefined ? undefined : parse(text);
     const mtime = await stat(join(home, file)).then((info) => Math.floor(info.mtimeMs / 1000), () => undefined);
-    return reading && mtime !== undefined ? { at: mtime, ...reading } : reading;
+    // The reading's own time when it has one (parseClaudeUsage), never past the file's.
+    return reading && mtime !== undefined ? { ...reading, at: Math.min(mtime, reading.at ?? mtime) } : reading;
   };
   // Every account's own file: the PC's login, and each account a session was started with (claudeStatusLineCommand).
   const names = await readdir(home).catch(() => [] as string[]);
@@ -317,7 +333,7 @@ export function splitRemoteUsage(output: string): Usage {
   const [claudePart = "", agyPart = ""] = head.split("@@agy");
   const stamped = (atText: string, reading: AgentUsage | undefined) => {
     const at = Number.parseInt(atText.trim(), 10);
-    return reading && Number.isFinite(at) ? { at, ...reading } : reading;
+    return reading && Number.isFinite(at) ? { ...reading, at: Math.min(at, reading.at ?? at) } : reading;
   };
   const byAccount: Record<string, AgentUsage> = {};
   for (const block of claudePart.split("@@claude ").slice(1)) {
@@ -357,19 +373,25 @@ export function newestUsage(readings: Usage[]): Usage {
 }
 
 /**
- * The newer of two readings of one account, with any window it shares with the
- * older one (the same resetsAt) never dropped to 0 below the older's: a session
- * started after the limit was hit writes 0, a bad reading. A drop to any other
- * percent is real -- a company admin's credit reset keeps the reset time -- and
- * so is another resetsAt, a start-over.
+ * The newer of two readings of one account, window by window. A window the newer one does not name, or names at an
+ * earlier reset than the older one's still running, is not news: the older one's stays until it resets (another PC's
+ * reading of an hour ago, or one that carries only the week, read as 100% left over an account at its limit). One that
+ * shares the older's reset is never dropped to 0 below it: a session started after the limit was hit writes 0, a bad
+ * reading. A drop to any other percent is real -- a company admin's credit reset keeps the reset time -- and so is a
+ * later reset, a start-over. `now`: epoch seconds.
  */
-export function newerReading(a: AgentUsage | undefined, b: AgentUsage): AgentUsage {
+export function newerReading(a: AgentUsage | undefined, b: AgentUsage, now = Date.now() / 1000): AgentUsage {
   if (!a) return b;
   const [older, newer] = (b.at ?? -1) >= (a.at ?? -1) ? [a, b] : [b, a];
-  const raise = (now?: UsageWindow, was?: UsageWindow) =>
-    now && was && now.resetsAt !== undefined && now.resetsAt === was.resetsAt && now.usedPercent === 0 && was.usedPercent > 0 ? was : now;
-  const fiveHour = raise(newer.fiveHour, older.fiveHour);
-  const week = raise(newer.week, older.week);
+  const running = (window?: UsageWindow) => window?.resetsAt !== undefined && window.resetsAt > now;
+  const pick = (fresh?: UsageWindow, was?: UsageWindow): UsageWindow | undefined => {
+    if (!fresh) return running(was) ? was : undefined;
+    if (!was || fresh.resetsAt === undefined || was.resetsAt === undefined) return fresh;
+    if (fresh.resetsAt !== was.resetsAt) return was.resetsAt > fresh.resetsAt && running(was) ? was : fresh;
+    return fresh.usedPercent === 0 && was.usedPercent > 0 ? was : fresh;
+  };
+  const fiveHour = pick(newer.fiveHour, older.fiveHour);
+  const week = pick(newer.week, older.week);
   return fiveHour === newer.fiveHour && week === newer.week
     ? newer
     : { ...newer, ...(fiveHour ? { fiveHour } : {}), ...(week ? { week } : {}) };

@@ -1,24 +1,24 @@
 import type { Translate } from "../shared/approval.ts";
 import { writeWaits } from "./hook-cards.ts";
-import type { SessionWorkflowResult, ToolStep, WorkflowItem } from "../shared/ipc.ts";
+import type { PastConversation, SessionWorkflowResult, ToolStep, WorkflowItem } from "../shared/ipc.ts";
 import type { SessionStatus } from "../shared/status.ts";
 import { formatDate, t } from "../i18n/i18n.ts";
 import { renderAnswer } from "./markdown.ts";
 import { oneLine } from "../phone/input.ts";
 import { sameQuestion, type CardAction, type CardResult, type ChatCard } from "./chat-ask.ts";
-import { agents, type AgentKind } from "../agent/agents.ts";
+import { agents, type AgentKind, type McpServer } from "../agent/agents.ts";
 import { agentLogos } from "./agent-logos.ts";
 import { pathsAt, urlsAt } from "./wrapped-url.ts";
 import { fileLinkPath } from "../shared/term-paths.ts";
 import { remotePath } from "../shared/image-path.ts";
 import type { SendResult } from "./tmux-bar.ts";
-import { typeWhenFree } from "./auto-type.ts";
+import { typeWhenFree, untilFree } from "./auto-type.ts";
 
 /** The tool calls between two answers, folded into one row. */
 export type WorkRow = { kind: "work"; at: number; steps: ToolStep[]; cancelled?: true };
 /** A subagent (Agent/Task call): what it was given and what it gave back, folded into a row of its own. */
 export type SubRow = { kind: "sub" } & Omit<Extract<WorkflowItem, { kind: "subagent" }>, "kind">;
-export type ChatRow = { kind: "user"; at: number; text: string; images?: string[] } | { kind: "agent"; at: number; text: string; cancelled?: true } | WorkRow | SubRow;
+export type ChatRow = { kind: "user"; at: number; text: string; images?: string[]; uuid?: string } | { kind: "agent"; at: number; text: string; cancelled?: true } | WorkRow | SubRow;
 
 /** The AIs whose record the chat draws: Claude's and Codex's. OpenCode's is read for the board and the phone, but its session shows its terminal. */
 export const chatAgent = (kind: AgentKind): boolean => agents[kind].can.transcript === "claude" || agents[kind].can.transcript === "codex";
@@ -28,7 +28,7 @@ export function chatRows(events: readonly WorkflowItem[]): ChatRow[] {
   const rows: ChatRow[] = [];
   for (const event of events) {
     if (event.kind === "prompt") {
-      rows.push({ kind: "user", at: event.at, text: event.text, ...(event.images ? { images: event.images } : {}) });
+      rows.push({ kind: "user", at: event.at, text: event.text, ...(event.images ? { images: event.images } : {}), ...(event.uuid ? { uuid: event.uuid } : {}) });
       continue;
     }
     if (event.kind === "note") {
@@ -304,6 +304,87 @@ export function fileRows(entries: ReadonlyArray<{ name: string; directory: boole
   }));
 }
 
+/**
+ * The composer's ↑ history (Claude's sessions), newest first: the record's prompts and the drafts Esc Esc cleared, each
+ * draft after the prompts the record had when it was cleared (`after`, as Pending's); then, newer than all of them,
+ * the lines sent from here not in the record yet, a draft cleared since the record's newest prompt among them by the
+ * pending lines it came after (`behind`, the last pending id then). None twice in a row, none without words.
+ */
+export function promptHistory(
+  prompts: ReadonlyArray<{ at: number; text: string }>,
+  pending: ReadonlyArray<{ id: number; text: string }>,
+  cleared: ReadonlyArray<{ text: string; after: number; behind: number }>,
+): string[] {
+  const newest = prompts.reduce((last, prompt) => Math.max(last, prompt.at), -Infinity);
+  const said = [...prompts.map((prompt) => ({ at: prompt.at, draft: 0, text: prompt.text })), ...cleared.filter((one) => one.after < newest).map((one) => ({ at: one.after, draft: 1, text: one.text }))]
+    .sort((a, b) => a.at - b.at || a.draft - b.draft);
+  const sent = [...pending.map((one) => ({ at: one.id, text: one.text })), ...cleared.filter((one) => one.after >= newest).map((one) => ({ at: one.behind + 0.5, text: one.text }))]
+    .sort((a, b) => a.at - b.at);
+  const texts = [...said, ...sent].map((one) => one.text.trim()).filter((text) => text !== "").reverse();
+  return texts.filter((text, at) => text !== texts[at - 1]);
+}
+
+/** Where ↑ ("older") or ↓ ("newer") goes from history entry `at` of `count` (-1: the draft); undefined: nowhere, the caret's own move. */
+export function historyStep(at: number, count: number, key: "older" | "newer"): number | undefined {
+  if (key === "older") return at + 1 < count ? at + 1 : undefined;
+  return at >= 0 ? at - 1 : undefined;
+}
+
+/**
+ * What ↑/↓ in the composer does, as in Claude Code's prompt (the suggestions closed): ↑ with the caret on the first line
+ * recalls the previous prompt, or takes back the lines still queued (`queued`) as Claude's ↑ edits a queued message; ↓
+ * on the last line goes to the next. Nothing with a modifier (a selection) or while an IME composes.
+ */
+export function historyKey(
+  event: { key: string; shiftKey: boolean; ctrlKey?: boolean; altKey?: boolean; metaKey?: boolean; isComposing: boolean; keyCode?: number },
+  caret: { first: boolean; last: boolean },
+  queued: boolean,
+): "back" | "older" | "newer" | undefined {
+  if (event.isComposing || event.keyCode === 229 || event.shiftKey || event.ctrlKey || event.altKey || event.metaKey) return undefined;
+  if (event.key === "ArrowUp" && caret.first) return queued ? "back" : "older";
+  if (event.key === "ArrowDown" && caret.last) return "newer";
+  return undefined;
+}
+
+/** How soon a second Esc must follow the first to clear the composer's words, as Claude Code's Esc Esc. */
+export const ESC_CLEAR_MS = 800;
+/** Whether an Esc now, the last at `lastAt`, is the second of Esc Esc. */
+export const escClears = (lastAt: number, now: number): boolean => now - lastAt <= ESC_CLEAR_MS;
+
+/** Ctrl+R's rows: the history entries holding the composer's words, any case, newest first; a pick puts the entry in whole. */
+export const historyRows = (history: readonly string[], query: string): SuggestRow[] =>
+  history.filter((entry) => entry.toLowerCase().includes(query.trim().toLowerCase())).map((entry) => ({ insert: entry, label: entry.replace(/\s+/g, " ") }));
+
+/**
+ * Whether the CLI's prompt row (auto-type.ts promptWords) holds the line the chat sent last, put back there by Claude
+ * Code after a stop: spaces collapsed, the row's words the line or its start (the row wraps or cuts it); or the row
+ * only Claude's placeholder for a paste, "[Pasted text #1 +12 lines]", when the line sent was several (a chat line goes in
+ * as one paste; not seen on a live CLI yet; safe with the keys quiet and the watch's short window). Anything else in it is the person's own words.
+ */
+export function restoredPrompt(row: string | undefined, sent: string): boolean {
+  const flat = (text: string) => text.replace(/\s+/g, " ").trim();
+  const typed = flat(row ?? "");
+  const line = flat(sent);
+  return typed !== "" && line !== "" && (line.startsWith(typed) || (sent.includes("\n") && /^\[Pasted text #\d+[^\]]*\]$/.test(typed)));
+}
+
+/** The composer's text with the put-back line (`put`, its line break too) taken out of its front again; edited since: as it is. */
+export const restoredOut = (value: string, put: string): string => value.startsWith(put) ? value.slice(put.length) : value;
+
+/**
+ * Where the caret is for ↑/↓ (historyKey): on the first and last line; in a text that wraps (`wraps`), ↑ and ↓ move
+ * between its rows, so only its very start is first and its very end last.
+ */
+export function historyCaret(value: string, start: number, end: number, wraps: boolean): { first: boolean; last: boolean } {
+  if (wraps) return { first: start === 0 && end === 0, last: start === value.length && end === value.length };
+  return { first: !value.slice(0, start).includes("\n"), last: !value.slice(end).includes("\n") };
+}
+/** How long after a stop the prompt is watched for the line put back, and how often. */
+const RESTORE_WAIT_MS = 3000;
+const RESTORE_EVERY_MS = 150;
+/** How long after a line's Enter the "send now" chord follows, so Claude has queued the line first. */
+const SEND_NOW_MS = 300;
+
 /** A key while the suggestions are open: ↑/↓ move, Enter or Tab puts the row in, Esc closes. None while an IME composes. */
 export function suggestKey(event: { key: string; shiftKey: boolean; isComposing: boolean; keyCode?: number }): "up" | "down" | "pick" | "close" | undefined {
   if (event.isComposing || event.keyCode === 229) return undefined;
@@ -438,11 +519,11 @@ export const leaveTerminal = (state: { menuNow: boolean; menuSeen: boolean; work
 /**
  * The "/" commands that take the CLI's whole screen when given nothing after them -- a picker, a list, a dialog the
  * chat cannot draw. Sent from the composer, the pane shows its terminal for them and comes back by itself (main.ts
- * takeScreen, leaveTakenScreen). One here that only prints comes straight back: its screen never changed.
+ * takeScreen, leaveTakenScreen) once its dialog closed. One here that only prints waits for "대화로 돌아가기".
  */
 const SCREEN_COMMANDS: Partial<Record<AgentKind, ReadonlySet<string>>> = {
   claude: new Set(["add-dir", "agents", "bug", "config", "doctor", "effort", "export", "feedback", "help", "hooks", "mcp", "memory", "model", "output-style", "permissions", "plugin", "plugins", "privacy-settings", "resume", "rewind", "settings", "skills", "status", "tasks", "theme", "usage"]),
-  codex: new Set(["agents", "apps", "approvals", "config", "copy", "experimental", "feedback", "fork", "hooks", "memories", "mention", "model", "permissions", "plugins", "presets", "resume", "review", "skills", "subagents", "worktree"]),
+  codex: new Set(["agents", "apps", "approvals", "config", "experimental", "feedback", "fork", "hooks", "memories", "mention", "model", "permissions", "plugins", "presets", "resume", "review", "skills", "subagents", "worktree"]),
 };
 
 /** Whether a composer line is one of those commands, alone: with words after it (`/model sonnet`) it takes no screen. */
@@ -450,6 +531,22 @@ export const takesScreen = (kind: AgentKind | undefined, line: string): boolean 
   const name = /^\/([\w-]+)$/.exec(line.trim())?.[1]?.toLowerCase();
   return name !== undefined && kind !== undefined && SCREEN_COMMANDS[kind]?.has(name) === true;
 };
+
+/**
+ * A composer line the chat answers itself instead of sending: `/model` alone opens the chip's menu, `/resume` alone
+ * Lepons' own past-conversation list (Claude's and Codex's, the ones it lists), `/mcp` alone Claude's MCP servers in
+ * that menu, `/rewind` alone Claude's earlier messages there. With words after it, or a file, it goes.
+ */
+export const chatCommand = (kind: AgentKind | undefined, line: string, files = 0): "model" | "resume" | "mcp" | "rewind" | undefined => {
+  const name = files === 0 ? /^\/(model|resume|mcp|rewind)$/i.exec(line.trim())?.[1]?.toLowerCase() : undefined;
+  if (name === "model") return kind ? "model" : undefined;
+  if (name === "mcp" || name === "rewind") return kind === "claude" ? name : undefined;
+  return name === "resume" && (kind === "claude" || kind === "codex") ? "resume" : undefined;
+};
+
+/** The past conversations a chat's /resume lists: its AI's, not the one it reads now (its record's file is named for it). */
+export const resumable = (found: readonly PastConversation[], agent: AgentKind, record?: string): PastConversation[] =>
+  found.filter((past) => past.agent === agent && !record?.includes(past.id));
 
 /**
  * The screen's last line of words (no drawn rule), digits as "#", its right-hand part (after a wide gap: a tip, a
@@ -478,13 +575,13 @@ export function promptBack(bottom: string, before: string): boolean {
 
 /**
  * Whether a pane sent to its terminal by a screen-taking command goes back to its chat: never over a menu, nor within
- * 1.5 s of the person's last key there; then once the screen changed and its last line is the prompt's again (the
- * dialog closed), or, never changed 8 s on, at once (the command only printed, or did nothing). A dialog that loads
- * first (/resume's sessions, /plugin's marketplace) can take seconds to come up: 8 s, not less. `changed` counts only
- * from 1 s on (TAKEN_SETTLE_MS): the "/" list the paste opens before its Enter is no dialog.
+ * 1.5 s of the person's last key there; then only once the screen changed and its last line is the prompt's again (the
+ * dialog closed). A screen that never changed stays: a picker can keep the prompt's footer, and a chat back over it
+ * types into its search box -- the bar's "대화로 돌아가기" brings it back. `changed` counts only from 1 s on
+ * (TAKEN_SETTLE_MS): the "/" list the paste opens before its Enter is no dialog.
  */
-export const leaveTakenScreen = (state: { menuNow: boolean; quietMs: number; changed: boolean; promptBack: boolean; sinceMs: number }): boolean =>
-  !state.menuNow && state.quietMs >= 1500 && (state.changed ? state.promptBack : state.sinceMs >= 8000);
+export const leaveTakenScreen = (state: { menuNow: boolean; quietMs: number; changed: boolean; promptBack: boolean }): boolean =>
+  !state.menuNow && state.quietMs >= 1500 && state.changed && state.promptBack;
 /** How long after a screen-taking command is sent its screen is not yet read as changed. */
 export const TAKEN_SETTLE_MS = 1000;
 
@@ -563,7 +660,8 @@ const logo = (kind: AgentKind): HTMLElement => {
 };
 
 /** A file attached in the composer: its name for its chip, and its path as the session types it. */
-export interface Attached { name: string; text: string }
+/** `preview`: a picture's own bytes on this PC (an object URL), shown small over the field until it is sent. */
+export interface Attached { name: string; text: string; preview?: string }
 
 export interface ChatViewDeps {
   read(before?: number): Promise<SessionWorkflowResult>;
@@ -603,6 +701,12 @@ export interface ChatViewDeps {
   send(text: string, typing?: () => boolean): boolean | Promise<SendResult>;
   /** The AI's turn stopped with its CLI's own interrupt key (chatStop): never over a question on screen ("asking"), nor with no working line ("idle"). */
   stop(): Promise<"stopped" | "asking" | "idle" | "notSent">;
+  /** The words in the CLI's prompt on screen now (auto-type.ts promptWords); undefined: no prompt line on it. */
+  prompt(): string | undefined;
+  /** Claude's prompt cleared with one Ctrl+C (tmux-bar.ts chatKey): never over a question, nor while it works, and only while `still` holds right before the key. */
+  clearPrompt(still: () => boolean): Promise<boolean>;
+  /** Claude Code's "send now" chord (Ctrl+X Ctrl+S), typed only while its working line is on screen: the queued lines go at once. */
+  sendNow(): Promise<boolean>;
   /** The "/" list for this session with that AI: from its files, or (`own`) Claude's own where it gives one (the phone's /api/commands list). */
   commands(kind: AgentKind, own: boolean): Promise<Array<{ name: string; description: string }>>;
   /** One folder of the session's (relative to it, "" for itself, ending "/"); empty when it cannot be read. */
@@ -638,6 +742,21 @@ export interface ChatViewDeps {
   toTerminal(): void;
   /** A "/" command that takes the CLI's screen (takesScreen): `send` types it, and the pane shows its terminal until it is done. False: nothing sent. */
   takeScreen(send: () => boolean): boolean;
+  /**
+   * The folder's past conversations of this AI to pick from (chatCommand's /resume), `record` (the one read now) left
+   * out. Claude's pick comes to `pick`; Codex's (its /resume is a picker) opens the session again on it, forked. False:
+   * no list for this session, the line goes as typed.
+   */
+  resume(pick: (id: string) => void, record?: string): boolean;
+  /**
+   * The session's MCP servers, read off its PC (`claude mcp list`, seconds); undefined: no answer. `ownHidden`: it runs
+   * on a login of its own, whose lepons that list cannot show.
+   */
+  mcp(): Promise<{ servers: McpServer[]; ownHidden: boolean } | undefined>;
+  /** Claude started again with its conversation, to reach lepons afresh (the pane's lepons button does the same). */
+  restartForMcp(): void;
+  /** /rewind's pick: `record` copied up to just before the message `uuid`, and Claude started again on the copy; false: no copy. */
+  rewind(record: string, uuid: string): Promise<boolean>;
 }
 export interface ChatView {
   element: HTMLElement;
@@ -655,6 +774,10 @@ export interface ChatView {
   draft(text: string): void;
   /** Adds chips to go with the next line, as a picked file does, and focuses the composer; never sends. */
   attach(items: Attached[]): void;
+  /** The subagents running as last read (the line over the composer counts them): a restart waits for them. */
+  subsRunning(): number;
+  /** Words or chips in the composer, or a line sent from here not in the record yet: a restart (dropChat) would lose them. */
+  hasDraft(): boolean;
   /** Lets go of what it watches: the view is not used again. */
   dispose(): void;
 }
@@ -981,6 +1104,78 @@ export function createChatView(deps: ChatViewDeps): ChatView {
       addAbove(menuGroup(t("chat.fromOtherAi"), [menuRow("menuitem", [logo("claude"), words(t("chat.takeClaude"), "chatMenuName")], () => takeClaude(kind))]), line);
     }, () => undefined);
   };
+  /** A failed server's row: `/mcp reconnect <name>` sent as a line (with a name it opens no dialog). */
+  const reconnectMcp = (name: string) => {
+    if (!deps.canType()) return tell(t("chat.cannotType"));
+    if (!sendLine(`/mcp reconnect ${name}`)) tell(t("chat.answerFirst"));
+  };
+  const mcpStatus: Record<string, string> = { connected: "chat.mcpConnected", failed: "chat.mcpFailed", "needs-auth": "chat.mcpNeedsAuth" };
+  /**
+   * The chat's /mcp, in the chip's menu (its Esc, outside click and keys): the session's servers as its PC reads them,
+   * "확인하는 중…" till then. A failed one's row reconnects it; lepons' own restarts Claude instead, as their
+   * reconnect does nothing for a Claude that lost them (spec A).
+   */
+  const openMcp = () => {
+    const run = ++menuRun;
+    const heading = t("chat.mcpHeading");
+    menu.replaceChildren(menuGroup(heading, [menuRow("menuitem", [words(t("chat.mcpChecking"), "chatMenuName")])]));
+    menu.setAttribute("aria-label", heading);
+    menu.hidden = false;
+    chipButton.setAttribute("aria-expanded", "true");
+    menuItems()[0]?.focus();
+    void deps.mcp().then((read) => {
+      if (run !== menuRun) return;
+      const servers = read?.servers;
+      const rows = !servers ? [menuRow("menuitem", [words(t("chat.mcpUnread"), "chatMenuName")])]
+        : servers.length === 0 ? [menuRow("menuitem", [words(t("chat.mcpNone"), "chatMenuName")])]
+        : servers.map(({ name, status }) => {
+          const leponsOwn = name === "lepons" || name === "lepons-tools";
+          // Opened again with another AI meanwhile: the row was Claude's.
+          const fix = status !== "failed" ? undefined : () => {
+            if (deps.agent() !== "claude") return;
+            if (leponsOwn) deps.restartForMcp();
+            else reconnectMcp(name);
+          };
+          const said = mcpStatus[status] ? t(mcpStatus[status]) : status;
+          return menuRow("menuitem", [words(name, "chatMenuName"), words(said, "chatMenuNote"), ...(fix ? [words(t(leponsOwn ? "chat.mcpRestart" : "chat.mcpReconnect"), "chatMenuNow")] : [])], fix);
+        });
+      // As the Codex list lands: the keyboard onto the new rows before the old one goes, or the chip's focusout closes it.
+      const hidden = read?.ownHidden && !servers!.some(({ name }) => name === "lepons") ? [words(t("chat.mcpOwnHidden"), "chatMenuNote chatMenuAside")] : [];
+      const old = menu.firstElementChild;
+      const group = menuGroup(heading, [...rows, ...hidden]);
+      const had = menu.contains(document.activeElement);
+      old?.before(group);
+      if (had) (rows.find((row) => !row.hasAttribute("aria-disabled")) ?? rows[0])?.focus();
+      old?.remove();
+    });
+  };
+  /**
+   * The chat's /rewind, in the chip's menu: the person's own messages in this talk, newest first, as the chat shows
+   * them. One picked goes on from just before it in a copy (main's rewoundRecord); not over work, which it would cut.
+   * False with no record or no message to cut at: the line goes to the CLI's own.
+   */
+  let rewinding = false;
+  const openRewind = (): boolean => {
+    const from = record;
+    const said = chatRows(events).filter((row): row is ChatRow & { kind: "user"; uuid: string } => row.kind === "user" && row.uuid !== undefined).reverse();
+    if (from === undefined || said.length === 0) return false;
+    menuRun++;
+    const heading = t("chat.rewindHeading");
+    const rows = said.map(({ text, at, uuid }) => menuRow("menuitem", [words(oneLine(text).slice(0, 80), "chatMenuName"), words(formatDate(at, { hour: "2-digit", minute: "2-digit" }), "chatMenuNote")], () => {
+      if (deps.agent() !== "claude") return;
+      if (deps.mood() === "working") return tell(t("chat.rewindAfterWork"));
+      // One copy at a time: a second pick while the first is on its way does nothing.
+      if (rewinding) return;
+      rewinding = true;
+      void deps.rewind(from, uuid).then((done) => done || tell(t("chat.rewindFailed")), () => tell(t("chat.rewindFailed"))).finally(() => (rewinding = false));
+    }));
+    menu.replaceChildren(menuGroup(heading, [words(t("chat.rewindNote"), "chatMenuNote chatMenuAside"), ...rows]));
+    menu.setAttribute("aria-label", heading);
+    menu.hidden = false;
+    chipButton.setAttribute("aria-expanded", "true");
+    menuItems()[0]?.focus();
+    return true;
+  };
   const takeClaude = (kind: AgentKind) => {
     if (!deps.canType()) return tell(t("chat.cannotType"));
     void deps.claudeHandoff().then((text) => {
@@ -1075,7 +1270,10 @@ export function createChatView(deps: ChatViewDeps): ChatView {
   };
   /** Each folder listed once while the list is up. */
   const listed = new Map<string, Promise<Array<{ name: string; directory: boolean }>>>();
+  /** The list is Ctrl+R's (historyRows): the composer's words search the history until it closes. */
+  let searching = false;
   const closeSuggest = () => {
+    searching = false;
     suggestRun++;
     rows = [];
     listed.clear();
@@ -1093,6 +1291,7 @@ export function createChatView(deps: ChatViewDeps): ChatView {
   };
   const updateSuggest = async () => {
     const run = ++suggestRun;
+    if (searching) return showRows(historyRows(historyNow(), input.value), t("chat.suggestHistory"));
     const before = input.value.slice(0, input.selectionStart);
     const ask = input.selectionStart === input.selectionEnd ? suggestAsk(before) : undefined;
     const kind = deps.agent();
@@ -1109,10 +1308,15 @@ export function createChatView(deps: ChatViewDeps): ChatView {
       next = fileRows(await listed.get(ask.folder)!, before, ask.folder, ask.typed);
     }
     if (run !== suggestRun) return;
+    showRows(next, "slash" in ask ? t("chat.suggestCommands") : "skill" in ask ? t("chat.suggestSkills") : t("chat.suggestFiles"));
+  };
+  const showRows = (next: SuggestRow[], label: string) => {
     if (next.length === 0) return closeSuggest();
     rows = next;
     picked = 0;
-    suggest.setAttribute("aria-label", "slash" in ask ? t("chat.suggestCommands") : "skill" in ask ? t("chat.suggestSkills") : t("chat.suggestFiles"));
+    suggest.setAttribute("aria-label", label);
+    // What was sent before (Ctrl+R): smaller, up to three lines of each, not one cut short.
+    suggest.classList.toggle("history", searching);
     suggest.replaceChildren(...next.map((row, at) => {
       const option = document.createElement("div");
       option.id = `${suggest.id}-${at}`;
@@ -1127,10 +1331,11 @@ export function createChatView(deps: ChatViewDeps): ChatView {
     input.setAttribute("aria-expanded", "true");
     showPicked();
   };
-  /** The text before the caret becomes the row's; a folder's row lists that folder next. */
+  /** The text before the caret becomes the row's (a history entry: the whole text); a folder's row lists that folder next. */
   const pickRow = (row: SuggestRow) => {
-    input.setRangeText(row.insert, 0, input.selectionStart, "end");
+    input.setRangeText(row.insert, 0, searching ? input.value.length : input.selectionStart, "end");
     input.focus();
+    if (searching) return closeSuggest();
     void updateSuggest();
   };
   input.addEventListener("input", () => void updateSuggest());
@@ -1151,11 +1356,25 @@ export function createChatView(deps: ChatViewDeps): ChatView {
       chip.title = one.text.trim();
       const remove = iconButton("chatAttachedRemove", t("chat.removeAttached", { name: one.name }), "x");
       remove.addEventListener("click", () => {
-        attached.splice(at, 1);
+        const [gone] = attached.splice(at, 1);
+        if (gone?.preview) URL.revokeObjectURL(gone.preview);
         drawAttached();
         input.focus();
       });
-      chip.append(words(one.name, "chatAttachedName"), remove);
+      // A picture shows itself, small, and opens larger as the conversation's do; any other file, its kind and name.
+      if (one.preview) {
+        chip.classList.add("picture");
+        const open = document.createElement("button");
+        open.type = "button";
+        open.className = "chatAttachedThumb";
+        open.setAttribute("aria-label", `${t("chat.photoOpen")}: ${one.name}`);
+        const image = document.createElement("img");
+        image.alt = "";
+        image.src = one.preview;
+        open.append(image);
+        open.addEventListener("click", () => viewPhoto(one.preview!));
+        chip.append(open, remove);
+      } else chip.append(deps.icon("fileText"), words(one.name, "chatAttachedName"), remove);
       return chip;
     }));
   };
@@ -1211,24 +1430,49 @@ export function createChatView(deps: ChatViewDeps): ChatView {
       else button.setAttribute("aria-disabled", "true");
     }
   };
-  const submit = () => {
+  /** `now`: Ctrl+Enter, Claude's "send now" after the line's Enter (sendLine). */
+  const submit = (now = false) => {
     syncInput();
     const text = withAttached(attached.map((one) => one.text), input.value.trim());
     if (text === "") return;
+    // The chat's own: the chip's menu, or Lepons' list. Claude's pick goes as `/resume <id>`, which switches with no
+    // picker; sent as a screen-taker all the same, so a screen that does come up gets the terminal, not the next line.
+    const own = chatCommand(deps.agent(), input.value, attached.length);
+    const resume = (id: string) => {
+      if (!deps.canType()) return tell(t("chat.cannotType"));
+      if (!deps.takeScreen(() => sendLine(`/resume ${id}`))) tell(t("chat.answerFirst"));
+    };
+    if (own === "model" || own === "mcp" || (own === "resume" && deps.resume(resume, record)) || (own === "rewind" && openRewind())) {
+      historyAt = -1;
+      input.value = "";
+      closeSuggest();
+      tell("");
+      if (own === "model") openMenu(deps.agent()!);
+      if (own === "mcp") openMcp();
+      return;
+    }
     // Kept as typed while the session cannot take it, or while a question waits on screen.
     if (!deps.canType()) return tell(t("chat.cannotType"));
-    const sent = takesScreen(deps.agent(), text) ? deps.takeScreen(() => sendLine(text)) : sendLine(text);
+    const sent = takesScreen(deps.agent(), text) ? deps.takeScreen(() => sendLine(text)) : sendLine(text, now);
     if (!sent) return tell(t("chat.answerFirst"));
+    historyAt = -1;
     input.value = "";
-    attached.length = 0;
+    for (const one of attached.splice(0)) if (one.preview) URL.revokeObjectURL(one.preview);
     drawAttached();
     closeSuggest();
     tell("");
   };
   /** Lines taken back before their first key (takeBack), by id: the wait's end types nothing. */
   const takenBack = new Set<number>();
-  /** Sends `text` and shows it at once as "보내는 중"; false: nothing was typed (a menu on screen). */
-  const sendLine = (text: string): boolean => {
+  /** The line sent last: after a stop, Claude may put it back in its prompt (restoreStopped). */
+  let lastSent: string | undefined;
+  /** Bumped by each line sent and each watch begun (restoreStopped): a watch no longer the newest ends. */
+  let restoreRun = 0;
+  /**
+   * Sends `text` and shows it at once as "보내는 중"; false: nothing was typed (a menu on screen). `now`: once its Enter
+   * went, Claude's "send now" chord (deps.sendNow, only while it works), so it does not wait in Claude's queue.
+   */
+  const sendLine = (text: string, now = false): boolean => {
     let id: number | undefined;
     let typed = false;
     // With nothing to wait for (a local pane), chatLine asks this before deps.send returns, `id` not yet given: the
@@ -1244,18 +1488,81 @@ export function createChatView(deps: ChatViewDeps): ChatView {
       return true;
     });
     if (sent === false) return false;
+    lastSent = text;
+    // A watch for the line before (restoreStopped) is over: a prompt row now is not that line's.
+    restoreRun++;
     // A line after a stop: the stop's mark and its wait are over.
     stopAsked = false;
     stopOver = false;
     syncStopped();
     id = addPending(text, !typed);
     const sentOut = () => {
+      if (now) setTimeout(() => void deps.sendNow().catch(() => false), SEND_NOW_MS);
       if (!settlesOnSend(text)) return;
       pending = pending.filter((one) => one.id !== id);
       drawPending();
     };
     if (sent === true) sentOut();
     else void sent.then((result) => (result === "sent" ? sentOut() : markFailed(id, result === "typed")), () => markFailed(id, false)).finally(() => takenBack.delete(id));
+    return true;
+  };
+  /** ↑/↓ through the history (historyStep): the entry shown (-1: the draft), the entries as the first ↑ read them, and that draft. */
+  let historyAt = -1;
+  let historyList: string[] = [];
+  let historyDraft = "";
+  /** Drafts Esc Esc cleared, kept in the history (promptHistory). */
+  const cleared: Array<{ text: string; after: number; behind: number }> = [];
+  let escAt = -Infinity;
+  const historyNow = () => promptHistory(events.flatMap((event) => event.kind === "prompt" ? [{ at: event.at, text: event.text }] : []), pending, cleared);
+  /**
+   * Whether the composer's text takes more rows than it has lines: a line wrapped. Its 2-row min-height lifted for the
+   * read, or a one-line text wrapped once measures as tall as one that is not.
+   */
+  const wraps = (): boolean => {
+    const min = input.style.minHeight;
+    input.style.minHeight = "0";
+    const style = getComputedStyle(input);
+    const rows = Math.round((input.scrollHeight - parseFloat(style.paddingTop) - parseFloat(style.paddingBottom)) / parseFloat(style.lineHeight));
+    input.style.minHeight = min;
+    return rows > input.value.split("\n").length;
+  };
+  /** The keys Claude Code's prompt has that the composer takes too: Ctrl+R, ↑/↓ history, Esc Esc. True: the key was one. */
+  const claudeKey = (event: KeyboardEvent): boolean => {
+    if (deps.agent() !== "claude" || event.isComposing || event.keyCode === 229) return false;
+    // By the key's place, as main's shortcuts: with Korean input on, its letter is "ㄱ".
+    if (event.code === "KeyR" && event.ctrlKey && !event.altKey && !event.metaKey && !event.shiftKey) {
+      searching = true;
+      void updateSuggest();
+      return true;
+    }
+    if (event.key === "Escape" && input.value.trim() !== "") {
+      if (!escClears(escAt, Date.now())) {
+        // The first: Esc stays the pane's, as before.
+        escAt = Date.now();
+        return false;
+      }
+      escAt = -Infinity;
+      cleared.push({ text: input.value, after: promptAts().reduce((last, at) => Math.max(last, at), -Infinity), behind: pendingIds });
+      input.value = "";
+      historyAt = -1;
+      return true;
+    }
+    if (event.key !== "ArrowUp" && event.key !== "ArrowDown") return false;
+    const arrow = historyKey(event, historyCaret(input.value, input.selectionStart, input.selectionEnd, wraps()), pending.some((one) => one.queued));
+    if (arrow === "back") {
+      takeBack(pending);
+      return true;
+    }
+    if (arrow === undefined) return false;
+    if (historyAt < 0) {
+      historyList = historyNow();
+      historyDraft = input.value;
+    }
+    const to = historyStep(historyAt, historyList.length, arrow);
+    if (to === undefined) return false;
+    historyAt = to;
+    input.value = to < 0 ? historyDraft : historyList[to]!;
+    input.setSelectionRange(input.value.length, input.value.length);
     return true;
   };
   input.addEventListener("keydown", (event) => {
@@ -1269,6 +1576,11 @@ export function createChatView(deps: ChatViewDeps): ChatView {
       picked = menuMove(move === "down" ? "ArrowDown" : "ArrowUp", picked, rows.length)!;
       return showPicked();
     }
+    if (claudeKey(event)) {
+      event.preventDefault();
+      event.stopPropagation();
+      return;
+    }
     const key = composerKey(event, input.value === "" && attached.length === 0);
     if (key === "stop") {
       syncButton();
@@ -1280,7 +1592,8 @@ export function createChatView(deps: ChatViewDeps): ChatView {
     }
     if (key !== "send") return;
     event.preventDefault();
-    submit();
+    // Ctrl+Enter (Cmd+Enter on a Mac): Claude's "send now".
+    submit(deps.agent() === "claude" && (event.ctrlKey || event.metaKey));
   });
   sendButton.addEventListener("click", () => press());
   attach.addEventListener("click", () => {
@@ -1297,9 +1610,19 @@ export function createChatView(deps: ChatViewDeps): ChatView {
       ...(found.paths.length ? [deps.attach(found.paths)] : []),
       ...found.pictures.map(async (at) => deps.picture(new Uint8Array(await files[at]!.arrayBuffer()), files[at]!.type)),
     ]);
+    // Closed meanwhile: nothing to show them on.
+    if (disposed) return;
     const failed = results.find((result) => !result.ok);
     tell(failed && !failed.ok ? failed.error : "");
-    for (const result of results) if (result.ok) attached.push(...result.items);
+    // A picture from this PC (picked, pasted or dropped) keeps its bytes here for its preview: items come back one per path, in order.
+    const shown = (file: File | undefined, item: Attached): Attached => file?.type.startsWith("image/") ? { ...item, preview: URL.createObjectURL(file) } : item;
+    const byPath = new Map(files.map((file) => [window.cockpit.pathForFile(file), file]));
+    const sources = [...(found.paths.length ? [found.paths.map((path) => byPath.get(path))] : []), ...found.pictures.map((at) => [files[at]])];
+    results.forEach((result, which) => {
+      // A count that does not match (not seen): no previews rather than one on the wrong chip.
+      const from = result.ok && result.items.length === sources[which]?.length ? sources[which] : [];
+      if (result.ok) attached.push(...result.items.map((item, at) => shown(from[at], item)));
+    });
     drawAttached();
     input.focus();
   };
@@ -1860,6 +2183,30 @@ export function createChatView(deps: ChatViewDeps): ChatView {
       tell(how === "stopped" || how === "idle" ? "" : t(how === "asking" ? "chat.stopAsking" : "chat.stopFailed"));
       liveAt = 0;
       syncLive();
+      if (how === "stopped" && lastSent !== undefined && deps.agent() === "claude") restoreStopped(lastSent);
+    });
+  };
+  /**
+   * Claude Code puts the prompt it was answering back into its input on a stop, read then as the person typing there
+   * (every chat line held). Watched for RESTORE_WAIT_MS: the moment its prompt row holds the line sent (restoredPrompt),
+   * the line goes to the front of the composer and one Ctrl+C clears Claude's input, neither waiting on the other.
+   * Nothing else in its prompt is touched: that is the person's own words.
+   */
+  const restoreStopped = (sent: string) => {
+    // One watch at a time: a later stop's, or a line sent since (sendLine), ends this one.
+    const run = ++restoreRun;
+    const back = () => restoredPrompt(deps.prompt(), sent);
+    void untilFree(() => (disposed || run !== restoreRun || deps.agent() !== "claude" ? "gone" : back() ? "go" : "wait"), RESTORE_WAIT_MS, undefined, undefined, RESTORE_EVERY_MS).then((step) => {
+      if (step !== "go") return;
+      const put = input.value === "" ? sent : `${sent}\n`;
+      // Its Ctrl+C did not go (the person's keys, a menu, work again): the line is still in Claude's prompt, and comes out
+      // of the composer again unless the person changed it there meanwhile.
+      void deps.clearPrompt(back).catch(() => false).then((went) => {
+        if (!went) input.value = restoredOut(input.value, put);
+      });
+      input.value = put + input.value;
+      if (element.contains(document.activeElement)) input.focus();
+      input.setSelectionRange(input.value.length, input.value.length);
     });
   };
   const press = () => {
@@ -2343,9 +2690,12 @@ export function createChatView(deps: ChatViewDeps): ChatView {
       drawAttached();
       input.focus();
     },
+    subsRunning: () => runningSubs(chatRows(events), runningNow()).length,
+    hasDraft: () => input.value.trim() !== "" || attached.length > 0 || pending.length > 0,
     dispose() {
       // Its gone-card look (goneLater) is cleared below: a card left up would stay until the pane is redrawn.
       disposed = true;
+      for (const one of attached.splice(0)) if (one.preview) URL.revokeObjectURL(one.preview);
       askBox.hidden = true;
       resized.disconnect();
       thumbs.clear();

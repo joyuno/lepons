@@ -521,6 +521,27 @@ export function mcpUnregisterScript(): string {
   return [...lines, "true"].join("; ");
 }
 
+/** One server `claude mcp list` printed: its name, how it is, and what it runs or reaches (`detail`). */
+export type McpServer = { name: string; status: "connected" | "failed" | "needs-auth" | string; detail?: string };
+
+/**
+ * `claude mcp list`'s lines, "name: what - ✔ Connected" (2.1.x; also "✗ Failed to connect", "! Needs authentication",
+ * "⏸ Pending approval", "Not checked"). The name ends at the first ": ", the status starts after the last " - "; its
+ * words read only as the CLI's own, past its mark ("Not connected" is not "Connected").
+ */
+export function parseMcpList(output: string): McpServer[] {
+  const servers: McpServer[] = [];
+  for (const line of output.replace(/\x1b\[[0-9;]*[A-Za-z]/g, "").split(/\r?\n/)) {
+    const match = /^(.+?): (.+) - (.+)$/.exec(line.trim());
+    if (!match) continue;
+    const [, name, detail, mark] = match as unknown as [string, string, string, string];
+    const said = mark.replace(/^[^\p{L}\p{N}]+/u, "");
+    const status = /^failed\b/i.test(said) ? "failed" : /^needs auth/i.test(said) ? "needs-auth" : /^connected$/i.test(said) ? "connected" : said;
+    servers.push({ name, status, detail });
+  }
+  return servers;
+}
+
 /** Whether a stored or received value names a row of the table. */
 export function isAgentKind(value: unknown): value is AgentKind {
   return typeof value === "string" && Object.hasOwn(agents, value);
@@ -540,14 +561,18 @@ export type Resume = boolean | string | { own: string };
  * that AI working in the folder, may be the bot's (seen 11/28: the main pane opened a bot's talk). So there a person's
  * session continues their own conversation by its id, or starts a new one where none is found or the record cannot
  * tell. Only a fresh start or a picked conversation replaces tmux's session: a reattach (an open, a reconnect, the
- * app's restore) keeps the AI running in it, and its launch line runs only if that session is gone.
+ * app's restore) keeps the AI running in it, and its launch line runs only if that session is gone. `recorded`: the
+ * session's own conversation id from its SessionStart, continued in place where the CLI can: the folder's newest may
+ * be a delegated or scheduled run's written since. `{ own }` asked (the chat's /rewind, its copy made already) goes on
+ * with that one in place, as a pick replaces.
  */
 export async function launchResume(
   agent: AgentKind,
-  ask: { fresh: boolean; resume: boolean | string; person: boolean; botHere: boolean },
+  ask: { fresh: boolean; resume: Resume; person: boolean; botHere: boolean; recorded?: string },
   own: () => Promise<string | undefined>,
 ): Promise<{ launch: Resume; replace: boolean }> {
-  const replace = ask.fresh || typeof ask.resume === "string";
+  const replace = ask.fresh || typeof ask.resume !== "boolean";
+  if (ask.resume === true && ask.person && agents[agent].continueIdCommand && isConversationId(ask.recorded)) return { launch: { own: ask.recorded }, replace };
   if (ask.resume !== true || !ask.person || !ask.botHere || !agents[agent].resumeIdCommand) return { launch: ask.resume, replace };
   const id = await own().catch(() => undefined);
   return { launch: isConversationId(id) ? { own: id } : false, replace };

@@ -97,6 +97,27 @@ test("Claude's status line input gives its 5-hour and 7-day use", () => {
   assert.equal(parseClaudeUsage("not json"), undefined);
 });
 
+// An idle session's status line runs again (a redraw, a hook) and saves what it heard hours ago under a new file time,
+// which then passed for the account's newest reading over the session really using it, here or on another PC.
+test("a Claude reading is as old as its session's last request, not as the file it was saved in", () => {
+  const limits = (used: number) => ({ seven_day: { used_percentage: used, resets_at: 9_000_000 } });
+  const input = (expiresAt: number, ttl: string, used: number) =>
+    JSON.stringify({ session_id: "s", prompt_cache: { ttl, expires_at: expiresAt }, rate_limits: limits(used) });
+  assert.equal(parseClaudeUsage(input(10_000, "1h", 37))!.at, 6_400);
+  assert.equal(parseClaudeUsage(input(10_000, "5m", 37))!.at, 9_700);
+  assert.equal(parseClaudeUsage(input(10_000, "soon", 37))!.at, undefined, "an expiry it cannot read: the file's time, as before");
+  assert.equal(parseClaudeUsage(JSON.stringify({ rate_limits: limits(37) }))!.at, undefined);
+
+  const from = (fileAt: number, text: string) => splitRemoteUsage(`@@claude .lepons-claude-usage-acct.json ${fileAt}\n${text}\n@@agy\n\n@@codex\n`);
+  const idle = from(5_000, input(1_000 + 3_600, "1h", 37));
+  const busy = from(4_000, input(3_900 + 3_600, "1h", 80));
+  assert.equal(idle.claudeByAccount!["acct"]!.at, 1_000);
+  assert.equal(newestUsage([busy, idle]).claudeByAccount!["acct"]!.week!.usedPercent, 80);
+  assert.equal(newestUsage([idle, busy]).claude!.week!.usedPercent, 80);
+  // Never newer than its file: a clock that jumped does not put a reading in the future.
+  assert.equal(from(2_000, input(9_000 + 3_600, "1h", 37)).claudeByAccount!["acct"]!.at, 2_000);
+});
+
 test("a plan with no 5-hour limit has no 5-hour reading, on every agent", () => {
   const codex = (limits: unknown) => parseCodexUsage(JSON.stringify({ timestamp: "2026-11-05T00:00:00Z", payload: { rate_limits: limits } }));
   const week = { used_percent: 40, window_minutes: 10080, resets_at: 9 };
@@ -365,6 +386,14 @@ test("Claude's /usage reads as a reading, its reset times in this PC's time", ()
   assert.equal(parseUsageCommand("Not logged in · Please run /login", now), undefined);
 });
 
+// Inside Lepons' tmux, Claude would split its window for each teammate: panes a click cannot reach (the left press
+// selects text) and the chat and the phone never read.
+test("every session Lepons starts runs Claude's teammates in-process, not in tmux panes", () => {
+  for (const settings of [claudeAskHookSettings, claudeStatusLineSettings, statusLineSettings({ command: "printf hud" })]) {
+    assert.equal(JSON.parse(settings).teammateMode, "in-process");
+  }
+});
+
 // Run for real in sh, as the status line is. It must never block Claude or show anything: silent, exit 0, even unwritable.
 test("the question hook saves its input owner-only, drops day-old ones, and fails silently", () => {
   const hooks = JSON.parse(claudeStatusLineSettings).hooks;
@@ -559,6 +588,7 @@ test("a drop to a real percent in the same window is an admin's reset, taken as 
 test("a new window (another resetsAt) starts over, and a window only the older one has stays out", () => {
   const old = { at: 1, fiveHour: { usedPercent: 99, resetsAt: T1 }, week: { usedPercent: 13, resetsAt: W1 } };
   const fresh = { at: 2, fiveHour: { usedPercent: 5, resetsAt: T1 + 18000 } };
+  // The old week reset at W1, already past by the clock (newerReading keeps only a window still running).
   const usage = newestUsage([{ claude: old }, { claude: fresh }]);
   assert.equal(usage.claude?.fiveHour?.usedPercent, 5);
   assert.equal(usage.claude?.week, undefined);
@@ -591,4 +621,20 @@ test("a Claude reading keeps the conversation that wrote it, and one a /login mo
   // Saved before the /login: the account it was started on hit that limit, and keeps it.
   const spent = { ...parseClaudeUsage(input("s-1", 100))!, at: 7 };
   assert.deepEqual(movedReadings({ personal: spent, company }, [{ ...login, to: "company" }]), { personal: spent, company });
+});
+
+test("an account at its limit stays at it when another PC's newer reading says less about the same hours", () => {
+  // This PC: the 5-hour window at 100% until T1. Another PC's session on the same account asked later, but its saved
+  // reading carries only the week, or is from the window before (reset at T1 - 18000, already over).
+  const now = T1 - 3600;
+  const limit = { at: 1, fiveHour: { usedPercent: 100, resetsAt: T1 }, week: { usedPercent: 83, resetsAt: W1 } };
+  const weekOnly = { at: 2, week: { usedPercent: 84, resetsAt: W1 } };
+  const before = { at: 3, fiveHour: { usedPercent: 0, resetsAt: T1 - 18000 }, week: { usedPercent: 84, resetsAt: W1 } };
+  assert.equal(newerReading(limit, weekOnly, now).fiveHour?.usedPercent, 100);
+  assert.equal(newerReading(limit, weekOnly, now).week?.usedPercent, 84);
+  assert.equal(newerReading(limit, before, now).fiveHour?.usedPercent, 100);
+  assert.equal(newerReading(before, limit, now).fiveHour?.usedPercent, 100, "either order");
+  // Once that window is over, what the newer one says stands.
+  assert.equal(newerReading(limit, weekOnly, T1 + 1).fiveHour, undefined);
+  assert.equal(newerReading(limit, before, T1 + 1).fiveHour?.usedPercent, 0);
 });

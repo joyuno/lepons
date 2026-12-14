@@ -8,6 +8,7 @@ import type {
   RepoRead,
   AgentKind,
   Executor,
+  Resume,
   BrowseResult,
   CockpitApi,
   DialogRequest,
@@ -102,7 +103,7 @@ const api: CockpitApi = {
   },
   openSession: (nodeId: string, repoId: string | null, cols: number, rows: number, executor?: Executor, resume?: boolean | string, bypass?: boolean, terminal?: boolean, firstPrompt?: string, bot?: string) =>
     ipcRenderer.invoke(channels.openSession, nodeId, repoId, cols, rows, executor, resume, bypass, terminal, firstPrompt, bot),
-  restartSession: (nodeId: string, repoId: string | null, cols: number, rows: number, executor?: Executor, resume?: boolean | string, bypass?: boolean, terminal?: boolean, firstPrompt?: string, bot?: string, model?: string) =>
+  restartSession: (nodeId: string, repoId: string | null, cols: number, rows: number, executor?: Executor, resume?: Resume, bypass?: boolean, terminal?: boolean, firstPrompt?: string, bot?: string, model?: string) =>
     ipcRenderer.invoke(channels.restartSession, nodeId, repoId, cols, rows, executor, resume, bypass, terminal, firstPrompt, bot, model),
   writeSession: (key: string, data: string) => ipcRenderer.send(channels.writeSession, key, data),
   resizeSession: (key: string, cols: number, rows: number) =>
@@ -278,6 +279,8 @@ const api: CockpitApi = {
   chatImage: (nodeId: string, repoId: string, path: string) => ipcRenderer.invoke(channels.chatImage, nodeId, repoId, path),
   chatPhoto: (nodeId: string, repoId: string, bot: string | undefined, name: string) => ipcRenderer.invoke(channels.chatPhoto, nodeId, repoId, bot, name),
   chatCommands: (nodeId: string, repoId: string, agent: AgentKind, own: boolean) => ipcRenderer.invoke(channels.chatCommands, nodeId, repoId, agent, own),
+  chatMcp: (nodeId: string, repoId: string, key: string) => ipcRenderer.invoke(channels.chatMcp, nodeId, repoId, key),
+  rewindConversation: (nodeId: string, repoId: string, recordPath: string, userUuid: string) => ipcRenderer.invoke(channels.rewindConversation, nodeId, repoId, recordPath, userUuid),
   makeFolder: (nodeId: string, parent: string, name: string) =>
     ipcRenderer.invoke(channels.makeFolder, nodeId, parent, name),
   makeFile: (nodeId: string, directory: string, name: string, contents: string) =>
@@ -327,9 +330,9 @@ const api: CockpitApi = {
   onOpenWith: (handler: (opens: OpenWith[]) => void) => {
     ipcRenderer.on(channels.openWith, (_event, opens: OpenWith[]) => handler(opens));
   },
-  onShareChanged: (handler: (nodeId: string, nudge: string[], restart: string[]) => void) => {
-    ipcRenderer.on(channels.shareChanged, (_event, nodeId: string, nudge: string[], restart: string[] = []) =>
-      handler(nodeId, nudge, restart));
+  onShareChanged: (handler: (nodeId: string, heal: string[], restart: string[]) => void) => {
+    ipcRenderer.on(channels.shareChanged, (_event, nodeId: string, heal: string[] = [], restart: string[] = []) =>
+      handler(nodeId, heal, restart));
   },
   watchTranscripts: (on: boolean) => ipcRenderer.send(channels.watchTranscripts, on),
   watchChat: (key: string, nodeId: string, repoId: string, on: boolean) => ipcRenderer.send(channels.watchChat, key, nodeId, repoId, on),

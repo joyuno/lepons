@@ -60,6 +60,9 @@ test("what the operator said after a paste read as the paste, or went: the paste
   assert.equal(prompt(`먼저 봐 줘\n${PASTED}\n그다음 고쳐 줘`), "먼저 봐 줘\n\n그다음 고쳐 줘");
   assert.ok(prompt(PASTED).startsWith('<pasted_content id="p1">\nnpm ERR!'), "only a paste: the paste, clipped");
   assert.ok(prompt(`${PASTED}\n\n이 오류 왜 나요?`, true).includes("npm ERR!"), "the phone's conversation keeps all of it");
+  assert.ok(!prompt(`\n\n${PASTED}\n\n이 오류 왜 나요?`, true).includes("pasted_content"), "the chat shows the words, not the tags");
+  assert.ok(prompt(`\n\n${PASTED}`, true).startsWith("npm ERR!"));
+  assert.equal(prompt('\n\n<pasted_content id="4b">\ndrwx-\n</pasted_content id="4b">\n\n\n<pasted_content id="4b">\n-----\n</pasted_content id="4b">', true), "drwx------", "pieces join as typed");
 });
 
 test('the goal read "This session is being continued…" after a compaction: the summary is not a prompt', () => {
@@ -431,4 +434,41 @@ test("a transcript's conversation id is the one its newest lines are written und
   ];
   assert.equal(transcriptId(lines.join("\n")), id);
   assert.equal(transcriptId(""), undefined);
+});
+
+import { rewoundRecord } from "./transcript.ts";
+test("/rewind copies the chosen message's ancestors under the new id; lines with no uuid, or unreadable, stay", () => {
+  const old = "95c7d9d4-d741-4643-9f06-2e0f431f1a40";
+  const id = "01a18035-32ea-7882-aea8-6af87bac56f9";
+  const at = (uuid: string, parentUuid: string | null, more: object = {}) => JSON.stringify({ type: "user", uuid, parentUuid, sessionId: old, ...more });
+  const record = [
+    JSON.stringify({ type: "file-history-snapshot", messageId: "m" }),
+    at("a", null, { message: { content: "첫째" } }),
+    "{not json",
+    at("x", "a", { message: { content: "보내다 만 지시" } }), // cancelled before a reply, resent from the same parent
+    at("b", "a", { type: "assistant" }),
+    at("s", "b", { isSidechain: true }), // a subagent's
+    at("p", "b", { type: "progress" }),
+    at("c", "b", { message: { content: "둘째" } }),
+    at("d", "c", { type: "assistant" }),
+    at("e", "b", { message: { content: "되돌린 뒤의 갈래" } }), // an earlier rewind's branch from b
+    at("f", "e", { message: { content: "셋째" } }),
+    "",
+  ].join("\n");
+  const kept = (uuid: string) => rewoundRecord(record, uuid, id).split("\n");
+  const copy = kept("c");
+  assert.equal(copy[0], JSON.stringify({ type: "file-history-snapshot", messageId: "m" }), "no uuid: as it was");
+  assert.deepEqual(copy.slice(1, -1).map((line) => (line.startsWith("{not") ? line : JSON.parse(line).uuid)), ["a", "{not json", "b"], "x, s, p and what follows c go");
+  assert.equal(JSON.parse(copy[1]!).sessionId, id);
+  assert.equal(copy.at(-1), "", "ends with a newline");
+  assert.ok(!copy.join("\n").includes(old));
+  assert.deepEqual(kept("f").slice(1, -1).map((line) => (line.startsWith("{not") ? line : JSON.parse(line).uuid)), ["a", "{not json", "b", "e"], "the later branch keeps its own ancestors, not c's turn");
+  // A compaction's boundary has no parent: what came before it is not on the chain.
+  assert.deepEqual(rewoundRecord([at("a", null), at("k", null, { subtype: "compact_boundary" }), at("c", "k")].join("\n"), "c", id).split("\n").map((line) => line && JSON.parse(line).uuid), ["k", ""]);
+  assert.throws(() => rewoundRecord(record, "zz", id), /zz/);
+  // The chat's prompt rows carry the uuid it cuts at, in a full read; a queued line (an attachment) carries none.
+  const queued = JSON.stringify({ type: "attachment", uuid: "q", parentUuid: "a", attachment: { type: "queued_command", prompt: "도중에 보낸 말", origin: { kind: "human" } } });
+  const prompts = parseTranscript([record, queued].join("\n"), true).events.flatMap((e) => (e.kind === "prompt" ? [[e.text, e.uuid]] : []));
+  assert.deepEqual(prompts.find(([text]) => text === "도중에 보낸 말"), ["도중에 보낸 말", undefined]);
+  assert.ok(prompts.some(([, uuid]) => uuid === "f"));
 });

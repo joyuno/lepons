@@ -13,25 +13,31 @@ const PROMPT = /^\s*(?:│\s*)?[❯›>](?:\s|$)/;
 const MENU_ROW = /^\s*(?:│\s*)?[❯›>]\s*\d[.)]\s/;
 
 /**
- * Whether the CLI's prompt on screen holds words: the lowest prompt line, its typed cells only (`typed`: the row with
- * each cell drawn dim, inverse or in a colour as a space -- a placeholder, the CLI's own cursor). No prompt line seen (a
- * shell, an unknown CLI): false, the keys alone decide. Claude's "❯ /…" and "❯ !…" are words whatever their colour:
- * it colours a command and its bash mode as they are typed.
+ * The words in the CLI's prompt on screen: the lowest prompt line, its typed cells only (`typed`: the row with each
+ * cell drawn dim, inverse or in a colour as a space -- a placeholder, the CLI's own cursor). Undefined: no prompt line
+ * seen (a shell, an unknown CLI). Claude's "❯ /…" and "❯ !…" are words whatever their colour: it colours a command and
+ * its bash mode as they are typed.
  * ponytail: one prompt row only; a multi-line draft whose first line is empty reads as empty.
  */
-export function promptHasWords(rows: ReadonlyArray<{ text: string; typed: string }>): boolean {
+export function promptWords(rows: ReadonlyArray<{ text: string; typed: string }>): string | undefined {
   const row = rows.findLast(({ text }) => PROMPT.test(text) && !MENU_ROW.test(text));
-  if (row === undefined) return false;
-  if (/^\s*❯\s*[/!]/.test(row.text)) return true;
-  return row.typed.replace(/^\s*(?:│\s*)?[❯›>]?/, "").replace(/│\s*$/, "").trim() !== "";
+  if (row === undefined) return undefined;
+  const cells = /^\s*❯\s*[/!]/.test(row.text) ? row.text : row.typed;
+  return cells.replace(/^\s*(?:│\s*)?[❯›>]?/, "").replace(/│\s*$/, "").trim();
 }
+
+/** Whether the CLI's prompt on screen holds words (promptWords). No prompt line seen: false, the keys alone decide. */
+export const promptHasWords = (rows: ReadonlyArray<{ text: string; typed: string }>): boolean => (promptWords(rows) ?? "") !== "";
 
 /**
  * Whether the person is typing in the pane: a key there under KEYS_QUIET_MS ago, or their words in its prompt. With a
  * menu on screen the prompt is not what takes keys, and is not read.
  */
 export const personTyping = (keyAt: number | undefined, now: number, menu: boolean, rows: ReadonlyArray<{ text: string; typed: string }>): boolean =>
-  now - (keyAt ?? -Infinity) < KEYS_QUIET_MS || (!menu && promptHasWords(rows));
+  !keysQuiet(keyAt, now) || (!menu && promptHasWords(rows));
+
+/** No key pressed in the pane (`keyAt`, its last) for KEYS_QUIET_MS: a remote screen lags a key by a round trip. */
+export const keysQuiet = (keyAt: number | undefined, now: number): boolean => now - (keyAt ?? -Infinity) >= KEYS_QUIET_MS;
 
 /**
  * Whether automatic typing may go now: the screen asks what it asked when the typing was meant (`aimed`: "" none -- a
@@ -41,6 +47,14 @@ export const personTyping = (keyAt: number | undefined, now: number, menu: boole
  */
 export const mayType = (state: { ask: string; aimed: string; keyAt: number | undefined; now: number; rows: ReadonlyArray<{ text: string; typed: string }> }): boolean =>
   state.ask === state.aimed && !personTyping(state.keyAt, state.now, state.ask !== "", state.rows);
+
+/**
+ * Whether a Claude cut off from lepons may be restarted now (main.ts restartWhenIdle): up, not at work, no question on
+ * screen, nobody typing (keys, or words left in its prompt or the chat's composer: `draft`), no phone line waiting to
+ * go in, no subagent running.
+ */
+export const mayRestart = (state: { ready: boolean; working: boolean; menu: boolean; keyAt: number | undefined; now: number; rows: ReadonlyArray<{ text: string; typed: string }>; draft: boolean; phoneWaiting: boolean; subs: number }): boolean =>
+  state.ready && !state.working && !state.menu && !personTyping(state.keyAt, state.now, false, state.rows) && !state.draft && !state.phoneWaiting && state.subs === 0;
 
 /**
  * `io.type()` now, or once nobody is typing (`io.typing`) within `ms`; past it `io.held()` instead (a note with 다시

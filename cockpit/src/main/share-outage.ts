@@ -79,6 +79,14 @@ export function olderThanTunnel(listing: string, names: string[], tunnelAgeSecon
 }
 
 /**
+ * Which of these sessions have not reached their lepons endpoint since `since` (`seenAt`, each one's last MCP request;
+ * none at all counts): cut off, so restarted. ponytail: a Claude that sat out the outage without calling, and so never
+ * lost lepons, reads as cut off too; restarting it costs its scrollback only, the conversation goes on.
+ */
+export const cutOff = (keys: readonly string[], seenAt: ReadonlyMap<string, number>, since: number): string[] =>
+  keys.filter((key) => (seenAt.get(key) ?? -Infinity) < since);
+
+/**
  * Joins a call to the one already running for the same key instead of
  * starting a second. Opening a share twice at once opened two endpoints and
  * two tunnels, and only one of them was ever closed.

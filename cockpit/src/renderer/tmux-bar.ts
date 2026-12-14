@@ -59,3 +59,16 @@ export async function chatStop(leave: (() => Promise<boolean>) | undefined, io: 
   io.press("\x1b");
   return "stopped";
 }
+
+/**
+ * Another key the chat types into the CLI by itself (Claude's Ctrl+C that clears a put-back line, its "send now"
+ * chord), the stop's way: out of tmux's copy mode first, never over a question on screen (read before and again
+ * after), and only while `may` still holds, read right before the key. True: typed.
+ */
+export async function chatKey(leave: (() => Promise<boolean>) | undefined, io: { asking(): boolean; may(): boolean; press(key: string): void }, key: string): Promise<boolean> {
+  if (io.asking()) return false;
+  if (leave && !(await leave())) return false;
+  if (io.asking() || !io.may()) return false;
+  io.press(key);
+  return true;
+}

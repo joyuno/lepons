@@ -4,7 +4,7 @@
     <meta charset="utf-8" />
     <meta
       http-equiv="Content-Security-Policy"
-      content="default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; font-src 'self' data:; img-src data: 'self'; frame-src data:"
+      content="default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; font-src 'self' data:; img-src data: blob: 'self'; frame-src data:"
     />
     <title>Lepons</title>
     <link rel="stylesheet" href="renderer.css" />
@@ -1031,6 +1031,8 @@
       .chatSuggestRow:hover { background: var(--raise); }
       .chatSuggestRow[aria-selected="true"] { background: var(--raise); box-shadow: inset 2px 0 0 var(--live); }
       .chatSuggestName { flex: none; max-width: 60%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-family: var(--mono); }
+      .chatSuggest.history .chatSuggestRow { padding: 5px 10px; }
+      .chatSuggest.history .chatSuggestName { flex: 1; max-width: none; white-space: normal; overflow-wrap: anywhere; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 3; font-family: inherit; font-size: 11.5px; line-height: 1.45; }
       .chatSuggestDetail { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--muted); font-size: 12px; }
       .chatLost { flex: none; margin: 0; padding: 6px 12px; text-align: center; font-size: 12.5px; color: var(--live); background: var(--raise); border-bottom: 1px solid var(--line); }
       .chatLost[hidden], .chatLostRetry[hidden] { display: none; }
@@ -1040,6 +1042,12 @@
       .chatAttached[hidden] { display: none; }
       .chatAttachedItem { display: inline-flex; align-items: center; gap: 4px; max-width: 100%; padding: 2px 2px 2px 8px; border: 1px solid var(--line); border-radius: 999px; background: var(--raise); font-size: 12px; }
       .chatAttachedName { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-family: var(--mono); }
+      .chatAttachedItem > svg { flex: none; width: 14px; height: 14px; color: var(--muted); }
+      .chatAttachedItem.picture { position: relative; padding: 0; border-radius: 8px; overflow: hidden; }
+      .chatAttachedThumb { display: block; padding: 0; border: 0; background: none; cursor: zoom-in; }
+      .chatAttachedThumb:focus-visible { outline: 2px solid var(--live); outline-offset: -2px; }
+      .chatAttachedThumb img { display: block; width: 56px; height: 56px; object-fit: cover; }
+      .chatAttachedItem.picture .chatAttachedRemove { position: absolute; top: 2px; right: 2px; width: 18px; height: 18px; background: rgb(0 0 0 / .55); color: #fff; }
       .chatAttachedRemove { flex: none; width: 20px; height: 20px; margin: 0; padding: 0; display: grid; place-items: center; border: 0; border-radius: 999px; background: transparent; color: var(--muted); cursor: pointer; }
       .chatAttachedRemove:hover, .chatAttachedRemove:focus-visible { background: var(--line); color: inherit; }
       .chatInput.filesOver { outline: 2px dashed var(--live); outline-offset: 2px; }
@@ -2538,7 +2546,7 @@
 
       /* --- share panel ------------------------------------------------ */
       .shareBox { padding: 2px 18px 10px; }
-      .shareHint { color: var(--muted); font-size: 11px; margin-bottom: 5px; }
+      .shareHint { color: var(--muted); margin-bottom: 5px; background: none; border: 0; padding: 0; font: inherit; font-size: 11px; cursor: pointer; text-align: left; }
       /* The folder's contents, off by default -- the rail lists sessions
          first, and an always-open tree would bury the next machine. */
       .treeToggle {

@@ -12,7 +12,7 @@ import { LocalSession, sanitizedRunEnv } from "../session/local.ts";
 import { localMachine, machineFor, type Changed, type Machine } from "../machine/machine.ts";
 import { localResources, parseResources, resourceScript, type CpuSample } from "../machine/resources.ts";
 import { execInPty, execStatus, probeCapabilities, probeTimeoutMs, type CapabilityResult, readTmuxVersion, runRemote, runRemoteStatus, tmuxVersions } from "../ssh/capabilities.ts";
-import { agents, agentSpec, delegateAgents, envPrefix, isAgentKind, isConversationId, botDenyFlag, launchFlags, launchResume, mcpCommandAgents, mcpFileAgents, mcpFileWith, mcpRegisterScript, mcpUnregisterScript, registrationAgrees, resumeLine, startQuestion, toolsBridgeAgents, typeWhenSettled, usageLimitAgents, withUpdate, type Executor, type Resume } from "../agent/agents.ts";
+import { agents, agentSpec, delegateAgents, envPrefix, isAgentKind, isConversationId, botDenyFlag, launchFlags, launchResume, mcpCommandAgents, mcpFileAgents, mcpFileWith, mcpRegisterScript, mcpUnregisterScript, parseMcpList, registrationAgrees, resumeLine, startQuestion, toolsBridgeAgents, typeWhenSettled, usageLimitAgents, withUpdate, type Executor, type Resume } from "../agent/agents.ts";
 import { ExecutorCheckError, localLaunch, localProbe } from "../agent/delegate.ts";
 import { approveInDialog, botAllowsKey, driveNotes, removeBot, saveBot, schedulesInstead, type BotDeps, type BotInput } from "./bots.ts";
 import { botPreamble, botProfilePath, botSlug, type Bot } from "../agent/bots.ts";
@@ -61,7 +61,7 @@ import { checkForUpdate, type UpdateCheck } from "./update-check.ts";
 import { downloadVerified, installerArgs } from "./self-update.ts";
 import { appBundleOf, macSwapArgs, stageMacApp } from "./mac-update.ts";
 import { authenticodeOf, patchTrusted, runPatchExe, swapArgs, unpackPatch } from "./app-patch.ts";
-import { beginOutage, failedTry, joinRunning, olderThanTunnel, quietRetry, type Outage } from "./share-outage.ts";
+import { beginOutage, cutOff, failedTry, joinRunning, olderThanTunnel, quietRetry, type Outage } from "./share-outage.ts";
 import { dialogRequest, replyChecks, replyIndex, type AskOptions } from "./app-dialog.ts";
 import { ALWAYS, APPROVAL_WAIT_MS, ONCE, REFUSE, approveDelegation, instructionsPreview } from "./delegate-approval.ts";
 import { containingRepo, freeCopyName, transferProblem, type EntryAction } from "../browse/entry-ops.ts";
@@ -75,8 +75,9 @@ import { currentLocale, dictionaries, setLocale, isLocale, t, formatDate, inEngl
 import { startMcpEndpoint, type McpEndpoint } from "../mcp/http.ts";
 import { startRepoBridge, type RepoBridge } from "../mcp/bridge.ts";
 import { readRelay } from "../mcp/read-relay.ts";
-import { callerSession, SESSION_HEADER, SESSION_VARIABLE } from "../mcp/caller.ts";
-import { CODEX_START_CMD, CODEX_START_SH, codexStartFlag, codexStartScript, newTalkRead, recordAfter, recordFits, type SessionRecord } from "../agent/session-start.ts";
+import { reachableSessions } from "../mcp/sessions.ts";
+import { callerSession, SESSION_HEADER, SESSION_VARIABLE, sessionHeaderValue } from "../mcp/caller.ts";
+import { CODEX_START_CMD, CODEX_START_SH, codexStartFlag, codexStartScript, newTalkRead, recordAfter, recordedId, recordFits, type SessionRecord } from "../agent/session-start.ts";
 import { hookHolds } from "./hook-holds.ts";
 import { RELEASE } from "../agent/claude-hooks.ts";
 import { OutputRing } from "../phone/screen.ts";
@@ -158,7 +159,7 @@ import {
   type DesktopState,
   type HookAnswer,
 } from "../shared/ipc.ts";
-import { heldPictures, parseTranscript, projectSlug, transcriptDir, transcriptId } from "../workflow/transcript.ts";
+import { heldPictures, parseTranscript, projectSlug, rewoundRecord, transcriptDir, transcriptId } from "../workflow/transcript.ts";
 import { startLlmHost, type LlmHost, type LlmLaunch } from "./llm-host.ts";
 import { readLidAwake, setLidAwake } from "./lid-awake.ts";
 import { LLM_KEY_ENV } from "../agent/local-llm.ts";
@@ -361,6 +362,8 @@ const shareOutages = new Map<string, Outage>();
  * A Claude started before then had its lepons server go away under it.
  */
 const shareBackAt = new Map<string, number>();
+/** When each session last reached its endpoint as an MCP client (not its hooks): one not seen since the share came back lost it. */
+const mcpSeenAt = new Map<string, number>();
 
 /**
  * Whether a node has a session connected right now: the proof that it is
@@ -376,11 +379,12 @@ function hasReadySession(nodeId: string): boolean {
 }
 
 /**
- * Tells the window a share changed state. `nudge` names sessions to offer
- * the lepons reconnect to, each checked on its machine before it is named.
+ * Tells the window a share changed state. `heal` names Claudes cut off from
+ * lepons (healCutOff), restarted by the window once idle; `restart` names
+ * sessions to offer a restart to, on the operator's click.
  */
-function shareChanged(nodeId: string, nudge: string[] = [], restart: string[] = []): void {
-  if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send(channels.shareChanged, nodeId, nudge, restart);
+function shareChanged(nodeId: string, heal: string[] = [], restart: string[] = []): void {
+  if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send(channels.shareChanged, nodeId, heal, restart);
 }
 const sessions = new Map<string, Session>();
 /**
@@ -717,7 +721,7 @@ const machineOf = (node: NodeConfig): Machine =>
 function sessionEnvFor(node: NodeConfig, scope?: string): Record<string, string> {
   // On another PC a sign-in page would open in a browser there, not the
   // operator's; remoteEnv makes the agent print the address instead.
-  const remote = { ...(node.kind === "ssh" ? agentSpec(node.agent).remoteEnv : undefined), ...(scope !== undefined ? { [SESSION_VARIABLE]: scope } : {}) };
+  const remote = { ...(node.kind === "ssh" ? agentSpec(node.agent).remoteEnv : undefined), ...(scope !== undefined ? { [SESSION_VARIABLE]: sessionHeaderValue(scope) } : {}) };
   const share = shares.get(node.id);
   // Another PC's line shows in its process list: the token goes there by a file of this account's only (shareTokenRead).
   if (!share || node.kind === "ssh") return remote;
@@ -1319,7 +1323,27 @@ const registrationErrors = new Map<string, string>();
  * hand, is put right before the session that would have missed it. Cheap
  * when nothing changed -- Claude's check writes nothing.
  */
-async function ensureRegistered(nodeId: string): Promise<void> {
+function ensureRegistered(nodeId: string): Promise<void> {
+  // One at a time per node: restored sessions each asked at once, and two runs both found the old entry, both removed
+  // it, and the second add then failed on the first one's ("MCP server lepons already exists in user config").
+  const running = registering.get(nodeId);
+  if (!running) return joinRunning(registering, nodeId, () => registerNode(nodeId));
+  // Asked while one runs: one more run after it, shared by all who ask meanwhile, so it reads the agents chosen and the
+  // port as they are by then (a choice made during a restore is not lost to the run already going).
+  let next = queued.get(nodeId);
+  if (!next) {
+    next = running.catch(() => undefined).then(() => {
+      queued.delete(nodeId);
+      return ensureRegistered(nodeId);
+    });
+    queued.set(nodeId, next);
+  }
+  return next;
+}
+const registering = new Map<string, Promise<void>>();
+const queued = new Map<string, Promise<void>>();
+
+async function registerNode(nodeId: string): Promise<void> {
   const share = shares.get(nodeId);
   const node = nodes.list().find((candidate) => candidate.id === nodeId);
   if (!share || !node) return;
@@ -3563,21 +3587,39 @@ app.whenReady().then(() => {
     return claude.filter((_key, index) => older.has(names[index]!));
   };
 
-  /** A share back after an outage: the Claude sessions open there may need a nudge. */
+  /** Long enough for a Claude to reach lepons again by itself: its own retries are 5 over about 31 s. */
+  const MCP_HEAL_WAIT_MS = 40_000;
+  /**
+   * Of these sessions, the Claudes older than the share's return (staleClaudeSessions) that have not reached lepons
+   * since it, MCP_HEAL_WAIT_MS on: the window restarts each with its conversation once idle. Nothing is typed into
+   * them -- /mcp reconnect all typed by reading the screen piled up in prompts, and an old Claude reconnected 0 of 3.
+   * Since the return rather than since now: a reattached Claude seen after it never lost lepons.
+   */
+  const healCutOff = (nodeId: string, keys: string[]): void => {
+    const since = shareBackAt.get(nodeId);
+    void staleClaudeSessions(nodeId, keys).then((stale) => {
+      if (stale.length === 0 || since === undefined) return;
+      setTimeout(() => {
+        // Down again, or back again since: that return asks afresh.
+        if (!shares.has(nodeId) || shareBackAt.get(nodeId) !== since) return;
+        const cut = cutOff(stale, mcpSeenAt, since).filter((key) => sessions.get(key)?.state.kind === "ready" && sessionExecutor.get(key) === "claude");
+        if (cut.length > 0) shareChanged(nodeId, cut);
+      }, MCP_HEAL_WAIT_MS).unref();
+    });
+  };
+
+  /** A share back after an outage: the Claude sessions open there may have lost lepons. */
   const shareBack = (nodeId: string): void => {
     shareBackAt.set(nodeId, Date.now());
-    const keys = [...sessions.keys()].filter((key) => key === nodeId || key.startsWith(`${nodeId}::`));
-    void staleClaudeSessions(nodeId, keys).then((stale) => {
-      if (stale.length > 0) shareChanged(nodeId, stale);
-    });
+    healCutOff(nodeId, [...sessions.keys()].filter((key) => key === nodeId || key.startsWith(`${nodeId}::`)));
   };
 
   /**
    * A session connecting is what shows a node is reachable with an agent on
    * it. A share down there stops being a machine that is off and becomes
    * something to fix: shown, retried at once, and told if it stays down.
-   * With the share up, a reattached Claude older than it is offered the
-   * reconnect instead.
+   * With the share up, a reattached Claude older than it is restarted if it
+   * lost lepons (healCutOff).
    */
   const onSessionState = (nodeId: string, key: string, state: SessionState, fresh: boolean, session: Session): void => {
     // An ended session's approvals and the tabs it drove go with it -- not a reopened one's, on a late close of the old.
@@ -3588,7 +3630,10 @@ app.whenReady().then(() => {
       browser.endSession(key);
       void desktop.endSession(key);
       // A CLI that outlives the drop in tmux sends no new SessionStart when it is reattached.
-      if (!survivesDisconnect.has(key)) sessionRecords.delete(key);
+      if (!survivesDisconnect.has(key)) {
+        sessionRecords.delete(key);
+        mcpSeenAt.delete(key);
+      }
     }
     const outage = shareOutages.get(nodeId);
     if (outage) {
@@ -3610,11 +3655,7 @@ app.whenReady().then(() => {
       retryShareNow(nodeId);
       return;
     }
-    if (state.kind === "ready" && !fresh) {
-      void staleClaudeSessions(nodeId, [key]).then((stale) => {
-        if (stale.length > 0) shareChanged(nodeId, stale);
-      });
-    }
+    if (state.kind === "ready" && !fresh) healCutOff(nodeId, [key]);
   };
 
   /**
@@ -3739,6 +3780,11 @@ app.whenReady().then(() => {
     const endpoint = await startMcpEndpoint(buildCatalog(nodeId), delegationHub(nodeId), {
       token: tokens.for(nodeId),
       ...(node.kind === "local" ? { port: wanted } : {}),
+      // Seen, for healCutOff: a session's own requests only, a delegated run's naming none.
+      onCall: (header) => {
+        const caller = callerSession(header, nodeId, readySessions());
+        if (caller.ok) mcpSeenAt.set(caller.key, Date.now());
+      },
       // A delegated run's NO_SESSION_KEY names no session: released.
       hook: (body, header, gone, sent) => {
         const caller = callerSession(header, nodeId, readySessions());
@@ -3754,6 +3800,7 @@ app.whenReady().then(() => {
     }, {
       nodeId,
       aiSessions: readySessions,
+      sessions: () => reachableSessions(phoneHost?.deps.sessions() ?? [], candidateRepos(), nodeId, grants.for(nodeId)),
       browser,
       // This PC's screen only: a remote PC's endpoint never lists desktop_* tools.
       ...(nodeId === localNodeId && desktopSupported ? { desktop } : {}),
@@ -4297,6 +4344,47 @@ app.whenReady().then(() => {
     // "/" commands, and for Codex its "$" skills (the chat tells them apart by their first letter).
     const [commands, skills] = await Promise.all([sessionCommands(agent, repo.path, node.home, lister), sessionSkills(agent, repo.path, machine)]);
     return [...commands, ...skills];
+  });
+  // The chat's /mcp: `claude mcp list` in the session's folder, on its account's config folder, as registration runs a
+  // claude (login shell). It checks each server itself, so it takes seconds: 20 s at most.
+  ipcMain.handle(channels.chatMcp, async (_event, nodeId: string, repoId: string, key: unknown) => {
+    const node = nodes.list().find((candidate) => candidate.id === nodeId);
+    const repo = node?.repos.find((candidate) => candidate.id === repoId);
+    if (!node || !repo || typeof key !== "string") return undefined;
+    const machine = machineOf(node);
+    const account = claudeAccountOf.get(key);
+    // ponytail: a login's own folder has lepons by --mcp-config (accountLaunch), which `mcp list` cannot take: not listed there.
+    const dir = account !== undefined && isLoginAccount(account) ? loginDir("claude", node.kind === "local" ? homedir() : node.home, account) : undefined;
+    // cmd.exe only on this PC: another PC's run goes to a POSIX login shell, Windows or not.
+    const line = node.kind === "local" && process.platform === "win32"
+      ? `cd /d "${repo.path.replace(/\//g, "\\")}" && ${dir ? `set "CLAUDE_CONFIG_DIR=${dir.replace(/\//g, "\\")}" && ` : ""}claude mcp list`
+      : `cd ${posixQuote(repo.path)} && ${dir ? `CLAUDE_CONFIG_DIR=${posixQuote(dir)} ` : ""}claude mcp list 2>&1`;
+    const ran = await machine.run(line, { login: true, timeoutMs: 20_000 }).catch(() => undefined);
+    if (!ran || ran.timedOut) return undefined;
+    // The login shell drops stderr: no claude, or no folder, prints nothing, which is not "no servers".
+    const servers = parseMcpList(ran.output);
+    return servers.length === 0 && ran.code !== 0 ? undefined : servers;
+  });
+  // The chat's /rewind: the record, on its PC, copied up to just before one of the person's messages under a new id,
+  // beside it (rewoundRecord); the original is only read. Only the record the session's own SessionStart named, and
+  // only a record's own name in a Claude projects folder. 256 MB at most, as a move to another account reads one.
+  ipcMain.handle(channels.rewindConversation, async (_event, nodeId: string, repoId: string, recordPath: unknown, userUuid: unknown) => {
+    const node = nodes.list().find((candidate) => candidate.id === nodeId);
+    const own = sessionRecords.get(sessionKey(nodeId, repoId, false))?.path;
+    const folder = typeof recordPath === "string" && recordPath === own && !recordPath.includes("..") ? /^(.*[\\/]projects[\\/][^\\/]+[\\/])([0-9a-f-]{36})\.jsonl$/i.exec(recordPath) : null;
+    if (!node || !node.repos.some((repo) => repo.id === repoId) || !folder || !isConversationId(folder[2]) || typeof userUuid !== "string") return undefined;
+    const machine = machineOf(node);
+    const text = (await machine.read(folder[0], 256 * 1024 * 1024).catch(() => undefined))?.toString("utf8");
+    if (text === undefined) return undefined;
+    const id = randomUUID();
+    let copy: string;
+    try {
+      copy = rewoundRecord(text, userUuid, id);
+    } catch {
+      return undefined;
+    }
+    const written = await machine.create(`${folder[1]}${id}.jsonl`, copy).catch(() => undefined);
+    return written?.ok ? id : undefined;
   });
 
   /**
@@ -5373,7 +5461,7 @@ app.whenReady().then(() => {
    * A folder's AI moves to its next account: the one it is on is marked spent -- until its limit resets, as its own
    * reading says, or for an hour when its sign-in failed -- and the next not spent goes on with the same talk.
    */
-  ipcMain.handle(channels.claudeSwitch, async (_event, nodeId: string, repoId: string, why?: unknown): Promise<{ resume?: string; account: string } | { none: true }> => {
+  ipcMain.handle(channels.claudeSwitch, async (_event, nodeId: string, repoId: string, why?: unknown): Promise<{ account: string } | { none: true }> => {
     const node = nodes.list().find((candidate) => candidate.id === nodeId);
     const repo = node?.repos.find((candidate) => candidate.id === repoId);
     if (!node || !repo || !llmHost) return { none: true };
@@ -5393,14 +5481,14 @@ app.whenReady().then(() => {
     if (next === undefined) return { none: true };
     claudeAccountOf.set(key, next);
     claudeMoving.set(key, Date.now());
-    // Every account shares the PC's conversations: the next one goes on with this very talk.
-    const resume = await conversationOf(node, repo.path, agent).catch(() => undefined);
-    return { ...(resume ? { resume } : {}), account: next };
+    // Every account shares the PC's conversations: the restart goes on with this very talk, in place (resume: true).
+    // An id here forked it (--fork-session), a whole copy in /resume at every limit.
+    return { account: next };
   });
 
   // 설정 > AI 계정's button: this folder's AI moves to the first account not at its limit -- nothing marked spent, as
   // a limit's move would -- and goes on with the same conversation there. None when it is already on that account.
-  ipcMain.handle(channels.accountTop, async (_event, nodeId: string, repoId: string, account?: unknown): Promise<{ resume?: string; account: string } | { none: true }> => {
+  ipcMain.handle(channels.accountTop, async (_event, nodeId: string, repoId: string, account?: unknown): Promise<{ account: string } | { none: true }> => {
     const node = nodes.list().find((candidate) => candidate.id === nodeId);
     const repo = node?.repos.find((candidate) => candidate.id === repoId);
     if (!node || !repo || !llmHost) return { none: true };
@@ -5416,8 +5504,7 @@ app.whenReady().then(() => {
     claudeAccountOf.set(key, top);
     claudeMoving.set(key, Date.now());
     claudeSpent.delete(key);
-    const resume = await conversationOf(node, repo.path, executor).catch(() => undefined);
-    return { ...(resume ? { resume } : {}), account: top };
+    return { account: top };
   });
 
   // Shared by openSession (reattach if possible) and restartSession (drop
@@ -5429,7 +5516,7 @@ app.whenReady().then(() => {
     rows: number,
     fresh: boolean,
     executor?: Executor,
-    resume?: boolean | string,
+    resume?: Resume,
     bypass?: boolean,
     terminal = false,
     // Typed once the new AI is up: what another AI's conversation handed over (handoffPrompt).
@@ -5449,6 +5536,10 @@ app.whenReady().then(() => {
     // A picked conversation's id goes onto the launch line unquoted, and only
     // an agent that forks a chosen one may take it -- agy would continue the original.
     if (typeof resume === "string" && (plain || !isConversationId(resume) || !agentSpec(node.agent).resumeIdCommand)) {
+      return { kind: "closed", reason: "spawn_failed", detail: "Unknown conversation" };
+    }
+    // One to go on with in place (the chat's /rewind, its copy made already): an id, and a CLI that continues one by it.
+    if (typeof resume === "object" && (plain || !isConversationId(resume?.own) || !agentSpec(node.agent).continueIdCommand)) {
       return { kind: "closed", reason: "spawn_failed", detail: "Unknown conversation" };
     }
     forgetChangedKeyAnswers(node.id);
@@ -5475,10 +5566,12 @@ app.whenReady().then(() => {
       if (isConversationId(id)) resume = id;
     }
     // What a launch continues, asked again by "다시 켜기": a bot of this AI may have run in the folder meanwhile.
-    const plan = (asked: boolean | string, freshStart: boolean) => launchResume(node.agent, {
+    const plan = (asked: Resume, freshStart: boolean) => launchResume(node.agent, {
       fresh: freshStart,
       resume: asked,
       person: !plain && bot === undefined,
+      // This session's own record (its SessionStart), not another AI's that ran under the key before.
+      recorded: recordedId(sessionExecutor.get(key) === node.agent ? sessionRecords.get(key)?.path : undefined, node.agent),
       botHere: bots.list().some((one) => one.nodeId === nodeId && one.repoId === repoId && (one.executor === node.agent || one.retired === node.agent)),
     }, () => folder === undefined ? Promise.resolve(undefined) : conversationOf(node, folder, node.agent));
     const { launch, replace } = await plan(resume ?? false, fresh);
@@ -5688,7 +5781,7 @@ app.whenReady().then(() => {
 
   ipcMain.handle(
     channels.restartSession,
-    (_event, nodeId: string, repoId: string | null, cols: number, rows: number, executor?: Executor, resume?: boolean | string, bypass?: boolean, terminal?: boolean, firstPrompt?: string, bot?: string, model?: unknown): Promise<SessionState> =>
+    (_event, nodeId: string, repoId: string | null, cols: number, rows: number, executor?: Executor, resume?: Resume, bypass?: boolean, terminal?: boolean, firstPrompt?: string, bot?: string, model?: unknown): Promise<SessionState> =>
       // A bot's session restarts as itself, never as the folder's plain one, and never continues a person's conversation.
       openOrRestart(nodeId, repoId, cols, rows, true, executor, typeof bot === "string" ? false : resume, bypass, terminal, firstPromptOf(nodeId, repoId, firstPrompt, bot), typeof bot === "string" ? bot : undefined, typeof model === "string" ? model : undefined),
   );

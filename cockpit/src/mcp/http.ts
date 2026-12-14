@@ -66,6 +66,8 @@ export interface EndpointOptions {
    * `sent` is the CLOCK_HEADER the sender stamped, if any.
    */
   hook?: (body: unknown, session: string | undefined, gone: AbortSignal, sent: string | undefined) => Promise<string>;
+  /** Fires for each authorized MCP request (not /hook: hooks post even when the MCP connection failed). */
+  onCall?: (sessionHeader: string | undefined) => void;
 }
 
 export function startMcpEndpoint(
@@ -125,6 +127,7 @@ export async function startEndpoint(
         }
         return;
       }
+      if (request.url !== "/hook") options.onCall?.(request.headers[SESSION_HEADER] as string | undefined);
       const server = makeServer();
       const transport = new StreamableHTTPServerTransport({ sessionIdGenerator: undefined });
       response.on("close", () => {

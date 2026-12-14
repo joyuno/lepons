@@ -22,7 +22,7 @@ import { pickAiSession } from "./web-tab-rules.ts";
 import { renderCode } from "./code-view.ts";
 import { createEditor } from "./editor.ts";
 import { agents, ENTER_AFTER_MS, isAgentKind, usageLimitAgents } from "../agent/agents.ts";
-import type { AgentKind, Executor } from "../agent/agents.ts";
+import type { AgentKind, Executor, Resume } from "../agent/agents.ts";
 import { ACCOUNT_AGENTS, accountLines, accountTrouble, pastDrop, claudeReadings, DEFAULT_LOGIN, accountBack, limitMark, ownScreenLine, usageWindows, isAccountAgent, isLoginAccount, tokenDaysLeft, type AccountAgent, type ClaudeAccounts } from "../agent/claude-accounts.ts";
 import type { BrowseResult } from "../browse/types.ts";
 import { LLM_PLATFORMS, type LlmPlatform, type LocalLlm } from "../agent/local-llm.ts";
@@ -56,13 +56,13 @@ import { newActivity, onMenu, onOutput, onTick, onTurnEnd, petMood, type Activit
 import { lampGlyph } from "../shared/lamp-glyph.ts";
 import { isTerminalReport, pcFailReason, pcState, sessionStatus, turnMark, turnsEnded, type PcState, type TurnEnd } from "../shared/status.ts";
 import { between, moved } from "./reorder.ts";
-import { chatLine, chatStop, positionAt, thumbOf, type SendResult, type TmuxView } from "./tmux-bar.ts";
-import { AUTO_WAIT_MS, mayType, personTyping, phoneInput, phoneStep, untilFree } from "./auto-type.ts";
+import { chatKey, chatLine, chatStop, positionAt, thumbOf, type SendResult, type TmuxView } from "./tmux-bar.ts";
+import { AUTO_WAIT_MS, keysQuiet, mayRestart, mayType, personTyping, phoneInput, phoneStep, promptWords, untilFree } from "./auto-type.ts";
 import { cutOff, livePins, looksOffline, pinKey, reattaches, savedPins } from "./pins.ts";
 import { statusFrom } from "../phone/status.ts";
 import { layoutOf, leaves, readLayout, restorable, type SavedLayout } from "./restore.ts";
 import { chatViewsNow, hookAction, hookChatCard, recheckIn, screenCardShown, terminalAnswered, type AskStep } from "./hook-cards.ts";
-import { bottomLine, chatAgent, createChatView, dropChat, handoffStep, leaveTakenScreen, leaveTerminal, liveLine, promptBack, TAKEN_SETTLE_MS, readAfterSwitch, typeLine, type ChatView, type Switch } from "./chat-view.ts";
+import { bottomLine, chatAgent, createChatView, dropChat, handoffStep, leaveTakenScreen, leaveTerminal, liveLine, promptBack, TAKEN_SETTLE_MS, readAfterSwitch, resumable, typeLine, type ChatView, type Switch } from "./chat-view.ts";
 import { answerCard, chatCard, leftOver, PC_KEYS, type ChatCard } from "./chat-ask.ts";
 import { createReadTrail } from "./read-trail.ts";
 import { canSplit, dragSizes, MAX_PANES, MAX_TABS, paneFits, splitOrder } from "./pane-size.ts";
@@ -244,17 +244,11 @@ const sessionExecutors = new Map<string, Executor>();
 /** When each session was last on screen: a web tab's shot goes to its pane's latest AI (handToAi). */
 const sessionSeenAt = new Map<string, number>();
 /**
- * Claude sessions whose lepons server went away under them and is back --
- * named by main, which checks on the machine that each is still running
- * and older than the share's current tunnel. Claude Code gives up on a lost
- * server after about thirty seconds, and Lepons can take longer than that
- * to put a tunnel back, so these get a button that tells them to reconnect.
- * Sent only when pressed: typed into a running agent unasked, it could land
- * in the middle of the operator's own words.
+ * Sessions to start again with their conversation to pick lepons up: started before their machine's share did
+ * ("share": the button only), or a Claude cut off from it ("heal": main's healCutOff), which Lepons restarts once idle
+ * (restartWhenIdle); the button is for now, or for when that never comes.
  */
-const mcpReconnect = new Set<string>();
-/** Sessions that started before their machine's share did; see onShareChanged. */
-const mcpRestart = new Set<string>();
+const mcpRestart = new Map<string, "share" | "heal">();
 /**
  * A line over a session's pane saying why it is not running and what to do
  * -- install its agent, try again, read the guide. Cleared when it opens.
@@ -1763,18 +1757,20 @@ function sharePanel(share: ShareStatus): HTMLElement {
   // operator, so on the happy path this line is an implementation detail they
   // never act on -- and it carries the bearer token in the clear, which is not
   // something to leave sitting on screen for a step nobody has to take.
-  const failed = document.createElement("div");
+  // One short line, not the error and the command (with its token) spread over the rail: what went wrong is in its
+  // hover, and a click copies the command for the rare hand that runs it. Lepons tries again before each session.
+  const failed = document.createElement("button");
+  failed.type = "button";
   failed.className = "shareHint";
   failed.style.color = "var(--stop)";
-  failed.textContent = share.error ?? "";
-  const code = document.createElement("code");
-  code.textContent = share.command ?? "";
-  code.title = t("copy.hint");
-  code.addEventListener("click", () => {
+  failed.textContent = t("share.registerFailed");
+  failed.setAttribute("aria-description", share.error ?? "");
+  attachHover(failed, () => `${share.error ?? ""}\n\n${t("share.registerFailedHint")}`);
+  failed.addEventListener("click", () => {
     void navigator.clipboard.writeText(share.command ?? "");
     failed.textContent = t("share.copied");
   });
-  box.append(failed, code);
+  box.append(failed);
   return box;
 }
 
@@ -1945,7 +1941,7 @@ function backToChat(key: string): void {
     const back = promptBack(bottom, held.screen.bottom);
     const now = Date.now();
     if (!back && now - held.screen.at >= TAKEN_SETTLE_MS) held.screen.changed = true;
-    if (!leaveTakenScreen({ menuNow, quietMs: now - held.typedAt, changed: held.screen.changed, promptBack: back, sinceMs: now - held.screen.at })) return;
+    if (!leaveTakenScreen({ menuNow, quietMs: now - held.typedAt, changed: held.screen.changed, promptBack: back })) return;
     answeringInTerminal.delete(key);
     renderPanesFollowingFocus();
     chatViews.get(key)?.focus();
@@ -2030,6 +2026,9 @@ function keepReconnecting(key: string, now = false): void {
     if (!found || !executor || !lostChats.has(key) || state?.kind !== "closed" || !workspace.visibleSessions().has(key)) return;
     reconnectTries.set(key, tries + 1);
     states.set(key, { kind: "connecting" });
+    // Opened again: a restart still waited for is asked afresh by main once it is back (healCutOff).
+    healing.delete(key);
+    if (mcpRestart.get(key) === "heal") mcpRestart.delete(key);
     renderRail();
     const view = terminalFor(key);
     // An open, not a restart: tmux's session (and the AI in it) is attached again, not ended.
@@ -2185,6 +2184,16 @@ function chatFor(key: string): ChatView {
     },
     send: (text, typing) => sendFromChat(key, text, typing),
     stop: () => stopFromChat(key),
+    prompt: () => {
+      const entry = terminals.get(key);
+      return entry ? promptWords(typedRows(entry.term)) : undefined;
+    },
+    // Claude Code: with words in its prompt and nothing at work, the first Ctrl+C clears them (a second would exit). Not
+    // within KEYS_QUIET_MS of the person's own key there: a remote screen lags it, and their own Ctrl+C or words may
+    // not show yet.
+    clearPrompt: (still) => keyFromChat(key, "\x03", (working) => !working && keysQuiet(keyAt.get(key), Date.now()) && still()),
+    // Claude Code's "send now" (v2.1.275+): "Ctrl+X Ctrl+S works in any terminal". Never while the person types there.
+    sendNow: () => keyFromChat(key, "\x18\x13", (working) => working && !typingHere(key)),
     commands: async (kind, own) => {
       const found = findByKey(key);
       return found ? cockpit.chatCommands(found.node.id, found.repo.id, kind, own) : [];
@@ -2315,6 +2324,36 @@ function chatFor(key: string): ChatView {
       terminals.get(key)?.term.focus();
       return true;
     },
+    // A bot's session keeps its conversations in a login of its own: not this folder's list.
+    resume: (pick, record) => {
+      const found = findByKey(key);
+      const executor = sessionExecutors.get(key) ?? found?.node.agent;
+      if (!found || found.bot !== undefined || !isAgentKind(executor)) return false;
+      void pickPast(found.node.id, found.repo.id, el<HTMLDialogElement>("executorDialog"), { agent: executor, record, onPick: (id) => {
+        // Moved to another AI meanwhile: the pick was the last one's.
+        if ((sessionExecutors.get(key) ?? findByKey(key)?.node.agent) !== executor) return;
+        // Codex's /resume is a picker: opened again on it instead, forked, as its past-list pick always is.
+        if (executor === "codex") void restartPaneSession(found.node.id, found.repo.id, { executor, resume: id });
+        else pick(id);
+      } });
+      return true;
+    },
+    mcp: async () => {
+      const found = findByKey(key);
+      const servers = found ? await cockpit.chatMcp(found.node.id, found.repo.id, key).catch(() => undefined) : undefined;
+      const on = accountOn(key);
+      return servers && { servers, ownHidden: on !== undefined && isLoginAccount(on.id) };
+    },
+    restartForMcp: () => restartForMcp(key),
+    // The copy is a conversation of its own already: Claude goes on with it in place ({ own }), not forked again.
+    rewind: async (record, uuid) => {
+      const found = findByKey(key);
+      if (!found || found.bot !== undefined || (sessionExecutors.get(key) ?? found.node.agent) !== "claude") return false;
+      const id = await cockpit.rewindConversation(found.node.id, found.repo.id, record, uuid).catch(() => undefined);
+      if (id === undefined) return false;
+      void restartPaneSession(found.node.id, found.repo.id, { executor: "claude", resume: { own: id } });
+      return true;
+    },
   });
   chatViews.set(key, chat);
   // A Claude session, or another PC's Codex: told as its record changes (main's watchChat), instead of waiting for the next read.
@@ -2372,6 +2411,69 @@ function typeHandoff(key: string, text: string): void {
   look();
 }
 cockpit.onHandoffHeld(typeHandoff);
+
+/** How long a cut-off Claude's restart waits for it to be idle and nobody at it; past it, the button only. */
+const MCP_HEAL_GIVE_UP_MS = 30 * 60_000;
+/**
+ * Sessions whose restart is being waited out (restartWhenIdle), each with its look loop's token: one loop each, a later
+ * arrival joining it. Taken off when the person opens the session again: main asks afresh once it is back.
+ */
+const healing = new Map<string, object>();
+/** The one line saying Lepons restarted the session itself, with 닫기. */
+function noteHealed(key: string): void {
+  const note: { text: string; actions: NoteAction[] } = { text: t("mcp.restarted"), actions: [] };
+  note.actions.push([t("common.close"), () => dropHeld(key, note)]);
+  sessionNotes.set(key, note);
+  renderPanes();
+}
+/**
+ * A Claude main found cut off from lepons, started again with its conversation once it is idle and nobody is at it
+ * (auto-type.ts mayRestart). Nothing is typed into it. Ends once restarted, its button pressed or the session restarted
+ * by the person (mcpRestart gone), opened again by the person (healing gone), the session gone or no longer Claude's,
+ * or past MCP_HEAL_GIVE_UP_MS, leaving the button. Never a bot's pane: a bot restarts with an empty conversation, so
+ * it keeps the button only.
+ */
+function restartWhenIdle(key: string): void {
+  if (healing.has(key)) return;
+  const mine = {};
+  healing.set(key, mine);
+  const until = Date.now() + MCP_HEAL_GIVE_UP_MS;
+  const look = () => {
+    if (healing.get(key) !== mine) return;
+    const entry = terminals.get(key);
+    const found = findByKey(key);
+    if (!mcpRestart.has(key) || !entry || !found || found.bot !== undefined || sessionExecutors.get(key) !== "claude" || Date.now() >= until) return void healing.delete(key);
+    const may = mayRestart({
+      ready: states.get(key)?.kind === "ready",
+      working: liveLine(screenLines(entry.term).join("\n")) !== undefined || sessionStatus(states.get(key), activityOf(key)) === "working",
+      menu: menuOnScreen(key),
+      keyAt: keyAt.get(key),
+      now: Date.now(),
+      rows: typedRows(entry.term),
+      draft: chatViews.get(key)?.hasDraft() ?? false,
+      phoneWaiting: (phoneWaits.get(key)?.length ?? 0) > 0,
+      subs: chatViews.get(key)?.subsRunning() ?? 0,
+    });
+    if (!may) return void setTimeout(look, 2000);
+    healing.delete(key);
+    mcpRestart.delete(key);
+    // resume: true is the conversation it was in: main continues the session's own record by its id (launchResume's
+    // `recorded`), the folder's newest only where none is known. A string would fork it (resumeIdCommand).
+    void restartPaneSession(found.node.id, found.repo.id, { executor: "claude", resume: true, background: true }).then(() => {
+      // Here, not on its ready: SSH's ready comes before the restart's reply, and afterOpen takes notes off.
+      if (states.get(key)?.kind === "ready") noteHealed(key);
+    });
+  };
+  look();
+}
+
+/** The session started again with its conversation, to reach lepons afresh: the pane's lepons button, the chat's /mcp. */
+function restartForMcp(key: string): void {
+  mcpRestart.delete(key);
+  const found = findByKey(key);
+  const executor = sessionExecutors.get(key);
+  if (found && executor) void restartPaneSession(found.node.id, found.repo.id, { executor, resume: true, ...(found.bot !== undefined ? { bot: found.bot } : {}) });
+}
 
 cockpit.onChatRecord((key) => {
   const chat = chatViews.get(key);
@@ -2443,6 +2545,17 @@ function stopFromChat(key: string): Promise<"stopped" | "asking" | "idle" | "not
     working: () => liveLine(screenLines(entry.term).join("\n")) !== undefined,
     press: (data) => entry.type(data),
   });
+}
+
+/** Another key from the chat (chatKey), the stop's way; `may` is asked right before it, told whether the CLI's working line is on screen. */
+function keyFromChat(key: string, data: string, may: (working: boolean) => boolean): Promise<boolean> {
+  const entry = terminals.get(key);
+  if (!entry || states.get(key)?.kind !== "ready") return Promise.resolve(false);
+  return chatKey(leaveCopyMode(key), {
+    asking: () => menuOnScreen(key),
+    may: () => may(liveLine(screenLines(entry.term).join("\n")) !== undefined),
+    press: (data) => entry.type(data),
+  }, data);
 }
 
 function terminalFor(key: string) {
@@ -3525,41 +3638,18 @@ function renderPaneNode(node: PaneNode, multiPane: boolean): HTMLElement {
   // These two are the pane's, not the shown tab's: a pane holds one folder,
   // so one agent, and a button that waited for its tab to be in front went
   // unseen while a file or the terminal was.
-  const flagged = (set: Set<string>) => node.tabs.find((each) => each.kind === "session" && set.has(each.key)) as Extract<PaneTab, { kind: "session" }> | undefined;
+  const flagged = (set: { has(key: string): boolean }) => node.tabs.find((each) => each.kind === "session" && set.has(each.key)) as Extract<PaneTab, { kind: "session" }> | undefined;
   const restartKey = flagged(mcpRestart)?.key;
   if (restartKey) {
     const apply = document.createElement("button");
     apply.className = "paneBtn text attention";
     apply.textContent = t("mcp.apply");
-    attachHover(apply, () => t("mcp.applyHint"));
+    attachHover(apply, () => t(mcpRestart.get(restartKey) === "heal" ? "mcp.healHint" : "mcp.applyHint"));
     apply.addEventListener("click", (event) => {
       event.stopPropagation();
-      mcpRestart.delete(restartKey);
-      const found = findByKey(restartKey);
-      const executor = sessionExecutors.get(restartKey);
-      if (found && executor) void restartPaneSession(found.node.id, found.repo.id, { executor, resume: true, ...(found.bot !== undefined ? { bot: found.bot } : {}) });
+      restartForMcp(restartKey);
     });
     header.append(apply);
-  }
-
-  const nudgeTab = flagged(mcpReconnect);
-  if (nudgeTab) {
-    const nudgeKey = nudgeTab.key;
-    const nudge = document.createElement("button");
-    nudge.className = "paneBtn text attention";
-    nudge.textContent = t("mcp.reconnect");
-    attachHover(nudge, () => t("mcp.reconnectHint"));
-    nudge.addEventListener("click", (event) => {
-      event.stopPropagation();
-      mcpReconnect.delete(nudgeKey);
-      // Typed, then Enter a beat later: in one burst it can read as a paste,
-      // and a pasted newline does not submit.
-      typeInto(nudgeKey, "/mcp reconnect all");
-      setTimeout(() => typeInto(nudgeKey, "\r"), 150);
-      // Brought to the front, so the reply is seen.
-      showTab(node, node.tabs.indexOf(nudgeTab));
-    });
-    header.append(nudge);
   }
 
   const terminal = document.createElement("button");
@@ -3731,7 +3821,7 @@ function tabButton(leaf: PaneLeaf, tab: PaneTab, index: number): HTMLButtonEleme
     statusLamp(lamp, tab.key);
     attachHover(lamp, () => t(`status.${lamp.dataset.status}`));
     // Marked too, so the head's reconnect button points at a tab.
-    button.classList.toggle("attention", mcpReconnect.has(tab.key) || mcpRestart.has(tab.key));
+    button.classList.toggle("attention", mcpRestart.has(tab.key));
     button.append(lamp, name);
   } else if (tab.kind === "changes") {
     const { nodeId, repoId } = tab.changes;
@@ -4265,8 +4355,7 @@ function closeTerminalsFor(nodeId: string): void {
 function forgetSessions(matches: (key: string) => boolean): void {
   // The phone's lines waiting there were the closed session's: they go with it, never into one opened again later.
   for (const key of phoneWaits.keys()) if (matches(key)) sessionInstance.set(key, (sessionInstance.get(key) ?? 0) + 1);
-  for (const key of [...mcpReconnect]) if (matches(key)) mcpReconnect.delete(key);
-  for (const key of [...mcpRestart]) if (matches(key)) mcpRestart.delete(key);
+  for (const key of [...mcpRestart.keys()]) if (matches(key)) mcpRestart.delete(key);
   for (const key of [...droppedUp]) if (matches(key)) droppedUp.delete(key);
   for (const key of [...staleLines.keys()]) if (matches(key)) staleLines.delete(key);
   const removedActive = activeKey !== undefined && matches(activeKey);
@@ -4477,19 +4566,23 @@ function resumePast(nodeId: string, repoId: string, past: PastConversation): voi
  * continued as a new conversation. Agents that cannot fork a chosen one
  * are not listed, so Cursor never appears.
  */
-async function pickPast(nodeId: string, repoId: string, executorDialog: HTMLDialogElement): Promise<void> {
+async function pickPast(nodeId: string, repoId: string, executorDialog: HTMLDialogElement, chat?: { agent: AgentKind; record?: string; onPick(id: string): void }): Promise<void> {
   const dialog = el<HTMLDialogElement>("pastDialog");
   const search = el<HTMLInputElement>("pastSearch");
   const list = el<HTMLDivElement>("pastList");
   const status = el<HTMLParagraphElement>("pastStatus");
   const folder = nodes.find((node) => node.id === nodeId)?.repos.find((repo) => repo.id === repoId)?.label ?? "";
+  // Claude's chat pick goes on in place, not as a new conversation.
+  dialog.querySelector('[data-i18n="past.hint"]')!.textContent = t(chat?.agent === "claude" ? "past.hintChat" : "past.hint");
   search.value = "";
   search.placeholder = t("past.search");
   list.replaceChildren();
   status.textContent = t("past.loading");
   dialog.showModal();
-  const found = await cockpit.pastConversations(nodeId, repoId);
+  const all = await cockpit.pastConversations(nodeId, repoId);
   if (!dialog.open) return;
+  // From a chat (/resume): its AI's only, and not the one it is in.
+  const found = chat && all ? resumable(all, chat.agent, chat.record) : all;
   status.textContent = found === null ? t("past.failed") : found.length === 0 ? t("past.none") : "";
   for (const past of found ?? []) {
     const row = document.createElement("button");
@@ -4504,7 +4597,8 @@ async function pickPast(nodeId: string, repoId: string, executorDialog: HTMLDial
     row.append(title, sub);
     row.addEventListener("click", () => {
       dialog.close();
-      resumePast(nodeId, repoId, past);
+      if (chat) chat.onPick(past.id);
+      else resumePast(nodeId, repoId, past);
     });
     list.append(row);
   }
@@ -5350,6 +5444,9 @@ async function showPlaced(nodeId: string, repoId: string | null, terminal: boole
   if (!executor) return;
   sessionExecutors.set(key, executor);
   states.set(key, { kind: "connecting" });
+  // Opened again: see keepReconnecting.
+  healing.delete(key);
+  if (mcpRestart.get(key) === "heal") mcpRestart.delete(key);
   saveLayout();
   renderRail();
   // A bot runs without permission questions and never takes up the person's conversation (spec).
@@ -5374,13 +5471,16 @@ async function restartPaneSession(
   // keeps the agent and its conversation, so there is nothing to ask.
   // `bot`: a bot's own session (its name or slug), never the folder's plain one.
   // `model`: the AI on that model (Codex's -m).
-  preset?: { executor: Executor; resume: boolean | string; terminal?: boolean; firstPrompt?: string; bot?: string; model?: string },
+  // `background`: Lepons' own restart, not the person's: their keys stay where they are typing.
+  preset?: { executor: Executor; resume: Resume; terminal?: boolean; firstPrompt?: string; bot?: string; model?: string; background?: boolean },
 ): Promise<void> {
   const executor = preset?.executor ?? (repoId === null ? "shell" : await chooseExecutor(nodeId, repoId));
   if (!executor) return;
   const bot = preset?.bot;
   const key = sessionKey(nodeId, repoId, preset?.terminal, bot);
   sessionExecutors.set(key, executor);
+  // A new AI picks lepons up as it starts: no restart left to offer or wait for (restartWhenIdle).
+  mcpRestart.delete(key);
   // Started anew: nothing of the AI it replaces is to be attached again or kept out of its screen.
   droppedUp.delete(key);
   staleLines.delete(key);
@@ -5396,7 +5496,7 @@ async function restartPaneSession(
   const restarted = await cockpit.restartSession(nodeId, repoId, view.term.cols, view.term.rows, executor, resume, bot !== undefined || bypassChosen(), preset?.terminal, preset?.firstPrompt, bot, preset?.model);
   states.set(key, restarted);
   renderRail();
-  if (restarted.kind === "ready") view.term.focus();
+  if (restarted.kind === "ready" && !preset?.background) view.term.focus();
   await afterOpen([{ key, opened: restarted, executor }]);
 }
 
@@ -8608,7 +8708,7 @@ async function nextClaudeAccount(nodeId: string, repoId: string, why: "limit" | 
     movedAt.set(key, Date.now());
     // Read again once ownScreenLine gives in: a quiet screen brings no capture of its own.
     setTimeout(() => capturePreview(key), 30_500);
-    await restartPaneSession(nodeId, repoId, { executor: agent, resume: moved.resume ?? true, firstPrompt: t("accounts.goOn") });
+    await restartPaneSession(nodeId, repoId, { executor: agent, resume: true, firstPrompt: t("accounts.goOn") });
   } finally {
     accountMoves.delete(key);
     renderPanes();
@@ -8722,7 +8822,7 @@ async function moveToTop(key: string): Promise<void> {
     movedAt.set(key, Date.now());
     // Read again once ownScreenLine gives in: a quiet screen brings no capture of its own.
     setTimeout(() => capturePreview(key), 30_500);
-    await restartPaneSession(found.node.id, found.repo.id, { executor, resume: moved.resume ?? true });
+    await restartPaneSession(found.node.id, found.repo.id, { executor, resume: true });
   } finally {
     accountMoves.delete(key);
     renderPanes();
@@ -9747,6 +9847,10 @@ cockpit.onData((key, chunk) => {
 cockpit.onState((key, state) => {
   const was = states.get(key);
   states.set(key, state);
+  // Up: told its pane's size now. One opened while others were restored was sized when the pane was wide; the resizes as
+  // the panes were laid out came while it was still connecting, with no channel to take them, and were lost -- it drew
+  // at the old width until a zoom resized it again.
+  if (state.kind === "ready") refitVisiblePanes();
   if (state.kind === "closed" && cutOff(state) && was?.kind === "ready") {
     droppedUp.add(key);
     const entry = terminals.get(key);
@@ -9796,11 +9900,15 @@ cockpit.onAgentGone((key, gone) => {
   renderRail();
   updateWorkflowBadge();
 });
-cockpit.onShareChanged(async (nodeId, nudge, restart) => {
+cockpit.onShareChanged(async (nodeId, heal, restart) => {
   shares.set(nodeId, await cockpit.shareStatus(nodeId));
-  for (const key of nudge) if (terminals.has(key)) mcpReconnect.add(key);
-  for (const key of restart) if (terminals.has(key)) mcpRestart.add(key);
-  if (nudge.length > 0 || restart.length > 0) renderPanes();
+  for (const key of heal) {
+    if (!terminals.has(key)) continue;
+    mcpRestart.set(key, "heal");
+    restartWhenIdle(key);
+  }
+  for (const key of restart) if (terminals.has(key) && !mcpRestart.has(key)) mcpRestart.set(key, "share");
+  if (heal.length > 0 || restart.length > 0) renderPanes();
   renderRail();
   if (!mapHost.hidden) void refreshMap();
 });

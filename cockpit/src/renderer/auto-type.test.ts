@@ -1,11 +1,22 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 
-import { KEYS_QUIET_MS, mayType, personTyping, phoneInput, phoneStep, promptHasWords, typeWhenFree, untilFree } from "./auto-type.ts";
+import { KEYS_QUIET_MS, keysQuiet, mayRestart, mayType, personTyping, phoneInput, phoneStep, promptHasWords, promptWords, typeWhenFree, untilFree } from "./auto-type.ts";
 
 /** Rows as the screen shows them; `typed` defaults to the text (every cell plain). */
 const rows = (...lines: Array<string | [string, string]>) => lines.map((line) => (typeof line === "string" ? { text: line, typed: line } : { text: line[0], typed: line[1] }));
 const claude = (prompt: string | [string, string]) => rows("● Done.", "", "─".repeat(40), prompt, "─".repeat(40), "  ? for shortcuts");
+
+test("the prompt's words are its typed cells after the mark: what a stop's put-back line is read from", () => {
+  assert.equal(promptWords(claude("❯ fix the bug")), "fix the bug");
+  assert.equal(promptWords(claude("❯ ")), "", "empty");
+  assert.equal(promptWords(claude(['❯ Try "write a test"', "❯                 "])), "", "a placeholder is no words");
+  assert.equal(promptWords(claude(["❯ 고쳐 줘", "  고쳐 줘"])), "고쳐 줘", "the mark itself in a colour");
+  assert.equal(promptWords(claude(["❯ /mod", "❯     "])), "/mod", "a command, coloured as typed, is its words");
+  assert.equal(promptWords(rows("│ > hello │")), "hello", "Gemini's box");
+  assert.equal(promptWords(rows("Do you want to proceed?", "❯ 1. Yes", "  2. No")), undefined, "a menu row is no prompt");
+  assert.equal(promptWords(rows("PS C:\\work> git status")), undefined, "a shell");
+});
 
 test("the prompt holds words only when the person's own (plain) cells sit after its mark", () => {
   assert.equal(promptHasWords(claude("❯ ")), false, "Claude, empty");
@@ -24,6 +35,12 @@ test("an older prompt in the talk above, a menu's rows, or a shell are no prompt
   assert.equal(promptHasWords(rows("❯ an old prompt in the talk", "● answer", "─".repeat(40), "❯ ", "─".repeat(40))), false, "the lowest prompt line is the one taking keys");
   assert.equal(promptHasWords(rows("Do you want to proceed?", "❯ 1. Yes", "  2. No")), false, "a menu row");
   assert.equal(promptHasWords(rows("PS C:\\work> git status")), false, "a shell: no prompt read, the keys alone decide");
+});
+
+test("keys are quiet in a pane once none was pressed there for KEYS_QUIET_MS", () => {
+  assert.equal(keysQuiet(undefined, 5), true, "never a key");
+  assert.equal(keysQuiet(1000, 1000 + KEYS_QUIET_MS), true);
+  assert.equal(keysQuiet(1000, 999 + KEYS_QUIET_MS), false, "a key just now: a remote screen may not show it yet");
 });
 
 test("the person is typing: a key within KEYS_QUIET_MS, or their words in the prompt while no menu is up", () => {
@@ -118,4 +135,17 @@ test("untilFree looks at once, then again until go or gone, and is late past its
   assert.equal(await untilFree(() => "wait", 1000, sleep, now), "late");
   assert.equal(clock, 1000);
   assert.equal(await untilFree(() => "gone", 1000, sleep, now), "gone");
+});
+
+test("a cut-off Claude is restarted only when idle, nobody at it and nothing of its own still running", () => {
+  const idle = { ready: true, working: false, menu: false, keyAt: 0, now: KEYS_QUIET_MS, rows: claude("❯ "), draft: false, phoneWaiting: false, subs: 0 };
+  assert.equal(mayRestart(idle), true);
+  assert.equal(mayRestart({ ...idle, ready: false }), false, "not up");
+  assert.equal(mayRestart({ ...idle, working: true }), false, "at work");
+  assert.equal(mayRestart({ ...idle, menu: true }), false, "a question up");
+  assert.equal(mayRestart({ ...idle, now: KEYS_QUIET_MS - 1 }), false, "a key just now");
+  assert.equal(mayRestart({ ...idle, rows: claude("❯ half a thought") }), false, "words left in the prompt");
+  assert.equal(mayRestart({ ...idle, draft: true }), false, "words, chips or an unsent line in the chat");
+  assert.equal(mayRestart({ ...idle, phoneWaiting: true }), false, "a phone line waiting");
+  assert.equal(mayRestart({ ...idle, subs: 1 }), false, "a subagent running");
 });

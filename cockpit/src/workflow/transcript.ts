@@ -178,6 +178,15 @@ function spoken(text: string): string | undefined {
 /** Pasted text in a prompt. Its closing tag repeats the id (36 of 36 counted). */
 const PASTE = /<pasted_content(?:\s[^>]*)?>[^]*?<\/pasted_content(?:\s[^>]*)?>/g;
 
+/**
+ * The words as typed, without Claude's paste tags: a long line goes in pieces, a tag pair each, joined again where one
+ * ends and the next starts (as the phone's unpasted, mobile/src/phone/pasted.ts).
+ */
+const unpasted = (text: string): string =>
+  text
+    .replace(/\n*<\/pasted_content(?:\s[^>]*)?>\n*<pasted_content(?:\s[^>]*)?>\n?/g, "")
+    .replace(/<pasted_content(?:\s[^>]*)?>\n?|\n?<\/pasted_content(?:\s[^>]*)?>/g, "");
+
 /** A background subagent's launch notice stands where its result would: it has not come back yet. */
 const launchNotice = (text: string) => text.startsWith("Async agent launched");
 
@@ -251,6 +260,35 @@ export function transcriptId(jsonl: string): string | undefined {
 }
 
 /**
+ * The chat's /rewind: a record copied up to just before the person's message `uuid`, as Orca's rewind does it. Claude
+ * goes on from the last line down a parentUuid chain, so only that message's ancestors are kept of the lines with a
+ * uuid (a resent prompt's dropped first try, an earlier rewind's branch, a subagent's lines go); lines with none
+ * (file-history-snapshot, summary, titles) stay. A compaction's boundary has no parent: the chain ends there, as
+ * Claude's own reading does. Each kept line goes under `id` instead of its sessionId, for `claude --resume <id>`; a
+ * line that does not parse stays as it is. Throws when no line is that message.
+ */
+export function rewoundRecord(jsonl: string, uuid: string, id: string): string {
+  const entries = jsonl.split("\n").map((line) => {
+    try {
+      const entry = JSON.parse(line) as unknown;
+      return entry !== null && typeof entry === "object" && !Array.isArray(entry) ? entry as Record<string, unknown> : undefined;
+    } catch {
+      return undefined;
+    }
+  });
+  const parents = new Map<unknown, unknown>(entries.flatMap((entry) => (entry && typeof entry["uuid"] === "string" ? [[entry["uuid"], entry["parentUuid"]] as const] : [])));
+  if (!parents.has(uuid)) throw new Error(`No message ${uuid} in the record`);
+  const chain = new Set<unknown>();
+  for (let at = parents.get(uuid); typeof at === "string" && !chain.has(at); at = parents.get(at)) chain.add(at);
+  return jsonl.split("\n").flatMap((line, index) => {
+    const entry = entries[index];
+    if (!entry) return line.trim() === "" ? [] : [line];
+    if (typeof entry["uuid"] === "string" && !chain.has(entry["uuid"])) return [];
+    return ["sessionId" in entry ? JSON.stringify({ ...entry, sessionId: id }) : line];
+  }).join("\n") + "\n";
+}
+
+/**
  * The session's workflow as the transcript records it: the human's prompts,
  * the assistant's own narration, and -- the part terminal output never shows
  * -- every subagent dispatch with the instructions it was handed and the
@@ -271,7 +309,8 @@ export function parseTranscript(jsonl: string, full = false, keep = 80): Session
   let model: string | undefined;
 
   // The board keeps a prompt to a line or two: a paste goes first, or the clip eats what the operator said after it (19 of 24 such prompts counted).
-  const promptText = (said: string) => clipSmart((!full && said.replace(PASTE, "").trim()) || said, limit(240));
+  // The chat shows a paste as the words pasted: Claude's tags around it are its record's, never what the person typed.
+  const promptText = (said: string) => clipSmart((!full && said.replace(PASTE, "").trim()) || (full ? unpasted(said).trim() : said), limit(240));
 
   // A background subagent comes back as a notification, by its call's id or, in 53 of 179 counted, only its agent id.
   const cameBack = (text: string, at: number): void => {
@@ -313,10 +352,13 @@ export function parseTranscript(jsonl: string, full = false, keep = 80): Session
   // Cancelled before its first word, a prompt gets no mark at all: the next one
   // simply branches from the same parent (all 10 prompts in a row counted, 2.1.296-2.1.317).
   let promptParent: unknown;
-  const addPrompt = (parent: unknown, at: number, text: string, images: string[] = []): void => {
+  // `entry`: its record line, whose uuid a full read keeps (the chat's /rewind cuts there).
+  const addPrompt = (entry: Record<string, unknown>, at: number, text: string, images: string[] = []): void => {
+    const parent = entry["parentUuid"];
     if (!actions && events.at(-1)?.kind === "prompt" && parent !== undefined && parent === promptParent) events.pop();
     flushActions();
-    events.push({ kind: "prompt", at, text, ...(full && images.length ? { images } : {}) });
+    const uuid = full && typeof entry["uuid"] === "string" ? { uuid: entry["uuid"] } : {};
+    events.push({ kind: "prompt", at, text, ...(full && images.length ? { images } : {}), ...uuid });
     promptParent = parent;
     unlisted = [];
   };
@@ -347,7 +389,8 @@ export function parseTranscript(jsonl: string, full = false, keep = 80): Session
       const text = resultText(queued.prompt).trim();
       const said = queued.origin?.kind === "human" ? spoken(text) : undefined;
       if (text.startsWith("<task-notification>")) cameBack(text, at);
-      else if (said) addPrompt(entry["parentUuid"], at, promptText(said));
+      // Its line is no prompt of the chain (Claude's, by its own uuid): /rewind cuts at none.
+      else if (said) addPrompt({ parentUuid: entry["parentUuid"] }, at, promptText(said));
       continue;
     }
 
@@ -360,7 +403,7 @@ export function parseTranscript(jsonl: string, full = false, keep = 80): Session
         if (interrupted(content)) {
           cancel(at);
         } else if (said !== undefined) {
-          addPrompt(entry["parentUuid"], at, promptText(said));
+          addPrompt(entry, at, promptText(said));
         } else if (content.trimStart().startsWith("<task-notification>")) {
           cameBack(content, at);
         }
@@ -373,7 +416,7 @@ export function parseTranscript(jsonl: string, full = false, keep = 80): Session
         if (content.some((block) => block?.type === "text" && interrupted(block.text))) cancel(at);
         if (entry["isMeta"] !== true && !content.some((block) => block?.type === "tool_result") && (typed.length > 0 || image)) {
           const pictures = full ? content.filter((block) => block?.type === "image").map(picture) : [];
-          addPrompt(entry["parentUuid"], at, typed.length ? promptText(typed.join("\n")) : "[image]", pictures);
+          addPrompt(entry, at, typed.length ? promptText(typed.join("\n")) : "[image]", pictures);
         }
         for (const text of texts) if (text.startsWith("<task-notification>")) cameBack(text, at);
         for (const block of content) {

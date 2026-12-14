@@ -3,7 +3,7 @@ import { t } from "../i18n/i18n.ts";
 import type { SessionState } from "../session/state.ts";
 import type { SessionStatus, TurnEnd } from "./status.ts";
 import type { BrowseResult } from "../browse/types.ts";
-import type { AgentKind, Executor } from "../agent/agents.ts";
+import type { AgentKind, Executor, McpServer, Resume } from "../agent/agents.ts";
 import type { Locale } from "../i18n/i18n.ts";
 import { botSlug, type Bot } from "../agent/bots.ts";
 import type { DescribeItem, OsJob } from "../agent/os-jobs.ts";
@@ -23,7 +23,7 @@ export type DesktopBarView = DesktopBarState & { text: string; stop: string; rec
 export type DriveRequest = { op: "tabs"; project: string } | { op: "open"; project: string; url: string; newTab: boolean; tab?: string } | { op: "close"; tab: string }
   | { op: "focus"; tab: string; on: boolean };
 
-export type { AgentKind, Executor };
+export type { AgentKind, Executor, Resume };
 
 /** An element picked in a pane's web tab (webPick): its text is the page's, so untrusted. */
 export interface PickedElement { selector: string; url: string; html: string; truncated: boolean; styles: Record<string, string>; image?: Uint8Array }
@@ -259,7 +259,10 @@ export function botOfKey(key: string): string | undefined {
  * its result) -- the part terminal output never shows.
  */
 export type WorkflowItem =
-  | { kind: "prompt"; at: number; text: string; /** The pictures sent with it, a full read's only: data URLs in main, their names (heldPictures) on the page, "" for one not drawn; the phone is sent none. */ images?: string[] }
+  | {
+      kind: "prompt"; at: number; text: string; /** The pictures sent with it, a full read's only: data URLs in main, their names (heldPictures) on the page, "" for one not drawn; the phone is sent none. */ images?: string[];
+      /** Its record line's uuid, a full Claude read's only: where the chat's /rewind cuts. */ uuid?: string;
+    }
   | { kind: "note"; at: number; text: string; /** The operator stopped the turn here. */ cancelled?: true }
   | {
       kind: "action"; at: number; text: string; /** Every call pooled here, for counting. */ labels?: string[]; /** The operator stopped the turn here. */ cancelled?: true;
@@ -849,7 +852,7 @@ export interface CockpitApi {
    * drop a conversation that has grown too long, rather than waiting on the
    * automatic idle reset.
    */
-  restartSession(nodeId: string, repoId: string | null, cols: number, rows: number, executor?: Executor, resume?: boolean | string, bypass?: boolean, terminal?: boolean, firstPrompt?: string, bot?: string, model?: string): Promise<SessionState>;
+  restartSession(nodeId: string, repoId: string | null, cols: number, rows: number, executor?: Executor, resume?: Resume, bypass?: boolean, terminal?: boolean, firstPrompt?: string, bot?: string, model?: string): Promise<SessionState>;
   writeSession(key: string, data: string): void;
   resizeSession(key: string, cols: number, rows: number): void;
   /**
@@ -1120,6 +1123,13 @@ export interface CockpitApi {
   /** The session's "/" commands, and Codex's "$" skills after them (phone/suggest.ts sessionSkills). */
   /** own: Claude's own list where it gives one (asked only in a folder Claude trusts, when what shapes it moved); else the files'. */
   chatCommands(nodeId: string, repoId: string, agent: AgentKind, own: boolean): Promise<Array<{ name: string; description: string }>>;
+  /** The session's MCP servers as `claude mcp list` prints them in its folder on its PC, its account's; undefined: it did not answer in 20 s. */
+  chatMcp(nodeId: string, repoId: string, key: string): Promise<McpServer[] | undefined>;
+  /**
+   * The chat's /rewind: the session's record (`recordPath`, on its PC) copied up to just before the person's message
+   * `userUuid`, under a new conversation id, beside it; the original is left as it is. The new id, or undefined.
+   */
+  rewindConversation(nodeId: string, repoId: string, recordPath: string, userUuid: string): Promise<string | undefined>;
   /**
    * Creates a folder on that machine and answers with its path, or with why
    * it could not be created -- a new project usually needs a home before it
@@ -1171,10 +1181,10 @@ export interface CockpitApi {
   hookRelease(id: string): void;
   hookViews(sessions: string[]): void;
   /** A folder's AI moves to its next account; `why` "auth" when its sign-in failed rather than its limit. */
-  claudeSwitch(nodeId: string, repoId: string, why?: "limit" | "auth"): Promise<{ resume?: string; account: string } | { none: true }>;
+  claudeSwitch(nodeId: string, repoId: string, why?: "limit" | "auth"): Promise<{ account: string } | { none: true }>;
   /** The folder's AI onto the first account in its order not at its limit, the same conversation going on; none when already there. */
   /** Onto the first account not at its limit, or onto `account` when the operator picked one (its limit mark taken off). */
-  accountTop(nodeId: string, repoId: string, account?: string): Promise<{ resume?: string; account: string } | { none: true }>;
+  accountTop(nodeId: string, repoId: string, account?: string): Promise<{ account: string } | { none: true }>;
   /** A picture saved as a file in that PC's temp: the clipboard's (another PC's terminal), or `bytes` of `type` (the chat's composer, this PC too). */
   pasteImage(nodeId: string, bytes?: Uint8Array, type?: string): Promise<{ ok: true; path: string } | { ok: false; error: string }>;
   /** Files dropped onto a session on another PC, copied into a new folder in its temp: their paths there. */
@@ -1193,16 +1203,13 @@ export interface CockpitApi {
   onBotsChanged(handler: () => void): void;
   onOpenWith(handler: (opens: OpenWith[]) => void): void;
   /**
-   * A share went down, failed a try at coming back, or came back. `nudge`
-   * names the sessions to offer the lepons reconnect to: Claude sessions
-   * checked on the machine to be older than the share's current tunnel.
+   * A share went down, failed a try at coming back, or came back.
+   * `heal`: Claudes cut off from lepons while it was gone, restarted with
+   * the conversation kept once idle. `restart`: sessions started before a
+   * share existed, to offer reopening with the conversation kept -- a running
+   * agent never picks up a new server.
    */
-  /**
-   * `nudge`: sessions to offer /mcp reconnect (their server came back).
-   * `restart`: sessions started before a share existed, to offer reopening
-   * with the conversation kept -- a running agent never picks up a new server.
-   */
-  onShareChanged(handler: (nodeId: string, nudge: string[], restart: string[]) => void): void;
+  onShareChanged(handler: (nodeId: string, heal: string[], restart: string[]) => void): void;
   /**
    * Tells main whether the workflow view is open, so it can watch local
    * transcript directories only while a re-read of them would matter.
@@ -1539,6 +1546,8 @@ export const channels = {
   chatImage: "files:chat-image",
   chatPhoto: "workflow:chat-photo",
   chatCommands: "chat:commands",
+  chatMcp: "chat:mcp",
+  rewindConversation: "chat:rewind",
   makeFolder: "files:make-folder",
   makeFile: "files:make-file",
   phoneSnapshot: "phone:snapshot",

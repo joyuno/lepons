@@ -2,7 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 
-import { codexStartFlag, codexStartScript, newTalkRead, recordAfter, recordFits } from "./session-start.ts";
+import { codexStartFlag, codexStartScript, newTalkRead, recordAfter, recordedId, recordFits } from "./session-start.ts";
 import { claudeSessionStartCommand } from "./usage.ts";
 
 const start = (o: object) => ({ hook_event_name: "SessionStart", session_id: "s", cwd: "/w", ...o });
@@ -73,4 +73,12 @@ test("a new conversation's chat shows none of the folder's older talk until one 
   assert.deepEqual(newTalkRead(100, old, 100 + 600_000, false), { read: { ok: true, workflow: { events: [] } }, done: false }, "this PC's own clock: never given up on");
   const missing = { ok: false as const, reason: "no_transcript" as const, why: "unreachable" as const };
   assert.deepEqual(newTalkRead(100, missing, 105, true), { read: missing, done: false }, "a read that failed still says why");
+});
+
+test("a Claude record's conversation is its file's name; another AI's record or none is no conversation", () => {
+  const id = "95c7d9d4-d741-4643-9f06-2e0f431f1a40";
+  assert.equal(recordedId(`/home/u/.claude/projects/-w/${id}.jsonl`, "claude"), id);
+  assert.equal(recordedId(`C:\\Users\\u\\.claude\\projects\\w\\${id}.jsonl`, "claude"), id);
+  assert.equal(recordedId(`/home/u/.codex/sessions/rollout-2026-12-14T00-00-00-${id}.jsonl`, "claude"), undefined);
+  assert.equal(recordedId(undefined, "claude"), undefined);
 });

@@ -661,8 +661,19 @@ test("with a bot in the folder a person's session takes their own conversation, 
   assert.deepEqual(await launchResume("claude", { ...ask, botHere: false }, reader), { launch: true, replace: false }, "no bot: --continue as before");
   assert.deepEqual(await launchResume("claude", { ...ask, person: false, resume: false }, reader), { launch: false, replace: false }, "a bot's own pane");
   assert.deepEqual(await launchResume("claude", { ...ask, resume: human }, reader), { launch: human, replace: true }, "a pick stays a pick");
+  assert.deepEqual(await launchResume("claude", { ...ask, resume: { own: human } }, reader), { launch: { own: human }, replace: true }, "a copy made to go on with (/rewind): in place, not forked");
   assert.deepEqual(await launchResume("grok", ask, reader), { launch: true, replace: false }, "no id resume: as before");
   assert.equal(read, 0, "nothing read where nothing changes");
+});
+
+test("a person's Claude whose own record is known continues that conversation by id, never the folder's newest", async () => {
+  const mine = "95c7d9d4-d741-4643-9f06-2e0f431f1a40";
+  const ask = { fresh: true, resume: true, person: true, botHere: false, recorded: mine };
+  const none = async () => undefined;
+  assert.deepEqual(await launchResume("claude", ask, none), { launch: { own: mine }, replace: true });
+  assert.deepEqual(await launchResume("claude", { ...ask, recorded: undefined }, none), { launch: true, replace: true }, "no record: --continue");
+  assert.deepEqual(await launchResume("claude", { ...ask, person: false, resume: false }, none), { launch: false, replace: true }, "a bot's pane");
+  assert.deepEqual(await launchResume("codex", ask, none), { launch: true, replace: true }, "no in-place resume by id: as before");
 });
 
 test("only a UUID is taken as a conversation id", () => {
@@ -693,4 +704,32 @@ test("the deny flag stays last on a bot's launch line, new or resumed", () => {
     const line = resumeLine(agents.claude, (command) => command, shell, flags, "01a18035-32ea-7882-aea8-6af87bac56f9");
     for (const launch of line.replace(/^\{ |; \}$/g, "").split(" || ")) assert.ok(launch.endsWith(deny), `${shell}: ${launch.slice(0, 60)}`);
   }
+});
+
+import { parseMcpList } from "./agents.ts";
+test("claude mcp list is read as each server and how it is", () => {
+  // Claude 2.1.x on Windows, 12/14; a failed line as it prints one.
+  const output = [
+    "Checking MCP server health…",
+    "",
+    "claude.ai Notion: https://mcp.notion.com/mcp - ✔ Connected",
+    "plugin:context7:context7: https://mcp.context7.com/mcp?client=claude-code-plugin (HTTP) - ! Needs authentication",
+    "aside: C:\\Users\\admin\\AppData\\Local\\Aside\\CLI\\current\\aside.exe mcp - ✔ Connected",
+    "lepons: http://127.0.0.1:49663/ (HTTP) - ✗ Failed to connect",
+    "tools: npx -y some - thing - ⏸ Pending approval",
+  ].join("\r\n");
+  assert.deepEqual(parseMcpList(output), [
+    { name: "claude.ai Notion", status: "connected", detail: "https://mcp.notion.com/mcp" },
+    { name: "plugin:context7:context7", status: "needs-auth", detail: "https://mcp.context7.com/mcp?client=claude-code-plugin (HTTP)" },
+    { name: "aside", status: "connected", detail: "C:\\Users\\admin\\AppData\\Local\\Aside\\CLI\\current\\aside.exe mcp" },
+    { name: "lepons", status: "failed", detail: "http://127.0.0.1:49663/ (HTTP)" },
+    { name: "tools", status: "Pending approval", detail: "npx -y some - thing" },
+  ]);
+  assert.deepEqual(parseMcpList("No MCP servers configured. Use `claude mcp add` to add a server."), []);
+  // Only the CLI's own words: "Not connected" is not Connected; colours taken off; a name with " - " kept whole.
+  assert.deepEqual(parseMcpList("a: x - ✗ Not connected\nb: y - Disconnected\n\x1b[32mmy - tool: z - \x1b[1m✔ Connected\x1b[0m"), [
+    { name: "a", status: "Not connected", detail: "x" },
+    { name: "b", status: "Disconnected", detail: "y" },
+    { name: "my - tool", status: "connected", detail: "z" },
+  ]);
 });
