@@ -186,6 +186,40 @@ for (const adapter of adapters) {
       assert.deepEqual((await machine.past("/work/past", "x"))!.map((entry) => [entry.agent, entry.id, entry.title]), [["claude", id, "그 일"]]);
     });
 
+    test("own record: read though another is newer; missing, empty", async () => {
+      const root = isSsh ? home : slashes(scratchDir("record home-"));
+      const homes = { HOME: process.env["HOME"], USERPROFILE: process.env["USERPROFILE"] };
+      if (!isSsh) process.env["HOME"] = process.env["USERPROFILE"] = root;
+      try {
+        const dir = `${root}/.claude/projects/-work-own`;
+        mkdirSync(dir, { recursive: true });
+        const read = async (own?: string) => {
+          const held = await machine.claudeRecord("/work/own", 1_000_000, undefined, own);
+          return typeof held === "object" ? held : undefined;
+        };
+        const mine = `${dir}/mine.jsonl`;
+        writeFileSync(mine, "mine\n");
+        writeFileSync(`${dir}/other.jsonl`, "other\n");
+        utimesSync(`${dir}/other.jsonl`, new Date(), new Date(Date.now() + 60_000));
+        assert.equal((await read())?.text, "other\n");
+        assert.deepEqual(await read(mine), { text: "mine\n", whole: true });
+        assert.deepEqual(await read(`${mine}-gone`), { text: "", whole: true });
+        // Codex: a rollout outside ~/.codex (an account's CODEX_HOME) is read by its path
+        const sessions = `${root}/account/sessions/2026/12/12`;
+        mkdirSync(sessions, { recursive: true });
+        const elsewhereRollout = `${sessions}/rollout-own.jsonl`;
+        const rolloutText = `${JSON.stringify({ type: "session_meta", payload: { cwd: "/work/own" } })}\n`;
+        writeFileSync(elsewhereRollout, rolloutText);
+        assert.equal(await machine.record("codex", "/work/own", undefined, elsewhereRollout), rolloutText);
+        if (!isSsh) assert.notEqual(await machine.recordStamp("claude", "/work/own", undefined, mine), await machine.recordStamp("claude", "/work/own"));
+      } finally {
+        for (const [name, value] of Object.entries(homes)) {
+          if (value === undefined) delete process.env[name];
+          else process.env[name] = value;
+        }
+      }
+    });
+
     // ---- list ---------------------------------------------------------------
 
     test("a listing puts folders first and says which folder it is", async () => {

@@ -1,6 +1,6 @@
 import type { PhoneAnswer, PhoneAnswerResult, PhoneAskForm } from "../shared/ipc.ts";
 import { MAX_INPUT } from "./input.ts";
-import { menuFrom, menuQuestion } from "./menu.ts";
+import { menuFrom, menuHidden, menuQuestion } from "./menu.ts";
 import { reflow } from "./screen.ts";
 
 /**
@@ -63,14 +63,14 @@ export function askLines(term: XtermLike): { lines: string[]; from: number } {
 }
 
 /**
- * Which of the tabs ("←  ☒ Fruits  ☐ Size  ✔ Submit  →") is the question on screen: Claude only colours that one,
+ * Which of the tabs ("←  ☒ Fruits  ☐ Size  ✔ Submit  →", 2.1.345's "Ask  Fruits √   Size   Submit") is the question on screen: Claude only colours that one,
  * inverse or with a background, so it is read off the cells from row `from` down. None unless exactly one tab is lit.
  */
 export function litTab(term: XtermLike, from: number, labels: readonly string[]): number | undefined {
   const buffer = term.buffer.active;
   for (let y = buffer.length - 1; y >= from; y--) {
     const line = buffer.getLine(y);
-    if (!line || !/^\s*←.*→\s*$/.test(line.translateToString(true))) continue;
+    if (!line || !/^\s*(?:←.*→|Ask\s{2,}.*\sSubmit)\s*$/.test(line.translateToString(true))) continue;
     // The row's text with each character's lit or not; a wide character's second cell holds nothing.
     let text = "";
     const lit: boolean[] = [];
@@ -98,6 +98,8 @@ const POLL_MS = 40;
 /** How long one key may take to show on screen before the typing stops there. */
 const STEP_MS = 1500;
 const LEFT = "\x1b[D";
+/** A lone multi-select's Submit row with the cursor on it. */
+const SUBMIT_ROW = /^\s*[❯›>]\s*Submit$/;
 
 const squash = (text: string) => text.replace(/\s+/g, "");
 const review = (lines: readonly string[]) => menuFrom(lines)?.some((option) => /^submit answers$/i.test(option.label)) ?? false;
@@ -118,15 +120,19 @@ export function questionOf(form: PhoneAskForm, said: string | undefined): number
 
 /**
  * Claude's AskUserQuestion on screen, told by its footer ("Tab/Arrow keys to navigate", "↑/↓ to navigate") over a
- * "Chat about this" or "Type something" row, or by its review (Submit answers, Cancel). A permission or plan prompt
- * has neither.
+ * "Chat about this" or "Type something" row -- or, with words in that row (2.1.345 draws no "Chat about this"), over
+ * its field's editor hint ("ctrl+g to edit") -- or over a window onto its options (2.1.346 in a short pane) -- or by
+ * its review (Submit answers, Cancel). A permission or plan prompt has neither.
  */
 export function askUserMenu(lines: readonly string[]): boolean {
   const menu = menuFrom(lines);
   if (!menu) return false;
   if (review(lines) && menu.some((option) => /^cancel$/i.test(option.label))) return true;
   const tail = lines.filter((line) => line.trim() !== "").slice(-3).join(" ");
-  return /(?:Tab\/Arrow keys|↑\/↓) to navigate/.test(tail) && menu.some((option) => option.freeText || /^chat about this$/i.test(option.label));
+  const navigate = /(?:Tab\/Arrow keys|↑\/↓) to navigate/.test(tail);
+  // A short pane's window (menuHidden) may hide those rows; with the cursor in the field, a narrow one drops the navigate hint.
+  if (menuHidden(lines) > 0) return navigate || /\benter to submit\b.*\bctrl\+g to edit\b/.test(tail);
+  return navigate && (/\bctrl\+g to edit\b/.test(tail) || menu.some((option) => option.freeText || /^chat about this$/i.test(option.label)));
 }
 
 /** The form's question the screen shows, by the lit tab or else by its text; the questions' count for the review. */
@@ -227,6 +233,13 @@ export async function typeAnswers(term: AnswerTerm, form: PhoneAskForm, answers:
         if (!(await until(() => box() === want))) return stop(i, "stuck");
       }
       term.write("\t");
+      // A lone one in 2.1.345: Tab only takes the cursor to its Submit row ("  >    Submit"), and Enter there sends it --
+      // only on a read that shows that very question (a blank frame mid-redraw shows none).
+      const onSubmit = () => {
+        const lines = term.screen();
+        return lines.some((line) => SUBMIT_ROW.test(line)) && askUserMenu(lines);
+      };
+      if (count === 1 && (await until(onSubmit))) term.write("\r");
     } else term.write(String(answer.picks[0]! + 1));
     // On to the next question; after the last of several, the review. A lone question may send at once instead.
     if (!(await until(() => shownAt(form, term) === i + 1 || (count === 1 && !askUserMenu(term.screen()))))) return stop(i, "stuck");

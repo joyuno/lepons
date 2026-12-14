@@ -11,7 +11,7 @@ import { askHookDir } from "../agent/usage.ts";
 import { removeScript, transferScript } from "../browse/entry-ops.ts";
 import type { BrowseResult } from "../browse/types.ts";
 import { localStore, withRemoteStore, type FileStore } from "../main/edit-file.ts";
-import { codexRolloutFiles, codexRolloutTail, latestCodexRollout, remoteRolloutListScript, remoteRolloutScript, tailBytes } from "../workflow/codex.ts";
+import { codexRolloutFiles, codexRolloutTail, fileTail, latestCodexRollout, remoteRolloutListScript, remoteRolloutScript, tailBytes } from "../workflow/codex.ts";
 import { localPast, parsePastListing, remoteClaudePastScript, remoteCodexPastScript } from "../workflow/past.ts";
 import { probeCommand, readWithProbe, type ProbedRead } from "../workflow/probe.ts";
 import { afterMark, heldRecord, marked, type HeldMiss, type HeldText } from "../workflow/held-record.ts";
@@ -239,20 +239,22 @@ export interface Machine {
    * how it ends. Over SSH its last 500KB only: enough for recent activity without
    * shipping a whole session log on every poll, and a cut first line is fine
    * because the parsers skip what does not parse. Undefined when it has none.
+   * `own` (Codex only): the session's own rollout, read wherever it is instead of the newest; nothing while it is missing.
    */
-  record(format: RecordFormat, folder: string, bot?: string): Promise<string | undefined>;
+  record(format: RecordFormat, folder: string, bot?: string, own?: string): Promise<string | undefined>;
   /**
    * Claude's newest record for a folder, at least its last `bytes` (whole lines): all of it here, and over SSH
    * kept between reads, so a read fetches only what was written since (held-record.ts). `whole` when it is all there.
-   * Undefined: there is none; a HeldMiss says why none could be read.
+   * Undefined: there is none; a HeldMiss says why none could be read. `own`: the session's own record, read wherever
+   * it is instead of the newest; while it is missing the session has not written yet, so it reads as empty.
    */
-  claudeRecord(folder: string, bytes: number, bot?: string): Promise<HeldText | HeldMiss | undefined>;
+  claudeRecord(folder: string, bytes: number, bot?: string, own?: string): Promise<HeldText | HeldMiss | undefined>;
   /**
    * A string that stays the same while that record does, so it need not be read
    * and parsed again. Undefined when it cannot tell: Codex's rollout is found only
-   * by reading it, so it has none.
+   * by reading it, so it has none. `own`: the stamp of that record rather than the newest.
    */
-  recordStamp(format: RecordFormat, folder: string, bot?: string): Promise<string | undefined>;
+  recordStamp(format: RecordFormat, folder: string, bot?: string, own?: string): Promise<string | undefined>;
   /**
    * Every record file an agent keeps for a folder, each with a mark that changes when the file does: two lists
    * tell which file a run wrote. Undefined where files cannot be told apart (OpenCode keeps none) or listed.
@@ -409,20 +411,22 @@ export function localMachine(trash: MachineReach["trash"]): Machine {
       tail: format === "claude" ? await latestTranscriptTail(folder, undefined, bot) : format === "opencode" ? (await opencodeRecord(machine.run, folder, machine.windows)) ?? "" : (await latestCodexRollout(folder, undefined, false, undefined, bot)) ?? "",
       now: Date.now(),
     }),
-    claudeRecord: async (folder, _bytes, bot) => {
+    claudeRecord: async (folder, _bytes, bot, own) => {
+      if (own !== undefined) return { text: await readFile(own, "utf8").catch(() => ""), whole: true };
       const text = await latestTranscript(folder, undefined, bot);
       return text === undefined ? undefined : { text, whole: true };
     },
-    record: async (format, folder, bot) =>
-      format === "claude" ? latestTranscript(folder, undefined, bot) : format === "opencode" ? opencodeRecord(machine.run, folder, machine.windows) : latestCodexRollout(folder, undefined, false, undefined, bot),
+    record: async (format, folder, bot, own) =>
+      format === "claude" ? latestTranscript(folder, undefined, bot) : format === "opencode" ? opencodeRecord(machine.run, folder, machine.windows)
+        : own !== undefined ? fileTail(own) : latestCodexRollout(folder, undefined, false, undefined, bot),
     recordFiles: async (format, folder) => (format === "claude" ? transcriptFiles(folder) : format === "codex" ? codexRolloutFiles(folder) : undefined),
     recordFile: async (format, folder, id) => (format === "claude" ? transcriptText(folder, id) : format === "codex" ? codexRolloutTail(id) : undefined),
-    recordStamp: async (format, folder, bot) => {
+    recordStamp: async (format, folder, bot, own) => {
       if (format === "opencode") {
         const session = await opencodeSession(machine.run, folder, machine.windows);
         return session && `${session.id}:${session.updated}`;
       }
-      return format === "claude" ? transcriptStamp(folder, undefined, bot) : undefined;
+      return format === "claude" ? transcriptStamp(folder, undefined, bot, own) : undefined;
     },
     askHooks: async () => {
       const dir = join(homedir(), ...askHookDir.split("/"));
@@ -615,10 +619,10 @@ export function sshMachine(node: SshNode, reach: MachineReach): Machine {
       const clock = /^(\d+)\r?\n/.exec(output ?? "");
       return clock ? { tail: output!.slice(clock[0].length), now: Number(clock[1]) * 1000 } : undefined;
     },
-    record: async (format, folder, bot) => {
+    record: async (format, folder, bot, own) => {
       if (format === "opencode") return (await ready()) ? opencodeRecord(run, folder, false) : undefined;
       if (format === "codex") {
-        const script = remoteRolloutScript(rolloutCwd(folder), bot);
+        const script = own !== undefined ? `tail -c ${tailBytes} ${posixQuote(own)} 2>/dev/null` : remoteRolloutScript(rolloutCwd(folder), bot);
         return (await pooled(script)) ?? (await reach.runRemote(options(), script));
       }
       if (node.home === "") return undefined;
@@ -631,13 +635,13 @@ export function sshMachine(node: SshNode, reach: MachineReach): Machine {
         async () => (await pooled(script)) ?? (await reach.runRemote(options(), script)),
       );
     },
-    claudeRecord: async (folder, bytes, bot) => {
-      if (node.home === "") return undefined;
+    claudeRecord: async (folder, bytes, bot, own) => {
+      if (node.home === "" && own === undefined) return undefined;
       const dir = `${node.home}/.claude/projects/${projectSlug(folder)}`;
       const key = `${node.id}::${dir}\0${bot ?? ""}`;
       let held = heldRecords.get(key);
       if (!held) heldRecords.set(key, (held = heldRecord(dir, bot)));
-      return held(bytes, async (script) => (await pooled(script)) ?? (await reach.runRemote(options(), script)));
+      return held(bytes, async (script) => (await pooled(script)) ?? (await reach.runRemote(options(), script)), own);
     },
     recordFiles: async (format, folder) => {
       if (format === "opencode" || (format === "claude" && node.home === "")) return undefined;
@@ -652,13 +656,14 @@ export function sshMachine(node: SshNode, reach: MachineReach): Machine {
       const script = `tail -c ${format === "claude" ? 2_000_000 : tailBytes} ${posixQuote(id)}`;
       return (await pooled(script)) ?? (await reach.runRemote(options(), script));
     },
-    recordStamp: async (format, folder) => {
+    recordStamp: async (format, folder, _bot, own) => {
       if (format === "opencode") {
         const session = (await ready()) ? await opencodeSession(run, folder, false) : undefined;
         return session && `${session.id}:${session.updated}`;
       }
-      if (format !== "claude" || node.home === "") return undefined;
-      const script = probeCommand(`${node.home}/.claude/projects/${projectSlug(folder)}`);
+      if (format !== "claude" || (node.home === "" && own === undefined)) return undefined;
+      // find takes a file as its starting point too: own alone, wherever it is.
+      const script = probeCommand(own ?? `${node.home}/.claude/projects/${projectSlug(folder)}`);
       return ((await pooled(script)) ?? (await reach.runRemote(options(), script)))?.trim() || undefined;
     },
     askHooks: async () => askHookListing((await pooled(askHookScript)) ?? (await reach.runRemote(options(), askHookScript)) ?? ""),

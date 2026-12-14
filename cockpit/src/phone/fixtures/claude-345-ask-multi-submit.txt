@@ -1,0 +1,25 @@
+ ▐▛███▛█   Claude Code v2.1.345
+▝▜██████▀  Haiku 5.5 · Claude Ultra
+ ▝▝   ▝▝   ~\work\scratch
+
+
+> Call the AskUserQuestion tool exactly once, now, with exactly this input JSON (copy every string
+  verbatim): {"questions":[{"header":"Extras","question":"Which extras do you
+  want?","multiSelect":true,"options":[{"label":"Logs","description":"Add
+  logging"},{"label":"Metrics","description":"Add metrics"},{"label":"Alerts","description":"Add
+  alerts"}]}]} Nothing else first. After I answer, reply only DONE.
+
+────────────────────────────────────────────────────────────────────────────────────────────────────
+  Ask · Extras
+
+  Which extras do you want?
+    1. [√] Logs
+           Add logging
+    2. [ ] Metrics
+           Add metrics
+    3. [√] Alerts
+           Add alerts
+    4. [ ] Type something else
+  >    Submit
+
+  ↑/↓ to navigate · enter to confirm · esc to cancel

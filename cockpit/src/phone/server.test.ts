@@ -298,7 +298,9 @@ test("input reaches agent sessions and plain terminals, length-capped", async ()
   const token = await signIn();
   writes.length = 0;
   const web = sessionId("local::C:/work/web");
+  sessions[1]!.ask = { id: "q1", question: "Go on?", options: [{ n: 1, label: "Yes" }, { n: 2, label: "No" }] };
   assert.equal((await post("/api/input", { s: web, key: "1" }, token)).status, 200);
+  delete sessions[1]!.ask;
   assert.equal((await post("/api/input", { s: web, text: "계속해" }, token)).status, 200);
   assert.deepEqual(writes, [["local::C:/work/web", ["1"]], ["local::C:/work/web", ["계속해", "\r"]]]);
 
@@ -309,10 +311,21 @@ test("input reaches agent sessions and plain terminals, length-capped", async ()
   assert.equal((await post("/api/input", { s: "nope", key: "1" }, token)).status, 404);
   assert.deepEqual(writes, []);
 
-  assert.equal((await post("/api/input", { s: sessionId("local::C:/work/api"), key: "1" }, token)).status, 409, "closed on the PC");
+  assert.equal((await post("/api/input", { s: sessionId("local::C:/work/api"), key: "enter" }, token)).status, 409, "closed on the PC");
   assert.equal((await post("/api/input", { s: web, key: "1" })).status, 401, "no sign-in");
   const kept = await post("/api/input", { s: web, text: "kept for later" }, token);
   assert.deepEqual([kept.status, kept.body], [200, { ok: true, queued: true }], "kept on the PC while someone types there: the phone is told");
+});
+
+test("an option's digit after its question closed is refused, never typed into the prompt; other keys still go", async () => {
+  const token = await signIn();
+  writes.length = 0;
+  const web = sessionId("local::C:/work/web");
+  const late = await post("/api/input", { s: web, key: "1" }, token);
+  assert.deepEqual([late.status, late.body], [410, { error: "no question" }]);
+  for (const key of ["enter", "esc", "up", "down", "tab"]) assert.equal((await post("/api/input", { s: web, key }, token)).status, 200, key);
+  assert.equal((await post("/api/input", { s: sessionId("local::C:/work/web::terminal"), key: "1" }, token)).status, 200, "a plain terminal's 1 is a 1");
+  assert.deepEqual(writes.map(([, pieces]) => pieces[0]), ["\r", "\x1b", "\x1b[A", "\x1b[B", "\t", "1"]);
 });
 
 test("a whole question set's answers: to an agent only, strictly shaped, and refused once that set has gone", async () => {

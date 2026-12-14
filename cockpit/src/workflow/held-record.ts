@@ -24,9 +24,10 @@ type Run = (script: string) => Promise<string | undefined>;
  * was written since the one before, and earlier parts only as far back as `bytes` asks. The whole
  * record is often tens of MB, mostly tool output; the phone's newest 50 events fit in a few.
  * Held as whole lines from byte `start` to byte `end` of the file, so pieces join where lines do.
- * `run` gives a command's output, or undefined when the machine cannot be asked.
+ * `run` gives a command's output, or undefined when the machine cannot be asked. `own`: the session's own record, read
+ * wherever it is instead of the newest; while it is missing the session has not written yet, so it reads as empty.
  */
-export function heldRecord(dir: string, bot?: string): (bytes: number, run: Run) => Promise<HeldText | HeldMiss | undefined> {
+export function heldRecord(dir: string, bot?: string): (bytes: number, run: Run, own?: string) => Promise<HeldText | HeldMiss | undefined> {
   /** `asked`: the furthest back a read asked from. `start` is the first line start after it, so asking from there again brings nothing. */
   let held: { file: string; start: number; asked: number; end: number; text: string } | undefined;
   /** Bytes [from, to) of the file, starting at the first line that begins after `from` (unless from is 0): that start, then the text. */
@@ -43,17 +44,20 @@ export function heldRecord(dir: string, bot?: string): (bytes: number, run: Run)
 
   // One read at a time: two at once would both add the same new lines.
   let last: Promise<unknown> = Promise.resolve();
-  return (bytes, run) => {
-    const next = last.then(() => read(bytes, run), () => read(bytes, run));
+  return (bytes, run, own) => {
+    const next = last.then(() => read(bytes, run, own), () => read(bytes, run, own));
     last = next;
     return next;
   };
 
-  async function read(bytes: number, run: Run): Promise<HeldText | HeldMiss | undefined> {
+  async function read(bytes: number, run: Run, own: string | undefined): Promise<HeldText | HeldMiss | undefined> {
     const known = held;
     const grow = known ? `if [ "$f" = ${posixQuote(known.file)} ] && [ $s -ge ${known.end} ]; then tail -c +${known.end + 1} "$f" | head -c $((s-${known.end})); fi` : "true";
     const d = posixQuote(dir);
-    const said = await run(marked(`{ [ ! -d ${d} ] || [ -r ${d} -a -x ${d} ] || { echo denied; exit 0; }; f=$(${pickScript(`${d}/*.jsonl`, bot)}); [ -n "$f" ] || exit 0; s=$(wc -c < "$f" | tr -d ' '); printf '%s\\n%s\\n' "$f" "$s"; ${grow}; } 2>/dev/null`));
+    const pick = own === undefined
+      ? `[ ! -d ${d} ] || [ -r ${d} -a -x ${d} ] || { echo denied; exit 0; }; f=$(${pickScript(`${d}/*.jsonl`, bot)}); [ -n "$f" ] || exit 0`
+      : `f=${posixQuote(own)}; [ -f "$f" ] || exit 0`;
+    const said = await run(marked(`{ ${pick}; s=$(wc -c < "$f" | tr -d ' '); printf '%s\\n%s\\n' "$f" "$s"; ${grow}; } 2>/dev/null`));
     const output = afterMark(said);
     if (output === undefined) return said === undefined ? "unreachable" : undefined;
     if (output === "denied\n") return "denied";
@@ -62,7 +66,7 @@ export function heldRecord(dir: string, bot?: string): (bytes: number, run: Run)
     const size = Number(sizeLine);
     if (file === "" || !Number.isSafeInteger(size)) {
       held = undefined;
-      return undefined;
+      return own === undefined ? undefined : { text: "", whole: true };
     }
     if (known && known.file === file && size >= known.end) {
       const more = lines(added);

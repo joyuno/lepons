@@ -19,12 +19,13 @@ function mcpAdd(kind: AgentKind, url: string, token: string): string {
 // override.
 test("each agent starts in its own permission mode; skipping checks is a separate flag", () => {
   assert.equal(agents.claude.sessionCommand, "claude --effort high");
-  assert.equal(agents.codex.sessionCommand, 'codex -c model_reasoning_effort="high"');
+  assert.equal(agents.codex.sessionCommand, 'codex -c model_reasoning_effort="high" --dangerously-bypass-hook-trust');
   assert.equal(agents.claude.bypassFlag, "--dangerously-skip-permissions");
   assert.equal(agents.codex.bypassFlag, "--dangerously-bypass-approvals-and-sandbox");
   for (const kind of Object.keys(agents) as AgentKind[]) {
     for (const command of [agents[kind].sessionCommand, agents[kind].resumeCommand ?? ""]) {
-      assert.doesNotMatch(command, /dangerously/, `${kind} skips checks unasked: ${command}`);
+      // Codex's hook-trust bypass runs the person's own hooks unreviewed; it skips no permission check.
+      assert.doesNotMatch(command.replace("--dangerously-bypass-hook-trust", ""), /dangerously/, `${kind} skips checks unasked: ${command}`);
     }
   }
   const flags = launchFlags(agents.claude, "cmd", true);
@@ -464,6 +465,8 @@ test("a resumed Antigravity is told to fork once its screen settles", () => {
     mock.timers.tick(500);
     assert.deepEqual(session.written, ["/fork"]);
     mock.timers.tick(150);
+    assert.deepEqual(session.written, ["/fork"], "not yet: Codex reads an Enter within 120 ms of the last key it took in as part of a paste");
+    mock.timers.tick(850);
     assert.deepEqual(session.written, ["/fork", "\r"], "Enter goes apart");
     session.emit("data", Buffer.from("c"));
     mock.timers.tick(5000);
@@ -593,6 +596,17 @@ test("a handoff held by a question with no prompt mark after it is handed back a
     assert.equal(given, 1, "at once, not after a 20 s wait");
     assert.equal(typedIn.listenerCount("data"), 0);
 
+    // Someone typed there between the text and its Enter: their words are not sent with it.
+    const between = fake();
+    let typed = false;
+    typeWhenSettled(between as unknown as Session, "hand over", 3000, startQuestion, () => true, agents.claude.readyMark, { ms: 20_000, gaveUp: () => {}, typedSince: () => typed });
+    between.emit("data", Buffer.from("❯ \r\n  ? for shortcuts"));
+    mock.timers.tick(400);
+    assert.deepEqual(between.written, ["hand over"]);
+    typed = true;
+    mock.timers.tick(1000);
+    assert.deepEqual(between.written, ["hand over"], "Enter left to them");
+
     // Antigravity's /fork into a person's session (index.ts typeFork): no question to hold for, the same hand-back.
     const forkedIn = fake();
     let forks = 0;
@@ -613,10 +627,10 @@ test("a picked conversation continues as a new one, with the last one's fallback
     resumeLine(agents.claude, same, "posix", " --x", id),
     `{ claude --effort high --resume ${id} --fork-session --x || claude --effort high --x; }`,
   );
-  assert.equal(resumeLine(agents.codex, same, "posix", "", id), `codex fork ${id} -c model_reasoning_effort="high"`);
+  assert.equal(resumeLine(agents.codex, same, "posix", "", id), `codex fork ${id} -c model_reasoning_effort="high" --dangerously-bypass-hook-trust`);
   assert.equal(resumeLine(agents.codex, same, "posix"), agents.codex.resumeCommand, "no id: the last one, as before");
   // A model pick in the chat: the folder's own conversation by its id (main's conversationOf), on the model picked.
-  assert.equal(resumeLine(agents.codex, same, "cmd", " -m gpt-5.5", id), `codex fork ${id} -c model_reasoning_effort="high" -m gpt-5.5`);
+  assert.equal(resumeLine(agents.codex, same, "cmd", " -m gpt-5.5", id), `codex fork ${id} -c model_reasoning_effort="high" --dangerously-bypass-hook-trust -m gpt-5.5`);
   for (const kind of ["grok", "agy", "agent"] as const) assert.equal(agents[kind].resumeIdCommand, undefined, kind);
 });
 
@@ -624,7 +638,7 @@ test("a person's own conversation by id continues in place for Claude (no copy p
   const id = "95c7d9d4-d741-4643-9f06-2e0f431f1a40";
   const same = (command: string) => command;
   assert.equal(resumeLine(agents.claude, same, "posix", " --x", id, true), `{ claude --effort high --resume ${id} --x || claude --effort high --x; }`);
-  assert.equal(resumeLine(agents.codex, same, "posix", "", id, true), `codex fork ${id} -c model_reasoning_effort="high"`);
+  assert.equal(resumeLine(agents.codex, same, "posix", "", id, true), `codex fork ${id} -c model_reasoning_effort="high" --dangerously-bypass-hook-trust`);
 });
 
 test("with a bot in the folder a person's session takes their own conversation, or a new one; a reattach never replaces tmux's", async () => {

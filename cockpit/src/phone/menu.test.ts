@@ -4,7 +4,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 
-import { menuFrom, menuQuestion, menuTabs, withoutSidebar } from "./menu.ts";
+import { menuFrom, menuHidden, menuQuestion, menuTabs, sameAsk, withoutSidebar } from "./menu.ts";
 
 const screen = (text: string) => text.split("\n");
 /** Screens captured from the real CLIs under node-pty (src/phone/fixtures). */
@@ -310,4 +310,50 @@ test("a multi-select that is the last question ends in Submit (or Review), not N
     const lines = ["←  ☒ Colors  ☐ Size  ✔ Submit  →", "", "Which sizes?", "", "❯ 1. [ ] S", "  2. [✔] M", "  3. [ ] Type something", `     ${button}`, "", "Enter to select · Esc to cancel"];
     assert.deepEqual(menuFrom(lines)?.map(({ label, detail }) => [label, detail]), [["S", undefined], ["M", undefined], ["Type something", undefined]]);
   }
+});
+
+test("an answer typed into the question's free-text row is still that question (sameAsk)", () => {
+  const labels = (name: string) => menuFrom(captured(name))!.map((option) => option.label).join("|");
+  const field = labels("claude-345-ask-field.txt");
+  assert.equal(field, "Red|Green|Type something else");
+  assert.equal(sameAsk(field, labels("claude-345-ask-typed.txt")), true);
+  assert.equal(sameAsk(field, field), true);
+  assert.equal(sameAsk("", ""), true);
+  // Another question, or one come up where none was: not the same.
+  assert.equal(sameAsk(field, "Yes|No|Type something else"), false);
+  assert.equal(sameAsk("", field), false);
+  assert.equal(sameAsk("Yes|No", "Yes|Never"), false);
+  // A free-text row last leaves nothing after it to compare: a longer menu starting the same is another question.
+  assert.equal(sameAsk("Yes|No|Type something else", "Yes|No|Maybe|Type something else"), false);
+  assert.equal(sameAsk("Yes|No|Type something else", "Yes|No|maybe"), true);
+});
+
+test("a long question reaches the phone whole, past eight lines and 300 characters", () => {
+  const said = Array.from({ length: 12 }, (_, i) => `line ${i} of a question that goes on and on across the pane.`);
+  const read = menuQuestion(["", ...said, "", "❯ 1. Yes", "  2. No"]);
+  assert.equal(read, said.join(" "));
+  assert.ok(read!.length > 300);
+});
+
+test("Claude 2.1.346's question in a short pane: the options its window shows, by their own numbers, and how many it hides", () => {
+  const read = (name: string) => {
+    const lines = captured(name);
+    return { options: menuFrom(lines)?.map(({ n, label, freeText }) => `${n}. ${label}${freeText ? " (free)" : ""}`), hidden: menuHidden(lines), question: menuQuestion(lines)?.endsWith("PC 릴리스와 스토어 심사·게시는 어떻게 할까요?") };
+  };
+  const asked = true;
+  // "↓ 3 more" under the one shown; "↑ 1 more" over it once the cursor went down; the field alone, "↑ 3 more" over it.
+  assert.deepEqual(read("claude-346-ask-window-top.txt"), { options: ["1. 고치고 한 번에 (추천)"], hidden: 3, question: asked });
+  assert.equal(menuFrom(captured("claude-346-ask-window-top.txt"))![0]!.detail?.startsWith("PC에서 두 가지를 고칩니다."), true, "its description, not the more row");
+  assert.deepEqual(read("claude-346-ask-window-mid.txt"), { options: ["2. 스토어 먼저 제출"], hidden: 3, question: asked });
+  assert.deepEqual(read("claude-346-ask-window-low.txt"), { options: ["3. 전부 지금 그대로"], hidden: 3, question: asked });
+  assert.deepEqual(read("claude-346-ask-window-field.txt"), { options: ["4. Type something else (free)"], hidden: 3, question: asked });
+  // A wider pane: the last one shown marked "↓", or none hidden below but one above, counted in the key hint.
+  assert.deepEqual(read("claude-346-ask-window-marked.txt"), { options: ["1. 고치고 한 번에 (추천)", "2. 스토어 먼저 제출", "3. 전부 지금 그대로"], hidden: 1, question: asked });
+  assert.deepEqual(read("claude-346-ask-window-hint.txt"), { options: ["2. 스토어 먼저 제출", "3. 전부 지금 그대로", "4. Type something else (free)"], hidden: 1, question: asked });
+  // Tall enough: the same question whole, nothing hidden, read as before.
+  assert.deepEqual(read("claude-346-ask-question.txt"), { options: ["1. 고치고 한 번에 (추천)", "2. 스토어 먼저 제출", "3. 전부 지금 그대로", "4. Type something else (free)"], hidden: 0, question: asked });
+  for (const name of ["claude-permission-bash.txt", "claude-permission-edit.txt", "claude-plan.txt", "claude-345-ask-question.txt"]) assert.equal(menuHidden(captured(name)), 0, name);
+  // A lone option with nothing hidden is still no menu, nor one that does not start at 1.
+  assert.equal(menuFrom(screen("Pick one:\n❯ 1. Only\n\nEnter to select")), undefined);
+  assert.equal(menuFrom(screen("Pick one:\n❯ 2. Two\n  3. Three\n\nEnter to select")), undefined);
 });

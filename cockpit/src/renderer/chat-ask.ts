@@ -1,8 +1,7 @@
-import type { PhoneAsk } from "../shared/ipc.ts";
-import { typedLine } from "../phone/answer.ts";
-import { phoneAsk } from "../phone/ask.ts";
+import type { PhoneAsk, PhoneAskForm } from "../shared/ipc.ts";
+import { questionOf, typedLine } from "../phone/answer.ts";
 import { keys } from "../phone/input.ts";
-import { menuFrom, menuTabs, withoutSidebar } from "../phone/menu.ts";
+import { menuHidden, menuTabs, withoutSidebar } from "../phone/menu.ts";
 
 /*
  * The chat's question card, read off the terminal's screen (phone/menu.ts is the phone's reading, and stays as the
@@ -29,7 +28,7 @@ export interface ChatCard {
   /** What the card was drawn from: a press acts only while a read of the screen gives the same. */
   id: string;
   /** "menu": the phone's reading. "more": one only the PC reads. "raw": none could read it: the screen's lines, its keys. */
-  kind: "menu" | "more" | "raw";
+  kind: "menu" | "more" | "raw" | "hook";
   question?: string;
   options: CardOption[];
   /**
@@ -44,10 +43,14 @@ export interface ChatCard {
   back?: "left" | "backtab";
   /** The numbered row the screen's cursor is on, when it marks one. */
   cursor?: number;
+  /** The free-text row the cursor is typing in: the last row, the key hint offering its editor (ctrl+g). */
+  field?: number;
   /** A lone multi-select's cursor is on its Submit row. */
   onSubmit?: boolean;
   /** Under the question: OpenCode's review lines; a raw card's lines as the screen has them. */
   lines?: string[];
+  /** A hook card's reason as the AI wrote it, a small line under `lines`. */
+  why?: string;
   /** A raw card's keys: the arrows, Enter, Esc, and the digits (and y/n, Tab) the screen shows. */
   keys?: string[];
   /** A yes/no line's typed letter. */
@@ -108,8 +111,13 @@ function cardQuestion(rows: ReadonlyArray<{ text: string }>, start: number, said
   return asked.includes("?") ? asked.slice(0, 300) : said;
 }
 
-/** The phone's menu as a card: what goes on in a multi-select taken out of its options, and where the cursor is. */
-function menuCard(rows: ReadonlyArray<{ text: string; indent: number }>, ask: PhoneAsk, cursorOnSubmit: boolean): ChatCard {
+/**
+ * The phone's menu as a card: what goes on in a multi-select taken out of its options, and where the cursor is. A
+ * short pane's window (`hidden` options past it) gets the rest from `form`, the question set main read for the phone:
+ * a single-select's options and its free-text row, so every one shows and its digit picks it (Claude 2.1.346 takes
+ * the digit of an option out of view).
+ */
+function menuCard(rows: ReadonlyArray<{ text: string; indent: number }>, ask: PhoneAsk, hidden: number, form: PhoneAskForm | undefined): ChatCard {
   const first = ask.options[0];
   const start = first?.keys || first?.key
     ? rows.findLastIndex(({ text }) => flat(text.replace(/^[❯›>]\s+/, "")).startsWith(first.label.slice(0, 40)))
@@ -126,6 +134,22 @@ function menuCard(rows: ReadonlyArray<{ text: string; indent: number }>, ask: Ph
     else if (GOES_ON.test(text)) goesOn = { marked: /^[❯›>]/.test(text), ...(lastN === undefined ? {} : { after: lastN }) };
   }
   let options: CardOption[] = ask.options.map((option) => option.checked === undefined && option.label === "Chat about this" ? { ...option, chat: true as const } : { ...option });
+  const at = hidden > 0 && form ? ask.tab ?? questionOf(form, ask.question) : undefined;
+  const asked = at === undefined ? undefined : form?.questions[at];
+  const rowsAll = ask.options.length + hidden;
+  // Only the set the screen shows: each option shown is the set's at that number (a set asked again with other choices
+  // has the same question), as menu.ts cuts a label.
+  const same = (option: CardOption) => option.freeText || option.chat || flat(asked?.options[option.n - 1]?.label ?? "\0").slice(0, 120) === option.label;
+  const whole = asked && !asked.multiSelect && rowsAll >= asked.options.length && ask.options.every((option) => option.n <= rowsAll) && options.every(same) ? asked : undefined;
+  if (whole) {
+    const count = whole.options.length;
+    const shown = options;
+    options = [
+      ...Array.from({ length: Math.min(rowsAll, count + 1) }, (_, i): CardOption => shown.find((option) => option.n === i + 1)
+        ?? (i < count ? { n: i + 1, label: whole.options[i]!.label, ...(whole.options[i]!.description ? { detail: whole.options[i]!.description } : {}) } : { n: i + 1, label: "Type something else", freeText: true })),
+      ...shown.filter((option) => option.n > count + 1),
+    ];
+  }
   let multi: ChatCard["multi"];
   if (options.some((option) => option.checked !== undefined)) {
     const row = options.find((option) => /^(?:submit|next)$/i.test(option.label));
@@ -137,10 +161,14 @@ function menuCard(rows: ReadonlyArray<{ text: string; indent: number }>, ask: Ph
     });
     multi = { submit: ask.tabs ? "tab" : "row", ...(row ? { row: row.n } : goesOn?.after === undefined ? {} : { after: goesOn.after }) };
   }
-  const onSubmit = multi?.submit === "row" && (cursorOnSubmit || (multi.row !== undefined ? cursor === multi.row : goesOn?.marked === true));
-  const question = cardQuestion(rows, Math.max(0, start), ask.question);
+  const onSubmit = multi?.submit === "row" && (multi.row !== undefined ? cursor === multi.row : goesOn?.marked === true);
+  // The set's own words: the same whichever part of the window shows.
+  const question = whole ? whole.question : cardQuestion(rows, Math.max(0, start), ask.question);
+  // Its words may wrap under it (a narrow pane) and read as a description: the editor's hint tells the field.
+  const editing = rows.slice(lastWords(rows) - 1).some(({ text }) => /\bctrl\+g to edit\b/i.test(text));
+  const field = editing && cursor === options.filter((option) => !option.chat).at(-1)?.n ? cursor : undefined;
   return {
-    id: JSON.stringify(["menu", ask.id, cursor, onSubmit]),
+    id: JSON.stringify(["menu", ask.id, cursor, onSubmit, ...(whole ? [form!.id] : [])]),
     kind: "menu",
     ...(question === undefined ? {} : { question }),
     options,
@@ -149,6 +177,7 @@ function menuCard(rows: ReadonlyArray<{ text: string; indent: number }>, ask: Ph
     ...(ask.tab === undefined ? {} : { tab: ask.tab }),
     ...(cursor === undefined ? {} : { cursor }),
     ...(onSubmit ? { onSubmit } : {}),
+    ...(field === undefined ? {} : { field }),
   };
 }
 
@@ -193,11 +222,13 @@ function opencodeReview(rows: ReadonlyArray<{ text: string }>, lines: readonly s
  * answers", maybe "Some questions are unanswered", each question with "→ its answer", then its Submit answers /
  * Cancel pair, numbered, the cursor on the first) after a question set's last answer or a lone multi-select's Submit.
  * The pair is the screen's last words; no key hint is drawn under it. Its digits pick at once, Enter the cursor's row.
+ * 2.1.345 draws a key hint under the pair and no title: what was answered ("Color:  Green") sits right under its tab line.
  */
 function claudeReview(rows: ReadonlyArray<{ text: string }>, lines: readonly string[]): ChatCard | undefined {
-  const last = lastWords(rows);
+  let last = lastWords(rows);
+  if (last > 0 && PROMPT_FOOTER.test(rows[last]!.text)) last = lastWords(rows, last);
   if (last < 1 || !/^(?:[❯›>]\s*)?2[.)]\s+Cancel$/.test(rows[last]!.text) || !/^(?:[❯›>]\s*)?1[.)]\s+Submit answers$/.test(rows[last - 1]!.text)) return undefined;
-  const title = rows.findLastIndex(({ text }, i) => i < last - 1 && text === "Review your answers");
+  const title = rows.findLastIndex(({ text }, i) => i < last - 1 && (text === "Review your answers" || /^Ask\s{2,}.*\sSubmit$/.test(text)));
   if (title < 0 || rows.slice(title, last - 1).some(({ text }) => solid(text))) return undefined;
   const said = rows.slice(title + 1, last - 1).map(({ text }) => text).filter((text) => text !== "").slice(0, 16).map((text) => text.slice(0, 300));
   const cursor = Number(MARKED.exec(rows[last - 1]!.text)?.[1] ?? MARKED.exec(rows[last]!.text)?.[1]) || undefined;
@@ -302,30 +333,32 @@ function raw(rows: ReadonlyArray<{ text: string }>): ChatCard | undefined {
 }
 
 /**
+ * Whether the menu read is the one the last AI left up as the pane moved to another (`left`, its labels; main.ts
+ * continueWith): still drawn while the next AI starts, it asks nothing, and no card stands for it -- with the menu
+ * dropped, its footer ("Esc to cancel") alone would make the same dialog a raw card.
+ */
+export const leftOver = (left: string | undefined, menu: ReadonlyArray<{ label: string }> | undefined): boolean =>
+  left !== undefined && menu !== undefined && menu.map((option) => option.label).join("|") === left;
+
+/**
  * The card for the screen: `lines` are its rows (wrapped ones joined, screen.ts reflow), `ask` the phone's reading of
  * its menu, if any. `working`: the AI's own line for what it is doing shows (chat-view.ts liveLine) -- a key hint
- * then is no question. Undefined: nothing on screen asks.
+ * then is no question. `form`: the question set main read for the phone, if any (menuCard). Undefined: nothing on
+ * screen asks.
  */
-export function chatCard(lines: readonly string[], ask: PhoneAsk | undefined, working: boolean): ChatCard | undefined {
+export function chatCard(lines: readonly string[], ask: PhoneAsk | undefined, working: boolean, form?: PhoneAskForm): ChatCard | undefined {
   const rows = withoutSidebar(lines).map(unboxed);
   // Before the phone's menu, which reads the review's pair too: this card shows what was answered as answers, not as a question.
   const review = claudeReview(rows, lines);
   if (review) return review;
-  if (ask) return menuCard(rows, ask, false);
-  // The cursor on a lone multi-select's Submit row may be drawn at the screen's edge, under no option: read without it.
-  const onSubmit = rows.findIndex(({ text, indent }) => GOES_ON.test(text) && /^[❯›>]/.test(text) && indent < 2);
-  if (onSubmit >= 0) {
-    const cleaned = lines.map((line, i) => (i === onSubmit ? `${" ".repeat(9)}Submit` : line));
-    const menu = menuFrom(cleaned);
-    if (menu) return menuCard(withoutSidebar(cleaned).map(unboxed), phoneAsk(cleaned, menu), true);
-  }
+  if (ask) return menuCard(rows, ask, menuHidden(lines), form);
   return yesNo(rows) ?? opencodeReview(rows, lines) ?? picker(rows) ?? (working ? undefined : raw(rows));
 }
 
 /** Still the question the card was drawn for: the same kind, question, tab and number of options; a raw card's very lines. */
 // A tab unread on one side is no other tab: a multi-select's cursor on its Submit row is read without the lit tab.
 export const sameQuestion = (a: ChatCard, b: ChatCard): boolean =>
-  a.kind === b.kind && a.question === b.question && (a.tab === b.tab || a.tab === undefined || b.tab === undefined) && a.options.length === b.options.length && (a.kind !== "raw" || a.id === b.id);
+  a.kind === b.kind && a.question === b.question && (a.tab === b.tab || a.tab === undefined || b.tab === undefined) && a.options.length === b.options.length && ((a.kind !== "raw" && a.kind !== "hook") || a.id === b.id);
 
 /** What a card answers through: the screen read now (as a card), one named key (PC_KEYS), typed words, a pause. */
 export interface CardIo {
@@ -337,8 +370,8 @@ export interface CardIo {
 
 export type CardAction =
   | { do: "pick"; n: number }
-  /** A multi-select's options to have ticked; then on to what comes next. */
-  | { do: "ticks"; ticked: number[] }
+  /** A multi-select's options to have ticked, after words for its free-text row if the card's field still holds some; then on to what comes next. */
+  | { do: "ticks"; ticked: number[]; write?: { n: number; text: string } }
   /** Words for a free-text row. */
   | { do: "write"; n: number; text: string }
   | { do: "tab"; to: number }
@@ -394,18 +427,30 @@ export async function answerCard(io: CardIo, drawn: ChatCard, action: CardAction
   /**
    * The question's free-text row, where digits and Tab are words: the one read as such ("Type something.") when the
    * card was drawn; else, words being in it already (its label then), the row right over Claude's "Chat about this"
-   * with no description under it. A question drawn with no free-text row (Claude's hideOtherRow) has a choice there,
-   * which has its description: none then. (Long words wrapped under it read as a description: missed, a ceiling.)
+   * with no description under it -- 2.1.345 draws no "Chat about this": the last row then, every row over it having
+   * its description. A question drawn with no free-text row (Claude's hideOtherRow) has a choice there, which has its
+   * description: none then. (Long words wrapped under it read as a description: found only by the editor's hint while
+   * the cursor is in it, `field`.)
    */
-  const fieldRow = drawn.options.find((one) => one.freeText)?.n ?? (() => {
+  const fieldRow = drawn.options.find((one) => one.freeText)?.n ?? drawn.field ?? (() => {
     const chat = drawn.options.find((one) => one.chat);
-    const over = chat && drawn.options.find((one) => one.n === chat.n - 1);
+    const rows = drawn.options.filter((one) => !one.chat);
+    const over = chat ? drawn.options.find((one) => one.n === chat.n - 1)
+      : rows.length > 2 && rows.slice(0, -1).every((one) => one.detail !== undefined) ? rows.at(-1) : undefined;
     return over && over.detail === undefined && !over.typed ? over.n : undefined;
   })();
   /** The CLI's cursor in that row's field. */
   const inField = (card: ChatCard) => fieldRow !== undefined && card.cursor === fieldRow;
   const first = io.read();
   if (first?.id !== drawn.id) return "moved";
+
+  // The words first, as their own send would type them (the typed row ticks itself), then the ticks on the card now.
+  if (action.do === "ticks" && action.write) {
+    const wrote = await answerCard(io, drawn, { do: "write", ...action.write });
+    if (wrote !== "ok") return wrote;
+    const now = await settled();
+    return now ? answerCard(io, now, { do: "ticks", ticked: [...action.ticked, action.write.n] }) : "moved";
+  }
 
   if (action.do === "key" || action.do === "line") {
     if (action.do === "key") {

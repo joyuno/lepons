@@ -4,11 +4,11 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 
 import { menuFrom } from "../phone/menu.ts";
-import { phoneAsk } from "../phone/ask.ts";
-import { answerCard, chatCard, PC_KEYS, type CardAction, type ChatCard } from "./chat-ask.ts";
+import { hookForm, phoneAsk } from "../phone/ask.ts";
+import { answerCard, chatCard, leftOver, PC_KEYS, type CardAction, type ChatCard } from "./chat-ask.ts";
 import { cardFocus } from "./chat-view.ts";
 
-const captured = (name: string) => readFileSync(join(import.meta.dirname, "..", "phone", "fixtures", name), "utf8").split("\n");
+const captured = (name: string) => readFileSync(join(import.meta.dirname, "..", "phone", "fixtures", name), "utf8").split(/\r?\n/);
 /** As main reads it: the phone's menu off the screen (its tab from `tab`, as litTab would light it), then the card. */
 const cardOf = (lines: string[], tab?: number, working = false): ChatCard | undefined => {
   const menu = menuFrom(lines);
@@ -308,6 +308,138 @@ test("another menu up after the digit (a permission prompt): no words, no Enter"
   const { t } = typeSomething({ thenPermission: true });
   assert.equal(await answer(t, { do: "write", n: 4, text: "yes" }), "moved");
   assert.deepEqual(t.sent, ["4"]);
+});
+
+test("Claude 2.1.345's \"Type something else\" row is a free-text row: its digit, the words, then Enter (screens captured)", async () => {
+  // Read as a plain row, its digit and Enter on the empty field moved nothing: "stuck", nothing sent.
+  const s = { screen: "question", done: undefined as string | undefined };
+  const t = terminal(() => (s.done !== undefined ? ["● Answered", "", "> ", "  ? for shortcuts"] : captured(`claude-345-ask-${s.screen}.txt`)), (data) => {
+    if (s.screen === "question" && data === "3") s.screen = "field";
+    else if (s.screen === "field" && data === "purple please") s.screen = "typed";
+    else if (s.screen === "typed" && data === "\r") s.done = "purple please";
+  });
+  assert.equal(t.io.read()!.options[2]?.freeText, true);
+  assert.equal(await answer(t, { do: "write", n: 3, text: "purple please" }), "ok");
+  assert.deepEqual(t.sent, ["3", '"purple please"', "enter"]);
+  assert.equal(s.done, "purple please");
+  assert.equal(cardOf(captured("claude-345-ask-multi.txt"))!.options[3]?.freeText, true, "a multi-select's too");
+});
+
+/**
+ * A captured 2.1.345 question redrawn as its keys move it: the cursor's ">" on row `cursor` (or on Submit), the boxes
+ * as `ticks` say. Only the mark and the boxes change, as Claude redraws them; the rest is the capture.
+ */
+function redrawn345(base: string, cursor: number | "submit", ticks?: ReadonlySet<number>): string[] {
+  return captured(base).map((line) => {
+    const row = /^ {2}(?:> | {2})(\d)\. (\[.\] )?(.*)$/.exec(line);
+    if (row) {
+      const n = Number(row[1]);
+      return `  ${cursor === n ? ">" : " "} ${n}. ${row[2] && ticks ? `[${ticks.has(n) ? "√" : " "}] ` : row[2] ?? ""}${row[3]}`;
+    }
+    return /^ {2}[> ] {4}Submit$/.test(line) ? `  ${cursor === "submit" ? ">" : " "}    Submit` : line;
+  });
+}
+
+test("Claude 2.1.345's lone multi-select with its cursor on Submit (\"  >    Submit\") is still the question: Enter sends it (captured)", async () => {
+  // Read as no menu (the mark sits left of the options' text), the card was a raw one: "moved", the ticks never sent.
+  const card = cardOf(captured("claude-345-ask-multi-submit.txt"))!;
+  assert.equal(card.kind, "menu");
+  assert.deepEqual(card.options.map((option) => [option.label, option.detail, option.checked]), [["Logs", "Add logging", true], ["Metrics", "Add metrics", false], ["Alerts", "Add alerts", true], ["Type something else", undefined, false]]);
+  assert.equal(card.onSubmit, true);
+  // From the question as it comes up (cursor on 1): the digits tick (the cursor stays), Down to Submit, Enter.
+  const s = { cursor: 1 as number | "submit", ticks: new Set<number>(), done: undefined as string | undefined };
+  const order: Array<number | "submit"> = [1, 2, 3, 4, "submit"];
+  const t = terminal(() => (s.done !== undefined ? ["● Answered", "", "> ", "  ? for shortcuts"] : redrawn345("claude-345-ask-multi.txt", s.cursor, s.ticks)), (data) => {
+    if (/^[1-3]$/.test(data)) s.ticks.has(Number(data)) ? s.ticks.delete(Number(data)) : s.ticks.add(Number(data));
+    else if (data === PC_KEYS.down) s.cursor = order[order.indexOf(s.cursor) + 1] ?? s.cursor;
+    else if (data === "\r" && s.cursor === "submit") s.done = [...s.ticks].sort().join(",");
+  });
+  assert.equal(await answer(t, { do: "ticks", ticked: [1, 3] }), "ok");
+  assert.deepEqual(t.sent, ["1", "3", "down", "down", "down", "down", "enter"]);
+  assert.equal(s.done, "1,3");
+});
+
+test("Claude 2.1.345 draws no \"Chat about this\": words in a field are found as its last row, and the cursor leaves the field before a digit (captured)", async () => {
+  // Without that row the typed row was no field: the digit went in as a word ("traces too2"), "stuck".
+  const multi = { cursor: 4 as number | "submit", ticks: new Set([4]), done: undefined as string | undefined };
+  const order: Array<number | "submit"> = [1, 2, 3, 4, "submit"];
+  const t = terminal(() => (multi.done !== undefined ? ["● Answered", "", "> ", "  ? for shortcuts"] : redrawn345("claude-345-ask-multi-typed.txt", multi.cursor, multi.ticks)), (data) => {
+    if (multi.cursor === 4 && !data.startsWith("\x1b") && data !== "\r") throw new Error(`typed into the field: ${data}`);
+    if (/^[1-3]$/.test(data)) multi.ticks.has(Number(data)) ? multi.ticks.delete(Number(data)) : multi.ticks.add(Number(data));
+    else if (data === PC_KEYS.down) multi.cursor = order[order.indexOf(multi.cursor) + 1] ?? multi.cursor;
+    else if (data === PC_KEYS.up) multi.cursor = order[order.indexOf(multi.cursor) - 1] ?? multi.cursor;
+    else if (data === "\r" && multi.cursor === "submit") multi.done = [...multi.ticks].sort().join(",");
+  });
+  assert.equal(t.io.read()!.options[3]?.freeText, undefined, "the typed row has its words, not the free-text mark");
+  assert.equal(await answer(t, { do: "ticks", ticked: [2, 4] }), "ok");
+  assert.deepEqual(t.sent, ["up", "2", "down", "down", "enter"]);
+  assert.equal(multi.done, "2,4", "Metrics and the typed words");
+
+  // A single-select with words in its field (a try that stopped): another pick leaves the field first.
+  const single = { cursor: 3, done: undefined as string | undefined };
+  const u = terminal(() => (single.done !== undefined ? ["● Answered", "", "> ", "  ? for shortcuts"] : redrawn345("claude-345-ask-typed.txt", single.cursor)), (data) => {
+    if (single.cursor === 3 && !data.startsWith("\x1b")) throw new Error(`typed into the field: ${data}`);
+    if (data === PC_KEYS.up) single.cursor -= 1;
+    else if (/^[12]$/.test(data)) single.done = data;
+  });
+  assert.equal(await answer(u, { do: "pick", n: 1 }), "ok");
+  assert.deepEqual(u.sent, ["up", "1"]);
+  assert.equal(single.done, "1");
+});
+
+test("words wrapped under a field in a narrow pane (60 columns): the editor's hint tells the field, left before a digit (captured)", async () => {
+  // Read as the row's description, the field was missed: "2" went in as a word ("starts2"), "stuck".
+  const s = { cursor: 4, ticks: new Set([4]), done: undefined as string | undefined };
+  const t = terminal(() => (s.done !== undefined ? ["● Answered", "", "> ", "  ? for shortcuts"] : redrawn345("claude-345-ask-field-wrapped.txt", s.cursor, s.ticks)), (data) => {
+    if (s.cursor === 4 && !data.startsWith("\x1b")) throw new Error(`typed into the field: ${data}`);
+    if (data === PC_KEYS.up) s.cursor -= 1;
+    else if (/^[1-3]$/.test(data)) s.ticks.has(Number(data)) ? s.ticks.delete(Number(data)) : s.ticks.add(Number(data));
+    else if (data === "\t") s.done = [...s.ticks].sort().join(",");
+  }, () => 1);
+  const card = t.io.read()!;
+  assert.equal(card.field, 4);
+  assert.equal(card.multi?.submit, "tab");
+  assert.equal(await answer(t, { do: "ticks", ticked: [2, 3, 4] }), "ok");
+  assert.deepEqual(t.sent, ["up", "2", "3", "tab"]);
+  assert.equal(s.done, "2,3,4");
+});
+
+test("Submit with words still in the card's field: the words go in first, then the ticks (2.1.345 screens captured)", async () => {
+  // The card's Submit used to send only the ticks: the words written there were dropped.
+  const s = { cursor: 1 as number | "submit", ticks: new Set<number>(), typed: "", done: undefined as string | undefined };
+  const order: Array<number | "submit"> = [1, 2, 3, 4, "submit"];
+  const t = terminal(() => {
+    if (s.done !== undefined) return ["● Answered", "", "> ", "  ? for shortcuts"];
+    return s.typed === "traces too" ? redrawn345("claude-345-ask-multi-typed.txt", s.cursor, s.ticks) : redrawn345("claude-345-ask-multi.txt", s.cursor, s.ticks);
+  }, (data) => {
+    if (s.cursor === 4 && !data.startsWith("\x1b") && data !== "\r") {
+      s.typed += data;
+      s.ticks.add(4);
+    } else if (/^[1-3]$/.test(data)) s.ticks.has(Number(data)) ? s.ticks.delete(Number(data)) : s.ticks.add(Number(data));
+    else if (data === PC_KEYS.down) s.cursor = order[order.indexOf(s.cursor) + 1] ?? s.cursor;
+    else if (data === PC_KEYS.up) s.cursor = order[order.indexOf(s.cursor) - 1] ?? s.cursor;
+    else if (data === "\r" && s.cursor === "submit") s.done = [...s.ticks].sort().join(",");
+  });
+  assert.equal(await answer(t, { do: "ticks", ticked: [2], write: { n: 4, text: "traces too" } }), "ok");
+  assert.deepEqual(t.sent, ["down", "down", "down", '"traces too"', "up", "2", "down", "down", "enter"]);
+  assert.equal(s.done, "2,4");
+});
+
+test("Claude 2.1.345's question set: its tab line (\"Ask  Color √   Size   Ship   Submit\") and its review, a key hint under it and no title (captured)", async () => {
+  const card = cardOf(captured("claude-345-ask-set.txt"), 1)!;
+  assert.deepEqual(card.tabs, [{ label: "Color", done: true }, { label: "Size", done: false }, { label: "Ship", done: false }, { label: "Submit", done: false }]);
+  assert.equal(card.question, "Which size do you need?");
+  assert.equal(card.tab, 1);
+  const s = { done: false };
+  const t = terminal(() => (s.done ? ["● Answered", "", "> ", "  ? for shortcuts"] : captured("claude-345-ask-review.txt")), (data) => {
+    if (data === "\r") s.done = true;
+  });
+  const review = t.io.read()!;
+  assert.equal(review.review, true);
+  assert.deepEqual(review.lines, ["Color:  Green", "Size:   medium please", "Ship:   Courier"]);
+  assert.equal(review.tab, 3);
+  assert.equal(await answer(t, { do: "pick", n: 1 }), "ok");
+  assert.deepEqual(t.sent, ["enter"], "the cursor is on Submit answers");
 });
 
 test("a card drawn for a screen that has gone presses nothing", async () => {
@@ -787,4 +919,59 @@ test("a field let go by its clearing (a Backspace past its start) gets no words:
   assert.equal(await answerCard(t.io, card, { do: "write", n: 3, text: "W" }), "stuck");
   assert.deepEqual(t.sent, ["backspace", "backspace", "backspace"]);
   assert.deepEqual(s.typed, [], "no words, no Enter, off the field");
+});
+test("the dialog the last AI left up is no card at all, not its menu turned into a raw card by its footer", () => {
+  for (const name of ["claude-permission-bash.txt", "claude-permission-edit.txt", "claude-permission-write.txt"]) {
+    const lines = captured(name);
+    const menu = menuFrom(lines);
+    const left = menu!.map((option) => option.label).join("|");
+    assert.equal(chatCard(lines, undefined, false)?.kind, "raw", `${name}: its menu dropped, the footer alone reads as a card`);
+    assert.equal(leftOver(left, menu), true, name);
+    assert.equal(leftOver(undefined, menu), false, `${name}: nothing left`);
+    assert.equal(leftOver("Yes|No", menu), false, `${name}: another menu`);
+    assert.equal(leftOver(left, undefined), false, `${name}: no menu read`);
+  }
+});
+
+test("a short pane's question (Claude 2.1.346): the card shows every option from the set main read, and picks one out of view by its digit", async () => {
+  const hook = readFileSync(join(import.meta.dirname, "..", "phone", "fixtures", "claude-346-ask-window-hook.json"), "utf8");
+  const form = hookForm([{ name: "1-1.json", text: hook }], "C:\\work\\proj", true)!.form;
+  const withForm = (lines: string[]) => {
+    const menu = menuFrom(lines);
+    return chatCard(lines, menu && phoneAsk(lines, menu), false, form);
+  };
+  const labels = (card: ChatCard | undefined) => card?.options.map((option) => `${option.n}. ${option.label}${option.freeText ? " (free)" : ""}`);
+  const all = ["1. 고치고 한 번에 (추천)", "2. 스토어 먼저 제출", "3. 전부 지금 그대로", "4. Type something else (free)"];
+  for (const name of ["top", "mid", "low", "field", "marked", "hint"]) {
+    const card = withForm(captured(`claude-346-ask-window-${name}.txt`))!;
+    assert.deepEqual(labels(card), all, name);
+    assert.equal(card.question, form.questions[0]!.question, `${name}: the set's question, the same in every window`);
+  }
+  assert.equal(withForm(captured("claude-346-ask-window-top.txt"))!.options[2]!.detail, "버그는 두고 지금 PC 빌드로 릴리스하고, 두 스토어에도 바로 심사를 냅니다.");
+  assert.deepEqual(labels(cardOf(captured("claude-346-ask-window-top.txt"))), ["1. 고치고 한 번에 (추천)"], "no set read: the one shown");
+  assert.deepEqual(cardOf(captured("claude-346-ask-question.txt")), withForm(captured("claude-346-ask-question.txt")), "nothing hidden: the screen's card as before");
+  // The same question asked again with other choices: a set whose option shown is not the screen's fills in nothing.
+  const other = { ...form, questions: [{ ...form.questions[0]!, options: form.questions[0]!.options.map((option, i) => (i === 1 ? { ...option, label: "앱만 먼저" } : option)) }] };
+  for (const name of ["mid", "hint", "marked"]) {
+    const lines = captured(`claude-346-ask-window-${name}.txt`);
+    const menu = menuFrom(lines)!;
+    const card = chatCard(lines, phoneAsk(lines, menu), false, other)!;
+    assert.deepEqual(card.options.map((option) => option.label), menu.map((option) => option.label), `${name}: its option 2 is not the set's, only what shows`);
+  }
+
+  // Claude takes the digit of an option out of view. Picked at once, or (were it only to move there) its window
+  // redrawn around it with the cursor on it, then Enter: the same question either way.
+  for (const atOnce of [true, false]) {
+    const s = { cursor: 1, done: undefined as string | undefined };
+    const screens: Record<number, string> = { 1: "top", 2: "mid", 3: "low", 4: "field" };
+    const draw = () => (s.done !== undefined ? ["● Answered", "", "> ", "  ? for shortcuts"] : captured(`claude-346-ask-window-${screens[s.cursor]}.txt`));
+    const t = terminal(draw, (data) => {
+      if (/^[1-4]$/.test(data)) atOnce ? (s.done = data) : (s.cursor = Number(data));
+      else if (data === "\r") s.done = String(s.cursor);
+    });
+    t.io.read = () => withForm(draw());
+    assert.equal(await answer(t, { do: "pick", n: 3 }), "ok");
+    assert.deepEqual(t.sent, atOnce ? ["3"] : ["3", "enter"]);
+    assert.equal(s.done, "3");
+  }
 });

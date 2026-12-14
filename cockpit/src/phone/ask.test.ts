@@ -4,8 +4,9 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 
-import { askForm, askHookListing, formFits, hookForm, phoneAsk } from "./ask.ts";
+import { askForm, askHookListing, formAsked, formFits, hookForm, phoneAsk } from "./ask.ts";
 import { menuFrom } from "./menu.ts";
+import type { PhoneAsk } from "../shared/ipc.ts";
 
 const captured = (name: string) => readFileSync(join(import.meta.dirname, "fixtures", name), "utf8").split("\n");
 
@@ -94,4 +95,52 @@ test("the hook's saved set: the newest asked in this folder, its slashes and (on
   assert.equal(hookForm(files, "/home/me", false), undefined, "asked elsewhere");
   assert.equal(hookForm([{ name: "1-1.json", text: saved("/w", "toolu_x", { tool_name: "Bash" }) }], "/w", false), undefined);
   assert.equal(hookForm([{ name: "1-1.json", text: "{cut" }, { name: "0-1.json", text: saved("/w", "toolu_y") }], "/w", false)?.form.id, "toolu_y", "a half-written file is passed over");
+});
+
+test("the hook's saved set from a session gone into a folder inside this one: taken, after one asked in this folder", () => {
+  const questions = [{ header: "Size", question: "Which size?", options: [{ label: "Small" }, { label: "Large" }] }];
+  const file = (name: string, cwd: string, id: string) =>
+    ({ name, text: JSON.stringify({ cwd, tool_name: "AskUserQuestion", tool_input: { questions }, tool_use_id: id }) });
+  const sub = file("300-1.json", "C:\\Users\\me\\Lepons\\cockpit\\src", "toolu_sub");
+  assert.equal(hookForm([sub], "c:/users/me/lepons", true)?.form.id, "toolu_sub", "Windows: either slash, any case");
+  assert.equal(hookForm([sub], "C:\\Users\\me\\lepons", false), undefined, "POSIX: case counts");
+  assert.equal(hookForm([sub], "C:\\Users\\me\\Lepons\\cock", true), undefined, "a name that only starts the same is another folder");
+  assert.equal(hookForm([file("1-1.json", "/home/me/app/web", "toolu_web")], "/home/me/app/", false)?.form.id, "toolu_web");
+  const here = file("100-1.json", "/home/me/app", "toolu_here");
+  const deeper = file("200-1.json", "/home/me/app/web", "toolu_web");
+  assert.equal(hookForm([deeper, here], "/home/me/app", false)?.form.id, "toolu_here", "one asked in the folder itself first");
+  assert.equal(hookForm([deeper, here], "/home/me/app", false, (form) => form.id !== "toolu_here")?.form.id, "toolu_web", "unless it is not the one on screen");
+});
+
+test("a set saved in a folder inside: never under a root, and only when the screen asks it word for word", () => {
+  const questions = [{ header: "Size", question: "Which size should the box be?", options: [{ label: "Small" }, { label: "Large" }] }];
+  const file = (cwd: string) => ({ name: "1-1.json", text: JSON.stringify({ cwd, tool_name: "AskUserQuestion", tool_input: { questions }, tool_use_id: "toolu_other" }) });
+  assert.equal(hookForm([file("C:\\work\\app")], "C:\\", true), undefined, "a drive holds every project");
+  assert.equal(hookForm([file("/srv/app")], "/", false), undefined, "so does /");
+  const screen = (question: string | undefined, labels: string[], tabs?: string[]): PhoneAsk =>
+    ({ id: "a", ...(question === undefined ? {} : { question }), options: labels.map((label, i) => ({ n: i + 1, label })), ...(tabs ? { tabs: tabs.map((label) => ({ label, done: false })) } : {}) });
+  const own = { id: "toolu_other", questions: questions.map((question) => ({ ...question, multiSelect: false })) };
+  // A home folder holds other projects: their set comes only when the screen asks it.
+  const home = (ask: PhoneAsk) => hookForm([file("/home/me/other")], "/home/me", false, (got, inside) => inside ? formAsked(got, ask) : formFits(got, ask))?.form.id;
+  assert.equal(home(screen("Which size should the box be?", ["Small", "Large", "Type something else"])), "toolu_other");
+  assert.equal(home(screen("the box be?", ["Small", "Large"])), "toolu_other", "a tall question's end");
+  assert.equal(home(screen(undefined, ["Submit answers", "Cancel"])), undefined, "the review alone");
+  assert.equal(home(screen("Pick one", ["Small", "Large"], ["Size", "Submit"])), undefined, "a tab alone");
+  assert.equal(home(screen("Which size should the box be?", ["Red", "Blue"])), undefined, "its options not on the menu");
+  assert.equal(formFits(own, screen(undefined, ["Submit answers", "Cancel"])), true, "formFits, for a set asked in the folder itself, takes the review");
+});
+
+test("a long question goes cut, as older phones take it, and whole beside it", () => {
+  const said = Array.from({ length: 12 }, (_, i) => `line ${i} of a question that goes on and on across the pane.`).join(" ");
+  const lines = ["", said, "", "❯ 1. Yes", "  2. No"];
+  const ask = phoneAsk(lines, menuFrom(lines)!);
+  assert.equal(ask.question, said.slice(0, 300));
+  assert.equal(ask.questionFull, said);
+  const short = ["", "Which one?", "", "❯ 1. Yes", "  2. No"];
+  assert.equal(phoneAsk(short, menuFrom(short)!).questionFull, undefined);
+  const long = "q".repeat(600);
+  const hook = { cwd: "/w", tool_name: "AskUserQuestion", tool_use_id: "toolu_long", tool_input: { questions: [{ header: "H", question: long, options: [{ label: "A" }, { label: "B" }] }] } };
+  const question = hookForm([{ name: "1-1.json", text: JSON.stringify(hook) }], "/w", false)!.form.questions[0]!;
+  assert.equal(question.question, long.slice(0, 500));
+  assert.equal(question.questionFull, long);
 });

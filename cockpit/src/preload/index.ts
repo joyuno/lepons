@@ -3,6 +3,8 @@ import { clipboard, contextBridge, ipcRenderer, webUtils } from "electron";
 import { channels } from "../shared/ipc.ts";
 import type { EntryAction } from "../browse/entry-ops.ts";
 import type {
+  HookAnswer,
+  HookCard,
   RepoRead,
   AgentKind,
   Executor,
@@ -149,6 +151,12 @@ const api: CockpitApi = {
         && typeof read.sourceNode === "string" && typeof read.sourceLabel === "string") handler(read);
     });
   },
+  onHookCards: (handler: (cards: HookCard[]) => void) => {
+    ipcRenderer.on(channels.hookCards, (_event, cards: unknown) => { if (Array.isArray(cards)) handler(cards as HookCard[]); });
+  },
+  hookAnswer: (id: string, answer: HookAnswer) => ipcRenderer.invoke(channels.hookAnswer, id, answer),
+  hookRelease: (id: string) => ipcRenderer.send(channels.hookRelease, id),
+  hookViews: (sessions: string[]) => ipcRenderer.send(channels.hookViews, sessions),
   llmKeyRemove: (id: string) => ipcRenderer.invoke(channels.llmKeyRemove, id),
   llmKeyUnlock: (code: string) => ipcRenderer.invoke(channels.llmKeyUnlock, code),
   llmKeyLock: () => ipcRenderer.invoke(channels.llmKeyLock),
@@ -390,6 +398,9 @@ const api: CockpitApi = {
     ipcRenderer.on(channels.phoneAnswer, (_event, requestId: string, key: string, form: PhoneAskForm, answers: PhoneAnswer[]) => handler(requestId, key, form, answers));
   },
   replyPhoneAnswer: (requestId, result) => ipcRenderer.send(channels.phoneAnswerReply, requestId, result),
+  onAskForm: (handler) => {
+    ipcRenderer.on(channels.askForm, (_event, key: string, form: PhoneAskForm | undefined) => handler(key, form));
+  },
   onPhoneInputWait: (handler) => {
     ipcRenderer.on(channels.phoneInputWait, (_event, requestId: string, key: string, pieces: string[]) => handler(requestId, key, pieces));
   },

@@ -25,6 +25,7 @@ const LAUNCH = "Async agent launched successfully. agentId: a1b2 (internal ID, d
 test('a background subagent read "Async agent launched successfully." as done: it runs until its notification', () => {
   const flow = (...rows: string[]) => parseTranscript([user("go"), agent("t1"), back("t1", LAUNCH), ...rows].join("\n")).events.at(1);
   assert.equal((flow() as { result?: string }).result, undefined, "launched is not finished");
+  assert.equal((flow() as { background?: true }).background, true, "marked, so a later prompt does not stop it (subState)");
   const byCall = flow(user("<task-notification><task-id>a1b2</task-id><tool-use-id>t1</tool-use-id><status>completed</status><summary>Agent done</summary><result>세 군데 찾았습니다.</result></task-notification>"));
   assert.deepEqual([(byCall as { result?: string }).result, typeof (byCall as { resultAt?: number }).resultAt], ["세 군데 찾았습니다.", "number"]);
   const byAgent = flow(user([{ type: "text", text: "<task-notification><task-id>a1b2</task-id><status>completed</status><result>찾았습니다.</result></task-notification>" }]));

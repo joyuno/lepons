@@ -63,7 +63,7 @@ test("the keyboard on a card drawn again: its words, else its first row -- on th
 });
 import { pastedFiles, withAttached } from "./chat-view.ts";
 import { settlesOnSend } from "./chat-view.ts";
-import { bottomLine, leaveTakenScreen, promptBack, takesScreen, MODEL_COMMANDS, modelBlock, PICK_WAIT_MS, pickNow, chatAgent, chatRows, chipLabel, composerKey, dropChat, durationWords, fileRows, slashRows, suggestAsk, suggestKey, leaveTerminal, linkAt, liveLine, menuMove, mergeEvents, modelMenu, olderEvents, outputPreview, askedStep, heldOnScreen, promptParts, readAfterSwitch, runningSubs, settlePending, shownModel, subState, typeLine, workSummary, type ChatRow, type ChatView, type WorkRow } from "./chat-view.ts";
+import { sameRecord, bottomLine, leaveTakenScreen, promptBack, takesScreen, MODEL_COMMANDS, modelBlock, PICK_WAIT_MS, pickNow, chatAgent, chatRows, chipLabel, composerKey, dropChat, durationWords, fileRows, slashRows, suggestAsk, suggestKey, leaveTerminal, linkAt, liveLine, menuMove, mergeEvents, modelMenu, olderEvents, outputPreview, askedStep, heldOnScreen, promptParts, readAfterSwitch, runningSubs, settlePending, shownModel, subState, typeLine, workSummary, type ChatRow, type ChatView, type WorkRow } from "./chat-view.ts";
 
 test("a press in the pane leaves the keyboard where the chat already has it: an open menu or list is not closed by it", () => {
   let focused = 0;
@@ -111,6 +111,13 @@ test("mergeEvents keeps what slid out and takes the newest read as it is", () =>
   assert.deepEqual(mergeEvents(kept, [p(2, "b"), p(3, "c2"), p(4, "d")]), [p(1, "a"), p(2, "b"), p(3, "c2"), p(4, "d")]);
   assert.deepEqual(mergeEvents([], [p(4, "d")]), [p(4, "d")]);
   assert.deepEqual(mergeEvents(kept, []), kept, "an empty read takes nothing away");
+  assert.deepEqual(mergeEvents(kept, [], false), [], "another record's read (a /clear, a new CLI's own) replaces the last one's");
+  assert.deepEqual(mergeEvents(kept, [p(4, "d")], false), [p(4, "d")]);
+  assert.equal(sameRecord(undefined, "/a.jsonl"), false, "the session's own record, once it reports");
+  assert.equal(sameRecord("/a.jsonl", "/b.jsonl"), false, "a /clear, a /resume");
+  assert.equal(sameRecord("/a.jsonl", "/a.jsonl"), true);
+  assert.equal(sameRecord("/a.jsonl", undefined), true, "its record forgotten (a drop): the newest is read, most likely the same file");
+  assert.equal(sameRecord(undefined, undefined), true);
 });
 
 test("olderEvents puts an older read in front and drops what the view already has", () => {
@@ -144,15 +151,17 @@ test("a subagent runs until its result, unless stopped or a later prompt came; t
   const rows = chatRows([
     { kind: "prompt", at: 1, text: "go" },
     { kind: "subagent", at: 2, description: "old", instructions: "" },
-    { kind: "prompt", at: 3, text: "again" },
-    { kind: "subagent", at: 4, description: "a", instructions: "" },
-    { kind: "subagent", at: 5, description: "b", instructions: "", result: "ok", resultAt: 6 },
-    { kind: "subagent", at: 7, description: "c", instructions: "", cancelled: true },
+    { kind: "subagent", at: 3, description: "bg", instructions: "", background: true },
+    { kind: "prompt", at: 4, text: "again" },
+    { kind: "subagent", at: 5, description: "a", instructions: "" },
+    { kind: "subagent", at: 6, description: "b", instructions: "", result: "ok", resultAt: 7 },
+    { kind: "subagent", at: 8, description: "c", instructions: "", cancelled: true },
   ]);
-  assert.deepEqual(rows.map((row, i) => row.kind === "sub" ? subState(rows, i, false) : ""), ["", "stopped", "", "running", "done", "stopped"]);
-  assert.deepEqual(runningSubs(rows, false).map((row) => row.description), ["a"]);
+  // A background one outlives later prompts: it is running until its notification brings a result.
+  assert.deepEqual(rows.map((row, i) => row.kind === "sub" ? subState(rows, i, false) : ""), ["", "stopped", "running", "", "running", "done", "stopped"]);
+  assert.deepEqual(runningSubs(rows, false).map((row) => row.description), ["bg", "a"]);
   // At work, a later prompt is a line typed meanwhile: the one under it goes on.
-  assert.deepEqual(runningSubs(rows, true).map((row) => row.description), ["old", "a"]);
+  assert.deepEqual(runningSubs(rows, true).map((row) => row.description), ["old", "bg", "a"]);
 });
 
 test("a call's output shows two lines, the rest behind 더 보기", () => {
@@ -436,6 +445,14 @@ test("typeLine leaves Enter unpressed when a menu came up while the paste landed
   assert.equal(typeLine("go on", late.io), true);
   late.wait();
   assert.deepEqual(late.typed, ["paste:go on"]);
+});
+
+test("typeLine waits as long as it is told before Enter: a handoff into a starting Codex waits out its paste window", () => {
+  const waits: number[] = [];
+  const io = { ...fakeTerminal(true, [false, false]).io, later: (_run: () => void, ms: number) => void waits.push(ms) };
+  typeLine("go on", io);
+  typeLine("go on", io, 1000);
+  assert.deepEqual(waits, [300, 1000]);
 });
 
 test("a line whose Enter a menu held back is told apart from one never typed: sending it again would type it twice", async () => {

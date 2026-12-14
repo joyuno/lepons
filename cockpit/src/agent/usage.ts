@@ -2,6 +2,7 @@ import { readdir, readFile, stat } from "node:fs/promises";
 import { homedir } from "node:os";
 import { join } from "node:path";
 
+import { CLOCK_HEADER, SESSION_HEADER, SESSION_VARIABLE } from "../mcp/caller.ts";
 import { usageLimitAgents, type AgentKind } from "./agents.ts";
 import { latestCodexRollout, onePathALine } from "../workflow/codex.ts";
 
@@ -64,12 +65,35 @@ export const claudeStatusLineCommand =
  * and always exit 0, so a failure here never blocks or shows; files older than a day go on the next run.
  */
 export const askHookDir = ".lepons/asks";
+/** Where ensureRegistered leaves the share's address and token for the hooks, 0600 (a curl config: the token never shows on a command line). */
+export const HOOK_CURL_FILE = ".lepons/hook.curl";
+/** How long a hook may wait for the person (Claude's own timeout is this plus 10 s). */
+export const HOOK_WAIT_S = 3600;
+export function hookCurlConfig(port: number, token: string): string {
+  return `url = "http://127.0.0.1:${port}/hook"\nheader = "Authorization: Bearer ${token}"\n`;
+}
+// Hands the hook input ($t) to Lepons and prints its answer. Silent, exit 0 on any failure (no curl, no file, no
+// session, refused, 4xx/5xx, proxy variables ignored by --noproxy): the terminal then asks as it always did.
+const hookCurl = (maxTime: number) =>
+  `f="$HOME/${HOOK_CURL_FILE}"; [ -n "$${SESSION_VARIABLE}" ] && [ -r "$f" ] && printf '%s' "$t" | curl -q -sf --connect-timeout 1 --noproxy '*' --max-time ${maxTime} -K "$f" -H "${SESSION_HEADER}: $${SESSION_VARIABLE}" -H 'content-type: application/json'`;
+const hookTail = `${hookCurl(HOOK_WAIT_S)} --data-binary @- 2>/dev/null; exit 0`;
+export const claudePermissionHookCommand = `t=$(cat); ${hookTail}`;
+/**
+ * A SessionStart hook that tells Lepons the session's record file (transcript_path in its input) and this machine's
+ * clock. Prints nothing (its stdout would become model context) and never waits on the person; exit 0 always.
+ */
+export const claudeSessionStartCommand =
+  `t=$(cat); ${hookCurl(2)} -H "${CLOCK_HEADER}: $(date +%s)" --data-binary @- >/dev/null 2>&1; exit 0`;
 export const claudeAskHookCommand =
-  `t=$(cat); { umask 077; d="$HOME/${askHookDir}"; mkdir -p "$d" && printf '%s' "$t" > "$d/$(date +%s)-$$.json"; find "$d" -name '*.json' -mtime +0 -delete; } 2>/dev/null; exit 0`;
-const askHooks = { PreToolUse: [{ matcher: "AskUserQuestion", hooks: [{ type: "command", command: claudeAskHookCommand, timeout: 5 }] }] };
+  `t=$(cat); { umask 077; d="$HOME/${askHookDir}"; mkdir -p "$d" && printf '%s' "$t" > "$d/$(date +%s)-$$.json"; find "$d" -name '*.json' -mtime +0 -delete; } 2>/dev/null; ${hookTail}`;
+const claudeHooks = {
+  PreToolUse: [{ matcher: "AskUserQuestion", hooks: [{ type: "command", command: claudeAskHookCommand, timeout: HOOK_WAIT_S + 10 }] }],
+  PermissionRequest: [{ hooks: [{ type: "command", command: claudePermissionHookCommand, timeout: HOOK_WAIT_S + 10 }] }],
+  SessionStart: [{ hooks: [{ type: "command", command: claudeSessionStartCommand, timeout: 5 }] }],
+};
 /** The hook alone, for a PC whose own settings keep a status line Lepons leaves alone. */
-export const claudeAskHookSettings = JSON.stringify({ hooks: askHooks });
-export const claudeStatusLineSettings = JSON.stringify({ statusLine: { type: "command", command: claudeStatusLineCommand }, hooks: askHooks });
+export const claudeAskHookSettings = JSON.stringify({ hooks: claudeHooks });
+export const claudeStatusLineSettings = JSON.stringify({ statusLine: { type: "command", command: claudeStatusLineCommand }, hooks: claudeHooks });
 
 export type StatusLine = { command: string } & Record<string, unknown>;
 
@@ -96,7 +120,7 @@ export function statusLineIn(text: string): StatusLine | undefined {
 /** Settings for the sessions Lepons starts: save the input, then run the operator's own status line on it. */
 export function statusLineSettings(own: StatusLine | undefined): string {
   if (!own) return claudeStatusLineSettings;
-  return JSON.stringify({ statusLine: { ...own, command: `${claudeStatusLineCommand}; printf '%s' "$t" | {\n${own.command}\n}` }, hooks: askHooks });
+  return JSON.stringify({ statusLine: { ...own, command: `${claudeStatusLineCommand}; printf '%s' "$t" | {\n${own.command}\n}` }, hooks: claudeHooks });
 }
 /** Where another PC keeps those settings: they have spaces, so they travel as a file. */
 export const remoteStatusLineFile = "~/.lepons-statusline.json";

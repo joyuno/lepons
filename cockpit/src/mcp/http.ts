@@ -2,6 +2,7 @@ import { createServer, type IncomingMessage, type ServerResponse } from "node:ht
 import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
 
 import { authorize, newToken } from "./auth.ts";
+import { CLOCK_HEADER, SESSION_HEADER } from "./caller.ts";
 import { createMcpServer, type DelegationHub, type DriveTools } from "./server.ts";
 import type { RepoCatalog } from "./catalog.ts";
 
@@ -60,6 +61,11 @@ export interface EndpointOptions {
   token?: string;
   /** Preferred loopback port; falls back to an arbitrary one if taken. */
   port?: number;
+  /**
+   * Answers POST /hook (a Claude Code hook's request): the text to print. `gone` fires if the caller hangs up first;
+   * `sent` is the CLOCK_HEADER the sender stamped, if any.
+   */
+  hook?: (body: unknown, session: string | undefined, gone: AbortSignal, sent: string | undefined) => Promise<string>;
 }
 
 export function startMcpEndpoint(
@@ -106,6 +112,17 @@ export async function startEndpoint(
         body = await readBody(request);
       } catch {
         deny(response, 400, "malformed request");
+        return;
+      }
+      if (options.hook && request.url === "/hook") {
+        const gone = new AbortController();
+        response.on("close", () => { if (!response.writableEnded) gone.abort(); });
+        const text = await Promise.resolve().then(() => options.hook!(body, request.headers[SESSION_HEADER] as string | undefined, gone.signal, request.headers[CLOCK_HEADER] as string | undefined)).catch(() => undefined);
+        if (text === undefined) deny(response, 500, "internal error");
+        else {
+          response.writeHead(200, { "content-type": "application/json" });
+          response.end(text);
+        }
         return;
       }
       const server = makeServer();

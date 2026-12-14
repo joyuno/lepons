@@ -21,7 +21,7 @@ import { answerDrive } from "./web-drive.ts";
 import { pickAiSession } from "./web-tab-rules.ts";
 import { renderCode } from "./code-view.ts";
 import { createEditor } from "./editor.ts";
-import { agents, isAgentKind, usageLimitAgents } from "../agent/agents.ts";
+import { agents, ENTER_AFTER_MS, isAgentKind, usageLimitAgents } from "../agent/agents.ts";
 import type { AgentKind, Executor } from "../agent/agents.ts";
 import { ACCOUNT_AGENTS, accountLines, accountTrouble, pastDrop, claudeReadings, DEFAULT_LOGIN, accountBack, limitMark, ownScreenLine, usageWindows, isAccountAgent, isLoginAccount, tokenDaysLeft, type AccountAgent, type ClaudeAccounts } from "../agent/claude-accounts.ts";
 import type { BrowseResult } from "../browse/types.ts";
@@ -61,8 +61,9 @@ import { AUTO_WAIT_MS, mayType, personTyping, phoneInput, phoneStep, untilFree }
 import { cutOff, livePins, looksOffline, pinKey, reattaches, savedPins } from "./pins.ts";
 import { statusFrom } from "../phone/status.ts";
 import { layoutOf, leaves, readLayout, restorable, type SavedLayout } from "./restore.ts";
+import { chatViewsNow, hookAction, hookChatCard, recheckIn, screenCardShown, terminalAnswered, type AskStep } from "./hook-cards.ts";
 import { bottomLine, chatAgent, createChatView, dropChat, handoffStep, leaveTakenScreen, leaveTerminal, liveLine, promptBack, TAKEN_SETTLE_MS, readAfterSwitch, typeLine, type ChatView, type Switch } from "./chat-view.ts";
-import { answerCard, chatCard, PC_KEYS, type ChatCard } from "./chat-ask.ts";
+import { answerCard, chatCard, leftOver, PC_KEYS, type ChatCard } from "./chat-ask.ts";
 import { createReadTrail } from "./read-trail.ts";
 import { canSplit, dragSizes, MAX_PANES, MAX_TABS, paneFits, splitOrder } from "./pane-size.ts";
 import { BAND_HUES, bands, botTabName, dropAllowed, dropZone, projectOf, projectOfFile, type Zone } from "./tabs.ts";
@@ -79,14 +80,14 @@ import { clearsSelection, ctrlCDoes, firstDragX, handsOver, reportedY, reportsDr
 import { createWorkflowMap } from "./workflowmap/view.ts";
 import { automationEscape, botsUpdated, initAutomation, openBotPage, showAutomation, skipText } from "./automation.ts";
 import { closeApproval, showApproval } from "./approval.ts";
-import type { BotRow, BotRun, ConnectReport, Handoff, PastConversation, TerminalMenuMore } from "../shared/ipc.ts";
+import type { BotRow, BotRun, ConnectReport, Handoff, HookCard, PastConversation, PhoneAskForm, TerminalMenuMore } from "../shared/ipc.ts";
 import { agentLogos, platformLogos } from "./agent-logos.ts";
 import { afterImport, importChips, importRows, type ImportRow } from "./import-list.ts";
 import { pathsAt, urlsAt } from "./wrapped-url.ts";
 import type { MapInput } from "./workflowmap/model.ts";
 import type { Question } from "./workflowmap/panel.ts";
 import { forPhone, oneLine, stepsOf } from "./workflowmap/summary.ts";
-import { menuFrom, withoutSidebar } from "../phone/menu.ts";
+import { menuFrom, sameAsk, withoutSidebar } from "../phone/menu.ts";
 import { limitOnScreen, menuAsks } from "../phone/push.ts";
 import { autoAnswerWait, autoChoice } from "../phone/auto-answer.ts";
 import type { MenuOption } from "../phone/menu.ts";
@@ -359,12 +360,16 @@ function dropHeld(key: string, note: unknown): void {
 }
 
 /**
- * Runs 500ms after output for a session goes quiet (150ms while its last read
- * found a menu), not on every chunk -- reacting per-chunk would capture
- * mid-repaint noise from a spinner or status line that redraws continuously.
+ * Runs 500ms after output for a session goes quiet, not on every chunk --
+ * reacting per-chunk would capture mid-repaint noise from a spinner or status
+ * line that redraws continuously. While its last read found a question, 150ms
+ * after the first chunk instead, quiet or not, so an answered one leaves soon.
  */
 function schedulePreviewCapture(key: string): void {
   const existing = previewTimers.get(key);
+  // Not pushed back while a question is up: an answer starts output that may not stop for minutes,
+  // and only a read takes the answered question off the phone.
+  if (existing !== undefined && sessionMeta.get(key)?.ask) return;
   if (existing !== undefined) clearTimeout(existing);
   previewTimers.set(
     key,
@@ -383,8 +388,10 @@ const autoKept = new Set<string>();
 /** Arms the answer for a new question, drops it when the question goes or changes. */
 function syncAutoAnswer(key: string, menu: MenuOption[] | undefined): void {
   const labels = menu?.map((option) => option.label).join("|");
-  // The question is gone: one told to wait is over, and a later one with the same options is a new question.
-  if (labels === undefined) for (const held of [...autoKept]) if (held.startsWith(`${key}\0`)) autoKept.delete(held);
+  // The question is gone: one told to wait is over, and a later one with the same options is a new question. Only
+  // on a read after output paused: a question up is read during output too (schedulePreviewCapture), and one in
+  // the middle of a redraw may miss its menu. Disarming on such a read is safe; forgetting the wait is not.
+  if (labels === undefined && Date.now() - activityOf(key).lastOutput >= MENU_DEBOUNCE_MS) for (const held of [...autoKept]) if (held.startsWith(`${key}\0`)) autoKept.delete(held);
   const armed = autoAnswers.get(key);
   if (armed && armed.menu === labels) return;
   if (armed) {
@@ -433,6 +440,14 @@ function keepWaiting(key: string): void {
   sendPhoneSnapshot();
 }
 
+/** Each session's AskUserQuestion set as main read it for the phone (onAskForm): the chat's card takes from it what a short pane hides. */
+const askForms = new Map<string, PhoneAskForm>();
+cockpit.onAskForm((key, form) => {
+  if (form) askForms.set(key, form);
+  else askForms.delete(key);
+  capturePreview(key);
+});
+
 /** The menu on screen as the phone gets it, its question and tab line read off askLines (phone/answer.ts). */
 function askOf(term: Terminal, menu: MenuOption[]): NonNullable<PhoneSession["ask"]> {
   const { lines, from } = askLines(term);
@@ -445,7 +460,11 @@ function capturePreview(key: string): void {
   const lines = screenLines(entry.term);
   // A plain terminal's numbered list is nobody asking. Wrapped rows are joined as screenRows says (phone/answer.ts).
   const reflowed = reflow(screenRows(entry.term, entry.term.buffer.active.length - lines.length));
-  const menu = sessionExecutors.get(key) === "shell" || findByKey(key)?.terminal ? undefined : menuFrom(reflowed);
+  let menu = sessionExecutors.get(key) === "shell" || findByKey(key)?.terminal ? undefined : menuFrom(reflowed);
+  // The last AI's dialog, still drawn while the next one starts, asks nothing, nor makes a card: not until the screen shows another.
+  const left = leftOver(leftMenus.get(key), menu);
+  if (left) menu = undefined;
+  else leftMenus.delete(key);
   if (onMenu(activityOf(key), menu?.map((option) => option.label).join("|"), Date.now())) turnEnded(key);
   const agentScreen = sessionExecutors.get(key) !== "shell" && !findByKey(key)?.terminal;
   const asks = menu && menuAsks(menu);
@@ -463,12 +482,30 @@ function capturePreview(key: string): void {
   const ask = menu && askOf(entry.term, menu);
   const askUser = ask !== undefined && agentScreen && askUserMenu(reflowed);
   // The chat's card: that menu, or what only the PC reads; a key hint is no question while the AI's own line says it works.
-  const card = agentScreen ? chatCard(reflowed, ask, liveLine(lines.join("\n")) !== undefined) : undefined;
+  const card = agentScreen && !left ? chatCard(reflowed, ask, liveLine(lines.join("\n")) !== undefined, askForms.get(key)) : undefined;
   if (seen.asks !== asks || (seen.limited ?? false) !== limited || seen.trouble !== trouble || seen.ask?.id !== ask?.id || (seen.askUser ?? false) !== askUser || seen.card?.id !== card?.id) sessionMeta.set(key, { ...seen, asks, limited, trouble, ask, askUser, card });
   // A new question reaches the phone now, not at the next tick; an unchanged snapshot is not sent again.
   if (seen.ask?.id !== ask?.id || (seen.askUser ?? false) !== askUser) sendPhoneSnapshot();
   // And the chat's card, as the question comes, goes or moves (its cursor too).
   if (seen.card?.id !== card?.id) chatViews.get(key)?.showAsk();
+  if (card?.id !== hookAnswered.get(key)) hookAnswered.delete(key);
+  // A permission asked through Claude's hook is also drawn in the terminal: its dialog gone there means it was answered there.
+  for (const hook of hookList) {
+    if (hook.session !== key || hook.kind !== "permission") continue;
+    let track = hookTracks.get(hook.id);
+    if (!track) hookTracks.set(hook.id, (track = { seen: false }));
+    const now = Date.now();
+    if (terminalAnswered(track, card !== undefined, now)) {
+      if (!hookReleased.has(hook.id)) {
+        hookReleased.add(hook.id);
+        cockpit.hookRelease(hook.id);
+      }
+    } else {
+      // The screen is read only when output goes quiet: look once more when the wait is up.
+      const wait = recheckIn(track, now);
+      if (wait !== undefined) setTimeout(() => capturePreview(key), wait);
+    }
+  }
   backToChat(key);
   // The limit line came or went: the note over the pane follows it.
   if ((seen.limited ?? false) !== limited || seen.trouble !== trouble) noteLimits();
@@ -1924,6 +1961,25 @@ function backToChat(key: string): void {
 const chatViews = new Map<string, ChatView>();
 /** Sessions a chat's question card is typing into now (answerCard). */
 const cardKeys = new Set<string>();
+/** Claude's hooks waiting on the person (main sends the whole list on each change), a question set's step per request, and when each screen dialog was last seen. */
+let hookList: HookCard[] = [];
+/** Per session: the screen card id of a dialog whose hook card was answered (hidden until the screen reads differently). */
+const hookAnswered = new Map<string, string>();
+/** Per session: the menu the last AI had up when the pane moved to another (continueWith). */
+const leftMenus = new Map<string, string>();
+const hookSteps = new Map<string, AskStep>();
+const hookReleased = new Set<string>();
+const hookTracks = new Map<string, { seen: boolean; goneAt?: number }>();
+cockpit.onHookCards((list) => {
+  const firsts = (cards: HookCard[]) => new Map(cards.map((card) => [card.session, card.id] as const).reverse());
+  const before = firsts(hookList);
+  hookList = list;
+  const after = firsts(list);
+  for (const [session, id] of after) if (before.get(session) !== id) chatViews.get(session)?.showAsk();
+  for (const session of before.keys()) if (!after.has(session)) chatViews.get(session)?.showAsk();
+  const ids = new Set(list.map((card) => card.id));
+  for (const id of [...hookSteps.keys(), ...hookTracks.keys(), ...hookReleased]) if (!ids.has(id)) { hookSteps.delete(id); hookTracks.delete(id); hookReleased.delete(id); }
+});
 
 /** A session whose record reads as a conversation: Claude, Codex (chatAgent). Not a plain terminal, nor OpenCode, Grok, Antigravity or Cursor. */
 function chatCapable(key: string): boolean {
@@ -2173,10 +2229,43 @@ function chatFor(key: string): ChatView {
     // As the terminal's drop takes it: the file tree's drag out, and a folder dragged off the rail, are the app's own.
     appDrag: () => draggingOut || railDrag !== undefined,
     mood: () => sessionStatus(states.get(key), activityOf(key)),
-    ask: () => sessionMeta.get(key)?.card,
+    ask: () => {
+      const hook = hookList.find((card) => card.session === key);
+      return hook ? hookChatCard(hook, hookSteps.get(hook.id)) : screenCardShown(sessionMeta.get(key)?.card, hookAnswered.get(key));
+    },
     // A key at a time, each on the screen read right then (not at the last quiet moment), as answerCard says; one
     // card's keys at a time per session, and none while the phone's answers are being typed there.
     answer: async (card, action) => {
+      if (card.kind === "hook") {
+        const id = (JSON.parse(card.id) as unknown[])[1];
+        const hook = hookList.find((candidate) => candidate.id === id);
+        if (!hook) return "moved";
+        const todo = hookAction(hook, hookSteps.get(hook.id), action);
+        if (!todo) return "stuck";
+        if ("answer" in todo) {
+          // Its dialog stays on the screen until the next read: that card is the one just answered, not a new one.
+          // Set before the answer goes: main's empty card list arrives first and would draw that dialog as a screen card.
+          const seen = sessionMeta.get(key)?.card?.id;
+          if (seen !== undefined) hookAnswered.set(key, seen);
+          const sent = await cockpit.hookAnswer(hook.id, todo.answer).catch(() => false);
+          if (!sent) {
+            hookAnswered.delete(key);
+            return "moved";
+          }
+          // Answered here: the wait the terminal's dialog started is over, as the screen card's answer ends it — unless another request of this session still waits.
+          if (!hookList.some((other) => other.session === key && other.id !== hook.id)) activityOf(key).waiting = false;
+          renderRail();
+          chatViews.get(key)?.showAsk();
+          return "ok";
+        }
+        if ("release" in todo) {
+          cockpit.hookRelease(hook.id);
+          return "ok";
+        }
+        hookSteps.set(hook.id, todo.step);
+        chatViews.get(key)?.showAsk();
+        return "ok";
+      }
       if (cardKeys.has(key) || answering.has(key)) return "busy";
       cardKeys.add(key);
       try {
@@ -2274,7 +2363,8 @@ function typeHandoff(key: string, text: string): void {
     if (step === "stuck") return void stuck();
     if (step === "type") {
       // false: a menu came up since the look; looked at again.
-      const sent = sendFromChat(key, text);
+      // Codex may still be starting: an Enter soon after the text is read as part of it (agents.ts ENTER_AFTER_MS).
+      const sent = sendFromChat(key, text, undefined, ENTER_AFTER_MS);
       if (sent) return void sent.then((result) => void (result === "notSent" && stuck()));
     }
     setTimeout(look, 500);
@@ -2319,7 +2409,7 @@ function menuOnScreen(key: string): boolean {
  * else how the line and its Enter went (SendResult). Read again just after: the record has it by then. A line that
  * waited (copy mode) goes in only once nobody is typing in the pane (auto-type.ts), else it is not sent (다시 보내기).
  */
-function sendFromChat(key: string, text: string, typing?: () => boolean): false | Promise<SendResult> {
+function sendFromChat(key: string, text: string, typing?: () => boolean, enterMs?: number): false | Promise<SendResult> {
   const entry = terminals.get(key);
   if (!entry || menuOnScreen(key)) return false;
   const leave = leaveCopyMode(key);
@@ -2338,7 +2428,7 @@ function sendFromChat(key: string, text: string, typing?: () => boolean): false 
       // A menu came up meanwhile: the line is there, its Enter not. (After an Enter, already told.)
       entered("typed");
     }, ms),
-  }), typing);
+  }, enterMs), typing);
 }
 
 /** A remote tmux pane out of copy mode, by this read's own view: none read is not known to be out. None for any other pane. */
@@ -2934,7 +3024,19 @@ function renderPanes(): void {
   showTabsMoved(was.strips);
   if (change) movePanes(was, change, carried && !("added" in change) && !("gone" in change) ? carried : undefined);
   readTrail.paint();
+  sendHookViews();
 }
+
+/** The sessions whose chat is on screen, told to main only when they change: it holds a question only for these. */
+let hookViewsSent = "";
+function sendHookViews(): void {
+  const now = chatViewsNow(workspace.visibleSessions(), showsChat, document.hidden || !document.hasFocus());
+  const text = JSON.stringify(now);
+  if (text === hookViewsSent) return;
+  hookViewsSent = text;
+  cockpit.hookViews(now);
+}
+for (const [target, name] of [[document, "visibilitychange"], [window, "focus"], [window, "blur"]] as const) target.addEventListener(name, sendHookViews);
 
 interface PanesBefore {
   /** Every pane and split by id: where it was, the way its parent split runs, and whether anything follows it there. */
@@ -5347,6 +5449,15 @@ async function continueWith(nodeId: string, repoId: string, kind: AgentKind, mod
   // The AI handed over from, before this pick replaces it.
   const from = sessionExecutors.get(key);
   sessionExecutors.set(key, kind);
+  // Its questions and permission requests still up go with it: let go, the cards leave, its dialog on screen with them.
+  for (const hook of hookList) if (hook.session === key) cockpit.hookRelease(hook.id);
+  // Gone here now, not when main's next list comes (~20 ms): the chat made just below would draw them meanwhile.
+  hookList = hookList.filter((hook) => hook.session !== key);
+  const activity = activityOf(key);
+  if (activity.menu !== undefined) leftMenus.set(key, activity.menu);
+  activity.waiting = false;
+  // Read now: the card the last read left would show until the next AI's first output is read (~3 s), the dialog quiet.
+  capturePreview(key);
   dropChat(chatViews, key);
   renderPanes();
   // Read before the AI at work is replaced: its record is the folder's latest until then.
@@ -5623,25 +5734,26 @@ function dropToast(toast: HTMLElement): void {
   else toast.hidden = true;
 }
 let toastTimer: ReturnType<typeof setTimeout> | undefined;
-/** A line at the foot of the window for a few seconds; the phone's toast, reused. `action`: one button after it. */
-function showToast(text: string, ms = 8000, action?: { label: string; run(): void }): void {
+/** A line at the foot of the window for a few seconds (0: until a button is pressed); the phone's toast, reused. `action`: one button after it; `close`: a second one that only closes it. */
+function showToast(text: string, ms = 8000, action?: { label: string; run(): void }, close?: { label: string; run(): void }): void {
   const toast = el<HTMLDivElement>("phoneToast");
   toast.replaceChildren(text);
-  if (action) {
+  for (const each of [action, close]) {
+    if (!each) continue;
     const button = document.createElement("button");
     button.type = "button";
     button.className = "toastAction";
-    button.textContent = action.label;
+    button.textContent = each.label;
     button.addEventListener("click", () => {
       clearTimeout(toastTimer);
       dropToast(toast);
-      action.run();
+      each.run();
     });
     toast.append(button);
   }
   raiseToast(toast);
   clearTimeout(toastTimer);
-  toastTimer = setTimeout(() => dropToast(toast), ms);
+  if (ms > 0) toastTimer = setTimeout(() => dropToast(toast), ms);
 }
 
 // --- views --------------------------------------------------------------
@@ -8142,6 +8254,22 @@ cockpit.onPowerAction((action, value) => {
   refreshSettings();
 });
 
+function setChatView(on: boolean): void {
+  localStorage.setItem("chatView", on ? "1" : "0");
+  // Chosen now, out of beta: never offered again (only a "0" saved in beta is).
+  localStorage.setItem("chatViewOffered", "1");
+  renderPanes();
+  // A chat kept from before it was turned off went unread meanwhile: read now, not at the next 2.5 s floor.
+  if (on) for (const key of workspace.visibleSessions()) if (showsChat(key) && !chatDown(key)) void chatViews.get(key)?.refresh();
+  // The terminals the chats covered show again: each session is told its pane's size, as after sleep, so one
+  // that drew at another width while covered draws again (it took 크게 보기 and back before).
+  if (!on) refitVisiblePanes();
+  // Asked in the settings window, over the panes: once it closes, the focused pane's keys go to what it shows now.
+  document.getElementById("settingsDialog")?.addEventListener("close", () => {
+    if (terminalPanel.hidden === false) focusPane(workspace.focused);
+  }, { once: true });
+}
+
 initSettings({
   t,
   useLocale: (id) => {
@@ -8154,17 +8282,7 @@ initSettings({
   offTop: (agent, top) => offTop(agent, top).length,
   moveAllToTop,
   chatView: () => chatViewOn(localStorage.getItem("chatView")),
-  setChatView: (on) => {
-    localStorage.setItem("chatView", on ? "1" : "0");
-    renderPanes();
-    // The terminals the chats covered show again: each session is told its pane's size, as after sleep, so one
-    // that drew at another width while covered draws again (it took 크게 보기 and back before).
-    if (!on) refitVisiblePanes();
-    // Asked in the settings window, over the panes: once it closes, the focused pane's keys go to what it shows now.
-    document.getElementById("settingsDialog")?.addEventListener("close", () => {
-      if (terminalPanel.hidden === false) focusPane(workspace.focused);
-    }, { once: true });
-  },
+  setChatView,
   codeFont: () => ({ size: codeFontSize, family: codeFontFamily }),
   setCodeFont: (font) => {
     codeFontSize = fontSize(font.size);
@@ -8216,6 +8334,15 @@ initSettings({
 
 const savedLocale = localStorage.getItem("locale");
 useLocale(isLocale(savedLocale) ? savedLocale : isLocale(cockpit.firstLocale) ? cockpit.firstLocale : "ko");
+
+// The chat view left beta on by default; one who turned it off then is asked until they answer, the choice still theirs.
+// In the person's language, after the toasts a start can raise (relay, phone, token notice).
+if (localStorage.getItem("chatView") === "0" && localStorage.getItem("chatViewOffered") !== "1") {
+  setTimeout(() => {
+    showToast(t("chat.offer"), 0, { label: t("chat.offerOn"), run: () => setChatView(true) },
+      { label: t("common.close"), run: () => localStorage.setItem("chatViewOffered", "1") });
+  }, 3000);
+}
 
 // --- plan usage ---------------------------------------------------------
 
@@ -9412,10 +9539,11 @@ cockpit.onPhoneInputWait((requestId, key, pieces) => void (async () => {
       const [first, ...rest] = pieces;
       typeInto(key, first!);
       // After the text has landed, or the agent reads the Enter as part of it; none if a question came up meanwhile
-      // (its Enter would answer it), and the PC says the line waits there without one.
+      // (its Enter would answer it), and the PC says the line waits there without one. An answer typed into the
+      // question's own free-text row renames that row: still the question it was meant for.
       if (rest.length) setTimeout(() => {
         if ((sessionInstance.get(key) ?? 0) !== sent) return;
-        if (!terminals.has(key) || askOnScreen(key) === aimed) typeInto(key, rest.join(""));
+        if (!terminals.has(key) || sameAsk(aimed, askOnScreen(key))) typeInto(key, rest.join(""));
         else phoneSaid(key, "phone.inputNoEnter");
       }, 300);
     },

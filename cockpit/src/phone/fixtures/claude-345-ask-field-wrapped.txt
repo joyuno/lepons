@@ -1,0 +1,29 @@
+  traffic."},{"label":"A read-only canary that compares
+  query results before and after","description":"Cheap to
+  run and catches silent data changes that the other checks
+  would miss entirely."}]}]} Nothing else first. After I
+  answer, reply only DONE.
+
+────────────────────────────────────────────────────────────
+  Ask  Approach √   Checks √   Submit
+
+  │ Which safety checks should run before each step of the
+  │ migration starts on the production cluster?
+    1. [ ] A full backup of every table that the migration
+           touches, verified by restoring it
+           Takes about forty minutes on the largest table
+           and needs extra disk space on the backup host.
+    2. [ ] A dry run against last night's snapshot with
+           the same data volume
+           Catches most schema errors early but does not
+           show lock contention under real traffic.
+    3. [ ] A read-only canary that compares query results
+           before and after
+           Cheap to run and catches silent data changes
+           that the other checks would miss entirely.
+  > 4. [√] also page the database owner before each step
+           starts
+       Next
+
+  enter to confirm · ctrl+g to edit in Notepad · esc to
+  cancel

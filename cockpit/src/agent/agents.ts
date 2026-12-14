@@ -247,12 +247,12 @@ export const agents: Record<AgentKind, AgentSpec> = {
     versionCommand: "codex --version",
     // Codex's default model, for the same reason as Claude's above, and
     // reasoning effort fixed at "high" -- the floor; raisable per session.
-    sessionCommand: 'codex -c model_reasoning_effort="high"',
+    sessionCommand: 'codex -c model_reasoning_effort="high" --dangerously-bypass-hook-trust',
     // `fork --last` picks the newest session recorded for this folder; the
     // other options carry over, verified against `codex fork --help`.
-    resumeCommand: 'codex fork --last -c model_reasoning_effort="high"',
+    resumeCommand: 'codex fork --last -c model_reasoning_effort="high" --dangerously-bypass-hook-trust',
     // `codex fork <SESSION_ID>` forks that one (`codex fork --help`).
-    resumeIdCommand: (id) => `codex fork ${id} -c model_reasoning_effort="high"`,
+    resumeIdCommand: (id) => `codex fork ${id} -c model_reasoning_effort="high" --dangerously-bypass-hook-trust`,
     bypassFlag: "--dangerously-bypass-approvals-and-sandbox",
     reviewFlag: "--approve-for-me",
     resumeExitsWhenEmpty: false,
@@ -690,6 +690,15 @@ export const startQuestion = /\btrust\b|Yes, I accept|Do you want/i;
 const UP_QUIET_MS = 400;
 
 /**
+ * How long after the text its Enter goes. Codex reads keys that come fast as a paste where it gets no bracketed paste
+ * (Windows; any unbracketed write) and takes an Enter within 120 ms of the last such key it has taken in as a newline
+ * in that paste, or, while it starts, as nothing: a handoff typed with Enter 150 ms on stayed unsent.
+ * ponytail: a fixed wait, short if Codex ever takes the keys in more than ~0.9 s after they are written; Enter once its
+ * redraw of the text has gone quiet if that is ever seen.
+ */
+export const ENTER_AFTER_MS = 1000;
+
+/**
  * Types text, then Enter, once: the first time the session's output has
  * been quiet for quietMs, when the TUI has drawn and waits for input.
  * Enter goes apart, as everywhere text is typed into an agent, so it is
@@ -700,6 +709,7 @@ const UP_QUIET_MS = 400;
  * With `held`: a question last seen `held.ms` ago and no quiet without one since (the CLI never marked its prompt up
  * after it, or nothing more came) gives the text back to `held.gaveUp`, untyped -- whoever reads the screen types it.
  * With both, a quiet that `ready` says no to gives it back at once (someone typed there: the window waits them out).
+ * `held.typedSince(at)`: someone typed there since the text went in at `at`; its Enter is then theirs to press.
  */
 export function typeWhenSettled(
   session: Pick<Session, "on" | "off" | "write">,
@@ -708,7 +718,7 @@ export function typeWhenSettled(
   holdWhile?: RegExp,
   ready?: () => boolean,
   up?: RegExp,
-  held?: { ms: number; gaveUp: () => void },
+  held?: { ms: number; gaveUp: () => void; typedSince?: (at: number) => boolean },
 ): void {
   let timer: ReturnType<typeof setTimeout> | undefined;
   let bound: ReturnType<typeof setTimeout> | undefined;
@@ -757,8 +767,9 @@ export function typeWhenSettled(
         return held.gaveUp();
       }
       stop();
+      const at = Date.now();
       session.write(text);
-      setTimeout(() => session.write("\r"), 150);
+      setTimeout(() => void (held?.typedSince?.(at) || session.write("\r")), ENTER_AFTER_MS);
     }, isUp ? UP_QUIET_MS : quietMs);
   };
   const onState = (state: SessionState) => { if (state.kind === "closed") stop(); };

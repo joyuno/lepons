@@ -1,4 +1,5 @@
 import type { Translate } from "../shared/approval.ts";
+import { writeWaits } from "./hook-cards.ts";
 import type { SessionWorkflowResult, ToolStep, WorkflowItem } from "../shared/ipc.ts";
 import type { SessionStatus } from "../shared/status.ts";
 import { formatDate, t } from "../i18n/i18n.ts";
@@ -50,12 +51,13 @@ export function chatRows(events: readonly WorkflowItem[]): ChatRow[] {
 /**
  * A subagent's state: done once its result is in; stopped when the turn was cut short, or, the session not at work
  * (`working`), a later prompt came with no result (its session went away under it); running otherwise -- a background
- * one too while its turn is quiet, and one under a line typed meanwhile (Claude queues it as a prompt).
+ * one too, whose notification may come after any number of later prompts, and one under a line typed meanwhile
+ * (Claude queues it as a prompt).
  */
 export function subState(rows: readonly ChatRow[], index: number, working: boolean): "running" | "done" | "stopped" {
   const row = rows[index] as SubRow;
   if (row.result !== undefined) return "done";
-  return row.cancelled || (!working && rows.slice(index + 1).some((later) => later.kind === "user")) ? "stopped" : "running";
+  return row.cancelled || (!working && !row.background && rows.slice(index + 1).some((later) => later.kind === "user")) ? "stopped" : "running";
 }
 
 /** The subagents at work now, for the line over the composer. */
@@ -161,13 +163,17 @@ export const heldOnScreen = (rows: readonly ChatRow[], screen: string): boolean 
 export const durationWords = (seconds: number, t: Translate): string =>
   seconds < 60 ? t("chat.seconds", { n: seconds }) : t("chat.minutesSeconds", { m: Math.floor(seconds / 60), s: seconds % 60 });
 
+/** Whether a read is of the record the view holds: another one named replaces it; none named (the folder's newest, its own forgotten after a drop) is most likely the same file. */
+export const sameRecord = (held: string | undefined, read: string | undefined): boolean => read === undefined || read === held;
+
 /**
  * What the view holds after a read: a full read is the record's last stretch, so what slid out of it since is kept
- * from before, and from the newest read's first event on, that read is taken as it is.
+ * from before, and from the newest read's first event on, that read is taken as it is. A read of another record than
+ * the last one's (`same` false: a /clear, a /resume, a new CLI's own once it reports) is that record's talk alone.
  */
-export function mergeEvents(kept: readonly WorkflowItem[], latest: readonly WorkflowItem[]): WorkflowItem[] {
+export function mergeEvents(kept: readonly WorkflowItem[], latest: readonly WorkflowItem[], same = true): WorkflowItem[] {
   const from = latest[0]?.at;
-  return from === undefined ? [...kept] : [...kept.filter((event) => event.at < from), ...latest];
+  return !same ? [...latest] : from === undefined ? [...kept] : [...kept.filter((event) => event.at < from), ...latest];
 }
 
 /** An older read (`before` the view's first event) in front of what the view holds; what it holds already is not doubled. */
@@ -407,14 +413,14 @@ let noteIds = 0;
  * Enter once it has landed, or the agent reads the Enter as part of the paste. Nothing while `blocked` (any menu on
  * the screen read right then: its Enter would pick the highlighted choice), and no Enter if a menu came up meanwhile.
  * With no bracketed paste each line break would be an Enter: they are folded as the phone folds them. False: nothing
- * was typed.
+ * was typed. `enterMs`: how long Enter waits (a handoff into a starting Codex: agents.ts ENTER_AFTER_MS).
  */
-export function typeLine(text: string, io: { blocked(): boolean; bracketed: boolean; paste(text: string): void; enter(): void; later(run: () => void, ms: number): void }): boolean {
+export function typeLine(text: string, io: { blocked(): boolean; bracketed: boolean; paste(text: string): void; enter(): void; later(run: () => void, ms: number): void }, enterMs = 300): boolean {
   if (io.blocked()) return false;
   io.paste(io.bracketed ? text : oneLine(text));
   io.later(() => {
     if (!io.blocked()) io.enter();
-  }, 300);
+  }, enterMs);
   return true;
 }
 
@@ -1033,10 +1039,7 @@ export function createChatView(deps: ChatViewDeps): ChatView {
     sendButton.classList.toggle("stop", does !== "send");
     sendButton.replaceChildren(deps.icon(does === "send" ? "arrowUp" : does === "stop" ? "square" : "x"));
   };
-  const beta = document.createElement("span");
-  beta.className = "chatBeta";
-  beta.textContent = t("chat.beta");
-  bar.append(attach, picker, chip, beta, sendButton);
+  bar.append(attach, picker, chip, sendButton);
   // Over the field while "/" or "@" is typed: the AI's commands or one folder's files, as its terminal and the phone offer them.
   const suggest = document.createElement("div");
   suggest.className = "chatSuggest";
@@ -1342,6 +1345,8 @@ export function createChatView(deps: ChatViewDeps): ChatView {
   });
 
   let events: WorkflowItem[] = [];
+  /** The record file the last read came from (SessionWorkflowResult's `record`). */
+  let record: string | undefined;
   /** At work, or held on a call (a permission question): the last work row is not done, and its time goes on. */
   const runningNow = () => {
     const mood = deps.mood();
@@ -1931,6 +1936,8 @@ export function createChatView(deps: ChatViewDeps): ChatView {
   /** Words being written for a free-text row (bound to its question and number, not its label, which the words replace), or for a raw card. */
   let draft: { question?: string; n: number; text: string } | undefined;
   let rawText = "";
+  /** A hook card's ticks (its options always arrive unticked, so a redraw cannot rebuild them): one question's at a time. */
+  let hookTicks: { key: string; set: Set<number> } | undefined;
   /** The card on show (none once its card went past CARD_GONE_MS), and since when its question has been (newQuestion). */
   let shownCard: ChatCard | undefined;
   let shownAt = 0;
@@ -1949,7 +1956,9 @@ export function createChatView(deps: ChatViewDeps): ChatView {
   /** Since when the screen has shown no card while one is on show, and the look again after CARD_GONE_MS. */
   let goneSince: number | undefined;
   let goneLater: ReturnType<typeof setTimeout> | undefined;
-  const act = (card: ChatCard, action: CardAction, done?: () => void) => {
+  /** Dropped (dispose): its pane may still show it until redrawn (restartPaneSession), so no card on it, nor again. */
+  let disposed = false;
+  const act =(card: ChatCard, action: CardAction, done?: () => void) => {
     if (busy || settling()) return;
     busy = true;
     lock(true);
@@ -2017,7 +2026,10 @@ export function createChatView(deps: ChatViewDeps): ChatView {
       tabs.setAttribute("role", "tablist");
       tabs.setAttribute("aria-label", t("chat.ask.questions"));
       card.tabs.forEach((tab, i) => {
-        const button = piece("button", "chatAskTab", `${tab.done ? "✓ " : ""}${tab.label}`);
+        // The set's last tab is Claude's own "Submit": in the app's words, as the card's button says it.
+        const label = i === card.tabs!.length - 1 && /^submit$/i.test(tab.label) ? t("chat.ask.submit") : tab.label;
+        const button = piece("button", "chatAskTab", `${tab.done ? "✓ " : ""}${label}`);
+        button.title = label;
         button.setAttribute("role", "tab");
         button.setAttribute("aria-selected", String(card.tab === i));
         button.tabIndex = card.tab === i || (card.tab === undefined && i === 0) ? 0 : -1;
@@ -2034,11 +2046,18 @@ export function createChatView(deps: ChatViewDeps): ChatView {
     parts.push(question);
     if (card.kind === "menu") parts.push(askCode);
     if (card.lines?.length) parts.push(piece("pre", "chatAskLines", card.lines.join("\n")));
-    const ticked = new Set(card.options.filter((option) => option.checked).map((option) => option.n));
+    if (card.why) parts.push(piece("p", "chatAskWhy", card.why));
+    let ticked = new Set(card.options.filter((option) => option.checked).map((option) => option.n));
+    if (card.kind === "hook") {
+      const key = `${card.id}|${card.question ?? ""}`;
+      if (hookTicks?.key !== key) hookTicks = { key, set: ticked };
+      ticked = hookTicks.set;
+    }
     // Claude's "Chat about this" is no answer: it ends the whole set. Its own button, at the foot, never among the rows.
     const chat = card.options.find((option) => option.chat);
     const rows = card.options.filter((option) => !option.chat);
-    if (rows.length > 0) {
+    // The review's Submit and Cancel are the card's buttons at its foot, not rows to pick among.
+    if (rows.length > 0 && !card.review) {
       const options = piece("div", "chatAskOptions");
       options.setAttribute("role", "group");
       options.setAttribute("aria-label", question.textContent ?? "");
@@ -2055,7 +2074,7 @@ export function createChatView(deps: ChatViewDeps): ChatView {
         if (box) button.setAttribute("role", "checkbox");
         tick(ticked.has(option.n));
         const words = piece("span", "chatAskWords");
-        words.append(piece("span", "", option.typed ? t(option.typed === "y" ? "chat.ask.yes" : "chat.ask.no") : card.review ? t(option.n === 1 ? "chat.ask.submit" : "common.cancel") : option.label));
+        words.append(piece("span", "", option.typed ? t(option.typed === "y" ? "chat.ask.yes" : "chat.ask.no") : option.freeText && !/^tell claude/i.test(option.label) ? t("chat.ask.other") : option.label));
         if (option.detail && option.detail !== option.label) words.append(piece("span", "sub", option.detail));
         button.append(mark, words);
         // Open only on the question it was written for (a moment with no card keeps it, but not for another question).
@@ -2083,7 +2102,7 @@ export function createChatView(deps: ChatViewDeps): ChatView {
           const at = option.n;
           options.append(wordsField(t("chat.ask.yours"), draft.text, (text) => {
             if (draft) draft.text = text;
-          }, (text) => act(card, { do: "write", n: at, text }, () => {
+          }, (text) => writeWaits(card) ? undefined : act(card, { do: "write", n: at, text }, () => {
             // The field folds away and the rows under it move up (a multi-select's question stays): a moment's wait.
             draft = undefined;
             settle();
@@ -2098,17 +2117,33 @@ export function createChatView(deps: ChatViewDeps): ChatView {
       }
       parts.push(options);
     }
-    if (card.multi) {
-      const submit = piece("button", "go chatAskSubmit", t(card.tabs ? "chat.ask.next" : "chat.ask.submit"));
-      submit.addEventListener("click", () => act(card, { do: "ticks", ticked: [...ticked] }));
-      parts.push(submit);
-    }
+    // One foot under the rows: the way out at its start, the card's own action (다음, 제출) at its end.
+    const foot = piece("div", "chatAskFoot");
     if (chat) {
       const away = piece("button", "chatAskAway", t("chat.ask.chat"));
       away.title = t("chat.ask.chatHint");
       away.addEventListener("click", () => act(card, { do: "pick", n: chat.n }));
-      parts.push(away);
+      foot.append(away);
     }
+    if (card.multi) {
+      const submit = piece("button", "go chatAskSubmit", t(card.tabs && !(card.kind === "hook" && card.tabs.every((tab, i) => tab.done || i === card.tab)) ? "chat.ask.next" : "chat.ask.submit"));
+      submit.addEventListener("click", () => {
+        // Words left in an open field go too, as its own send would have sent them, rather than being dropped.
+        const words = draft && draft.question === card.question ? draft.text.trim() : "";
+        act(card, { do: "ticks", ticked: [...ticked], ...(draft && words ? { write: { n: draft.n, text: words } } : {}) }, () => {
+          if (words) draft = undefined;
+        });
+      });
+      foot.append(submit);
+    }
+    if (card.review) {
+      for (const option of [...rows].sort((a, b) => b.n - a.n)) {
+        const button = piece("button", option.n === 1 ? "go chatAskSubmit" : "chatAskCancel", t(option.n === 1 ? "chat.ask.submit" : "common.cancel"));
+        button.addEventListener("click", () => act(card, { do: "pick", n: option.n }));
+        foot.append(button);
+      }
+    }
+    if (foot.childElementCount > 0) parts.push(foot);
     if (card.kind === "raw") {
       const keys = piece("div", "chatAskKeys");
       keys.setAttribute("role", "group");
@@ -2153,6 +2188,7 @@ export function createChatView(deps: ChatViewDeps): ChatView {
     else if (forward ? card.tab < card.tabs.length - 1 : card.tab > 0) act(card, { do: "tab", to: card.tab + (forward ? 1 : -1) });
   });
   const syncAsk = () => {
+    if (disposed) return;
     // As the session comes and goes, and its AI with it: asked as often as the card is.
     syncInput();
     syncChip();
@@ -2249,7 +2285,10 @@ export function createChatView(deps: ChatViewDeps): ChatView {
       const kind = deps.agent();
       try {
         const result = await deps.read();
-        if (result.ok) events = mergeEvents(events, result.workflow.events);
+        if (result.ok) {
+          events = mergeEvents(events, result.workflow.events, sameRecord(record, result.record));
+          record = result.record ?? record;
+        }
         whyEmpty = result.ok ? undefined : result.why;
         const last = chatRows(events).at(-1);
         recordAtWork = last?.kind === "work" && !last.cancelled;
@@ -2305,6 +2344,9 @@ export function createChatView(deps: ChatViewDeps): ChatView {
       input.focus();
     },
     dispose() {
+      // Its gone-card look (goneLater) is cleared below: a card left up would stay until the pane is redrawn.
+      disposed = true;
+      askBox.hidden = true;
       resized.disconnect();
       thumbs.clear();
       clearTimeout(liveLater);

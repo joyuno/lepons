@@ -6,7 +6,14 @@
     <atom:link href="https://lepons.app/rss.xml" rel="self" type="application/rss+xml"/>
     <description>여러 PC의 AI 코딩 세션(Claude Code, Codex 등)을 한 화면에서 보고 폰으로 이어서 답하는 무료 앱 Lepons의 소식이에요.</description>
     <language>ko</language>
-    <lastBuildDate>Fri, 11 Dec 2026 13:00:00 +0900</lastBuildDate>
+    <lastBuildDate>Sun, 13 Dec 2026 21:00:00 +0900</lastBuildDate>
+    <item>
+      <title>Lepons 1.14.3: 칸이 낮아도 AI 질문이 대화 화면과 폰에 떠요</title>
+      <link>https://lepons.app/#download</link>
+      <guid isPermaLink="false">lepons-1.14.3</guid>
+      <pubDate>Sun, 13 Dec 2026 21:00:00 +0900</pubDate>
+      <description>칸이 낮아 선택지 일부만 보이는 Claude 질문도 대화 화면 카드와 폰에 선택지 전부가 떠요. 대화 화면이 같은 폴더의 다른 세션 기록을 섞지 않고 그 칸의 대화만 보여 줘요. 질문 카드가 떠 있을 때 다른 AI로 이어 가도 바로 넘어가고, Codex가 훅 검토 화면에서 멈추지 않아요. 닫힌 질문에 폰에서 누른 번호가 입력칸에 남아 폰 글이 막히던 문제를 고쳤어요.</description>
+    </item>
     <item>
       <title>Lepons 1.14.2: 다른 PC 폴더를 읽는 순간이 칸에 보여요</title>
       <link>https://lepons.app/#download</link>

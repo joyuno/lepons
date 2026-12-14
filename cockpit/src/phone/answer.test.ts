@@ -6,9 +6,10 @@ import { join } from "node:path";
 
 import type { PhoneAnswer, PhoneAskForm } from "../shared/ipc.ts";
 import { answersFit, askUserMenu, questionOf, screenRows, typeAnswers, typedLine, type AnswerTerm } from "./answer.ts";
+import { hookForm } from "./ask.ts";
 import { reflow } from "./screen.ts";
 
-const captured = (name: string) => readFileSync(join(import.meta.dirname, "fixtures", name), "utf8").split("\n");
+const captured = (name: string) => readFileSync(join(import.meta.dirname, "fixtures", name), "utf8").split(/\r?\n/);
 
 const form: PhoneAskForm = {
   id: "toolu_01",
@@ -181,6 +182,34 @@ test("Claude's question set is told by its footer and rows, or its review; other
   }
 });
 
+test("Claude 2.1.346's question in a short pane is its question set too, its free-text row out of view or the cursor in it", () => {
+  for (const name of ["claude-346-ask-question.txt", "claude-346-ask-window-top.txt", "claude-346-ask-window-mid.txt", "claude-346-ask-window-low.txt", "claude-346-ask-window-field.txt", "claude-346-ask-window-marked.txt", "claude-346-ask-window-hint.txt"]) {
+    assert.equal(askUserMenu(captured(name)), true, name);
+  }
+  // A permission prompt in the same window, its options partly hidden: still no question set.
+  const permission = captured("claude-permission-edit.txt").map((line) => line.replace(/^ {3}3\. No$/, "   ↓ 1 more"));
+  assert.equal(askUserMenu(permission), false);
+});
+
+test("the phone's answer to a short pane's question: the digit of an option out of view (screens captured)", async () => {
+  const hook = readFileSync(join(import.meta.dirname, "fixtures", "claude-346-ask-window-hook.json"), "utf8");
+  const set = hookForm([{ name: "1-1.json", text: hook }], "C:\\work\\proj", true)!.form;
+  assert.deepEqual(set.questions[0]!.options.map((option) => option.label), ["고치고 한 번에 (추천)", "스토어 먼저 제출", "전부 지금 그대로"]);
+  const s = { done: false };
+  const written: string[] = [];
+  const term: AnswerTerm = {
+    write(data) {
+      written.push(data);
+      if (data === "3") s.done = true;
+    },
+    screen: () => (s.done ? ["● Answered", "", "> ", "  ? for shortcuts"] : captured("claude-346-ask-window-top.txt")),
+    litTab: () => undefined,
+    wait: async () => undefined,
+  };
+  assert.deepEqual(await typeAnswers(term, set, [{ picks: [2] }]), { ok: true });
+  assert.deepEqual(written, ["3"]);
+});
+
 test("a question read off the screen, whole or only its end, is the form's", () => {
   assert.equal(questionOf(form, "Which extras?"), 1);
   assert.equal(questionOf(form, "the team is short of people and the release train leaves on Thursday?"), 0);
@@ -199,4 +228,61 @@ test("a row xterm marks wrapped joins the one before only when that one reaches 
   const term = { rows: rows.length, cols, buffer: { active: { type: "normal", length: rows.length, getLine: (y: number) => rows[y] } } };
   assert.deepEqual(reflow(screenRows(term, 0)), ["> 1. A label that islong", "     about it", "  2. Next"]);
   assert.deepEqual(screenRows({ ...term, buffer: { active: { ...term.buffer.active, type: "alternate" } } }, 0).map((one) => one.wrapped), [false, false, false, false]);
+});
+
+for (const blank of [0, 2]) test(`Claude 2.1.345's lone multi-select: Tab only takes the cursor to Submit, so Enter there sends the ticks${blank ? ", a blank redraw between" : ""} (screens captured)`, async () => {
+  // Read as no menu with the cursor on Submit ("  >    Submit"), the set looked gone: { ok: true }, nothing sent.
+  // A blank frame right after Tab (Ink erases, then draws) used to pass for "gone" too, and Enter was never sent: "stuck".
+  const lone: PhoneAskForm = { id: "toolu_03", questions: [{ header: "Extras", question: "Which extras do you want?", multiSelect: true, options: [{ label: "Logs" }, { label: "Metrics" }, { label: "Alerts" }] }] };
+  const s = { ticks: new Set<number>(), submit: false, done: false, blank: 0 };
+  const written: string[] = [];
+  const names = ["Logs", "Metrics", "Alerts"];
+  const term: AnswerTerm = {
+    write(data) {
+      written.push(data);
+      if (/^[1-3]$/.test(data) && !s.submit) s.ticks.has(Number(data)) ? s.ticks.delete(Number(data)) : s.ticks.add(Number(data));
+      else if (data === "\t") {
+        s.submit = true;
+        s.blank = blank;
+      }
+      else if (data === "\r" && s.submit) s.done = true;
+    },
+    screen: () => {
+      if (s.done) return ["● Answered", "", "> ", "  ? for shortcuts"];
+      if (s.blank > 0 && s.blank--) return ["> Call the AskUserQuestion tool", ""];
+      if (s.submit) return captured("claude-345-ask-multi-submit.txt");
+      return captured("claude-345-ask-multi.txt").map((line) => line.replace(/\[ \] (\w+)$/, (box, name: string) => (s.ticks.has(names.indexOf(name) + 1) ? `[√] ${name}` : box)));
+    },
+    litTab: () => undefined,
+    wait: async () => undefined,
+  };
+  assert.deepEqual(await typeAnswers(term, lone, [{ picks: [0, 2] }]), { ok: true });
+  assert.deepEqual(written, ["1", "3", "\t", "\r"]);
+  assert.equal(s.done, true);
+  assert.equal(askUserMenu(captured("claude-345-ask-multi-submit.txt")), true, "the question, its cursor on Submit");
+});
+
+test("Claude 2.1.345's lone single-select answered in words: the typed field is still the question until Enter takes (screens captured)", async () => {
+  // With words in it the row lost its free-text mark and 2.1.345 draws no "Chat about this": read as no question,
+  // the set looked gone at once and the phone was told { ok: true } with Enter never seen taken.
+  const lone: PhoneAskForm = { id: "toolu_04", questions: [{ header: "Color", question: "Which color do you like?", multiSelect: false, options: [{ label: "Red" }, { label: "Green" }] }] };
+  for (const deaf of [false, true]) {
+    const s = { screen: "question", done: false };
+    const written: string[] = [];
+    const term: AnswerTerm = {
+      write(data) {
+        written.push(data);
+        if (s.screen === "question" && data === "3") s.screen = "field";
+        else if (s.screen === "field" && data === "purple please") s.screen = "typed";
+        else if (s.screen === "typed" && data === "\r" && !deaf) s.done = true;
+      },
+      screen: () => (s.done ? ["● Answered", "", "> ", "  ? for shortcuts"] : captured(`claude-345-ask-${s.screen}.txt`)),
+      litTab: () => undefined,
+      wait: async () => undefined,
+    };
+    assert.equal(askUserMenu(captured("claude-345-ask-typed.txt")), true, "words in the field: still the question");
+    const result = await typeAnswers(term, lone, [{ text: "purple please" }]);
+    assert.deepEqual(written, ["3", "purple please", "\r"]);
+    assert.deepEqual(result, deaf ? { ok: false, step: 0, reason: "stuck" } : { ok: true }, deaf ? "an Enter not taken is not an answer" : "answered");
+  }
 });

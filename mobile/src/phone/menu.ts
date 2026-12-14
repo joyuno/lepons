@@ -47,6 +47,8 @@ export interface MenuTab { label: string; done: boolean }
 
 /** "←  ☐ Colors  ☒ Size  ✔ Submit  →": the questions above a menu, when it is one of several. */
 const tabsLine = /^←\s+(.+?)\s+→$/;
+/** 2.1.345's: "Ask  Color √   Size   Ship   Submit", a mark after each answered one. */
+const askTabsLine = /^Ask\s{2,}(\S.*?)\s{2,}Submit$/;
 
 /** A character two cells wide on a terminal: Hangul, CJK, full-width forms. */
 const wide = /[\u1100-\u115f\u2e80-\ua4cf\uac00-\ud7a3\uf900-\ufaff\ufe30-\ufe4f\uff00-\uff60\uffe0-\uffe6]/;
@@ -89,6 +91,11 @@ export function menuTabs(screen: readonly string[]): MenuTab[] | undefined {
     if (solidRule(unboxed(lines[i]!).text)) return undefined;
     const opencode = opencodeTabsLine.exec(unboxed(lines[i]!).text);
     if (opencode) return [...opencode[1]!.split(/\s{2,}/), "Submit"].map((label) => ({ label: label.trim().slice(0, 40), done: false }));
+    const asked = askTabsLine.exec(unboxed(lines[i]!).text);
+    if (asked) {
+      const tabs = asked[1]!.split(/\s{2,}/).map((part) => /^(.+?)(\s+[√✔✓])?$/.exec(part)!).map((tab) => ({ label: tab[1]!.slice(0, 40), done: tab[2] !== undefined }));
+      return [...tabs, { label: "Submit", done: false }];
+    }
     const match = tabsLine.exec(unboxed(lines[i]!).text);
     if (!match) continue;
     // Windows' Claude Code draws them in ASCII: "[ ] Colors  [×] Size  √ Submit".
@@ -106,14 +113,16 @@ const rule = /^[\s─━═╌╍┄┅╭╮╰╯┌┐└┘├┤┬┴┼�
 /** A rule that is drawn, not a blank line. */
 const solidRule = (text: string) => text !== "" && rule.test(text);
 const option = /^((?:[❯›>▶➜→*]\s*)?)(\d)[.)]\s+(\S.*)$/;
+/** A multi-select's Submit/Next row with the cursor on it: its mark left of the options' text ("  >    Submit" in 2.1.345). */
+const markedGoesOn = /^[❯›>]\s*(?:Submit|Next|Review)$/;
 /** "Esc to cancel · Tab to amend", "Enter to select · ↑/↓ to navigate", "enter confirm · esc skip", "ctrl+g to edit in Notepad · …". */
 const footer = /\b(esc|enter|cancel|confirm|navigate)\b|↑|↓|\bctrl\+\w\b/i;
 /** Claude Code's bar under a named session (`--name`): a rule with the name in it. */
 const nameBar = /^[─━═╌╍┄┅-]{3,}\s+\S.*?(?:\s+[─━═╌╍┄┅-]+)?$/;
 /** tmux's status line, which a session in tmux has under everything: `[name] 0:bash* "title" 13:50 05-Nov-26`. */
 const tmuxBar = /^\[.*"[^"]*"\s+\d{1,2}:\d{2}\b/;
-/** A row whose digit opens a text field: Claude's "Type something." and its plan's "Tell Claude what to change", OpenCode's. */
-const freeText = /^(type something|something else|type your own answer|tell claude what to change|other|직접 입력|기타)\.?$/i;
+/** A row whose digit opens a text field: Claude's "Type something." ("Type something else" from 2.1.345) and its plan's "Tell Claude what to change", OpenCode's. */
+const freeText = /^(type something(?: else)?|something else|type your own answer|tell claude what to change|other|직접 입력|기타)\.?$/i;
 /** OpenCode's permission prompt: a row of three buttons, the screen's last, under "△ Permission required". */
 const permissionRow = /^Allow once\s{2,}Allow always\s{2,}Reject\b/;
 
@@ -222,7 +231,7 @@ function numberedMenu(rows: ReadonlyArray<{ text: string; indent: number }>, sta
     } else if (row.text === "" || rule.test(row.text)) {
       // Claude sets its last options apart with a rule; a blank line may sit between options.
       continue;
-    } else if (row.indent > indent && options.length > 0) {
+    } else if ((row.indent > indent || markedGoesOn.test(row.text)) && options.length > 0) {
       const last = options[options.length - 1]!;
       last.detail = last.detail === undefined ? row.text : `${last.detail} ${row.text}`;
     } else {
@@ -235,7 +244,7 @@ function numberedMenu(rows: ReadonlyArray<{ text: string; indent: number }>, sta
     const ticked = multi ? box.exec(label) : null;
     const name = (ticked ? label.slice(ticked[0].length) : label).trim();
     // Under a multi-select's last row: its button, "Next" (or "Submit" on the last question, "Review"), no description.
-    const said = multi && detail !== undefined ? detail.replace(/(?:^|\s)(?:Next|Submit|Review)$/, "").trim() : detail;
+    const said = multi && detail !== undefined ? detail.replace(/(?:^|\s)(?:[❯›>]\s*)?(?:Next|Submit|Review)$/, "").trim() : detail;
     return {
       n,
       label: name.replace(/\s+/g, " ").slice(0, 120),
@@ -247,9 +256,24 @@ function numberedMenu(rows: ReadonlyArray<{ text: string; indent: number }>, sta
 }
 
 /**
+ * Whether the screen asks `aimed` still (menus as labels joined by "|", activity.menu's): the same, or the same but
+ * for its free-text row, which typing an answer renames to the words typed (fixtures claude-345-ask-field, -typed).
+ */
+export function sameAsk(aimed: string, now: string): boolean {
+  if (now === aimed) return true;
+  const labels = aimed.split("|");
+  const at = labels.findIndex((label) => freeText.test(label));
+  if (at < 0) return false;
+  const before = labels.slice(0, at).map((label) => `${label}|`).join("");
+  const after = labels.slice(at + 1).map((label) => `|${label}`).join("");
+  // As many rows: with the free-text row last, a longer menu would start the same.
+  return now.split("|").length === labels.length && now.startsWith(before) && now.endsWith(after);
+}
+
+/**
  * What the menu at the foot of the screen asks: the paragraph right over its first option (up to two blank lines or
  * rules between), its lines joined. It ends at a blank line, a rule, a tab line or an older list's option, and holds
- * 8 lines at most, so Claude's header chip ("☐ Color", a blank line over the question) is no part of it.
+ * 20 lines at most, so Claude's header chip ("☐ Color", a blank line over the question) is no part of it.
  */
 export function menuQuestion(screen: readonly string[]): string | undefined {
   const lines = withoutSidebar(screen);
@@ -259,11 +283,11 @@ export function menuQuestion(screen: readonly string[]): string | undefined {
   let i = found.start - 1;
   for (let skipped = 0; i >= 0 && skipped < 2 && rule.test(rows[i]!.text); skipped++) i -= 1;
   const said: string[] = [];
-  for (; i >= 0 && said.length < 8; i--) {
+  for (; i >= 0 && said.length < 20; i--) {
     const { text } = rows[i]!;
-    if (rule.test(text) || tabsLine.test(text) || opencodeTabsLine.test(text) || option.test(text)) break;
+    if (rule.test(text) || tabsLine.test(text) || askTabsLine.test(text) || opencodeTabsLine.test(text) || option.test(text)) break;
     said.unshift(text);
   }
-  const text = said.join(" ").replace(/\s+/g, " ").trim().slice(0, 300);
+  const text = said.join(" ").replace(/\s+/g, " ").trim().slice(0, 2000);
   return text === "" ? undefined : text;
 }

@@ -15,7 +15,9 @@ function fingerprint(text: string): string {
  * have gone. `tabOf` says which tab the terminal shows, when it can tell.
  */
 export function phoneAsk(lines: readonly string[], menu: readonly MenuOption[], tabOf?: (tabs: MenuTab[]) => number | undefined): PhoneAsk {
-  const question = menuQuestion(lines);
+  const read = menuQuestion(lines);
+  // A phone app older than questionFull drops an ask whose question passes 300 characters.
+  const question = read?.slice(0, 300);
   const tabs = menuTabs(lines);
   const at = tabs && tabOf?.(tabs);
   const tab = at !== undefined && at >= 0 && at < tabs!.length ? at : undefined;
@@ -28,8 +30,8 @@ export function phoneAsk(lines: readonly string[], menu: readonly MenuOption[], 
     ...(keys ? { keys } : {}),
   }));
   // Keys too: the cursor moved on an unnumbered picker (on the PC) makes every row's arrows another.
-  const id = fingerprint(JSON.stringify([question, options.map(({ label, detail, checked, keys }) => [label, detail, checked, keys]), tabs, tab]));
-  return { id, ...(question ? { question } : {}), options, ...(tabs ? { tabs } : {}), ...(tab === undefined ? {} : { tab }) };
+  const id = fingerprint(JSON.stringify([read, options.map(({ label, detail, checked, keys }) => [label, detail, checked, keys]), tabs, tab]));
+  return { id, ...(question ? { question } : {}), ...(read && read !== question ? { questionFull: read } : {}), options, ...(tabs ? { tabs } : {}), ...(tab === undefined ? {} : { tab }) };
 }
 
 const isObj = (value: unknown): value is Record<string, unknown> => typeof value === "object" && value !== null;
@@ -73,7 +75,8 @@ function formOf(id: string, input: unknown): PhoneAskForm | undefined {
       if (!isObj(o) || !text(o.label, 500)) return undefined;
       options.push({ label: o.label.slice(0, 120), ...(text(o.description, 10_000) ? { description: o.description.slice(0, 200) } : {}) });
     }
-    form.questions.push({ header: q.header, question: q.question.slice(0, 500), multiSelect: q.multiSelect === true, options });
+    // A phone app older than questionFull drops a set with a question past 500 characters.
+    form.questions.push({ header: q.header, question: q.question.slice(0, 500), ...(q.question.length > 500 ? { questionFull: q.question.slice(0, 2000) } : {}), multiSelect: q.multiSelect === true, options });
   }
   return form;
 }
@@ -102,10 +105,15 @@ const folderKey = (path: string, windows: boolean): string => {
 };
 
 /**
- * The question set Claude is asking in this folder, from the hook's files (newest first): the newest one asked here,
- * with the file it came from. Undefined when none was, or its set is not one the phone can type (askForm).
+ * The question set Claude is asking in this folder, from the hook's files (newest first): the newest one asked here
+ * that `fits`, with the file it came from; one asked in a folder inside it (`inside` told to `fits`) only when none
+ * was asked in it, and never under a root, which holds every project. Undefined when none was, or no set is one the
+ * phone can type (askForm).
  */
-export function hookForm(files: readonly AskHookFile[], folder: string, windows: boolean): { form: PhoneAskForm; name: string } | undefined {
+export function hookForm(files: readonly AskHookFile[], folder: string, windows: boolean, fits: (form: PhoneAskForm, inside: boolean) => boolean = () => true): { form: PhoneAskForm; name: string } | undefined {
+  const here = folderKey(folder, windows);
+  const root = here === "" || /^[a-z]:$/i.test(here);
+  let inside: { form: PhoneAskForm; name: string } | undefined;
   for (const { name, text } of files) {
     let hook: unknown;
     try {
@@ -114,11 +122,15 @@ export function hookForm(files: readonly AskHookFile[], folder: string, windows:
       continue;
     }
     if (!isObj(hook) || hook.tool_name !== "AskUserQuestion" || typeof hook.cwd !== "string" || typeof hook.tool_use_id !== "string") continue;
-    if (folderKey(hook.cwd, windows) !== folderKey(folder, windows)) continue;
+    // A session may have gone into a folder of its own (cd src): Claude's hook then names that one.
+    const cwd = folderKey(hook.cwd, windows);
+    if (cwd !== here && (root || !cwd.startsWith(`${here}/`))) continue;
     const form = formOf(hook.tool_use_id, hook.tool_input);
-    return form && { form, name };
+    if (!form || !fits(form, cwd !== here)) continue;
+    if (cwd === here) return { form, name };
+    inside ??= { form, name };
   }
-  return undefined;
+  return inside;
 }
 
 /**
@@ -130,4 +142,20 @@ export function formFits(form: PhoneAskForm, ask: PhoneAsk): boolean {
   return questionOf(form, ask.question) !== undefined
     || (ask.tabs ?? []).some((tab) => form.questions.some((question) => question.header.slice(0, 40) === tab.label))
     || ask.options.some((option) => /^submit answers$/i.test(option.label));
+}
+
+const squashed = (text: string) => text.replace(/\s+/g, "");
+/**
+ * Stricter than formFits, for a set saved in a folder inside the session's, where another session may be asking:
+ * one of its questions is the menu's, its text whole (only its end when tall, or with tab labels wrapped before it)
+ * and its options among the menu's. Never the review alone, nor a tab alone.
+ */
+export function formAsked(form: PhoneAskForm, ask: PhoneAsk): boolean {
+  const said = squashed(ask.questionFull ?? ask.question ?? "");
+  if (said === "") return false;
+  const labels = new Set(ask.options.map((option) => option.label));
+  return form.questions.some(({ question, questionFull, options }) => {
+    const asked = squashed(questionFull ?? question);
+    return (asked.endsWith(said) || said.endsWith(asked)) && options.every((option) => labels.has(option.label.replace(/\s+/g, " ").trim().slice(0, 120)));
+  });
 }

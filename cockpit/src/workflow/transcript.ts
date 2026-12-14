@@ -41,9 +41,9 @@ async function newestTranscript(dir: string, bot: string | undefined): Promise<s
   return undefined;
 }
 
-/** Which transcript latestTranscript would read, and its size and time: the same string means the same text. */
-export async function transcriptStamp(repoPath: string, home = homedir(), bot?: string): Promise<string | undefined> {
-  const file = await newestTranscript(join(home, ".claude", "projects", projectSlug(repoPath)), bot);
+/** Which transcript latestTranscript would read (`own`: that one), and its size and time: the same string means the same text. */
+export async function transcriptStamp(repoPath: string, home = homedir(), bot?: string, own?: string): Promise<string | undefined> {
+  const file = own ?? await newestTranscript(join(home, ".claude", "projects", projectSlug(repoPath)), bot);
   const info = file === undefined ? undefined : await stat(file).catch(() => undefined);
   return info && `${file}\0${info.size}\0${info.mtimeMs}`;
 }
@@ -392,6 +392,7 @@ export function parseTranscript(jsonl: string, full = false, keep = 80): Session
               if (launchNotice(text)) {
                 const agent = /agentId: ([\w-]+)/.exec(text)?.[1];
                 if (agent !== undefined) pending.set(agent, item);
+                item.background = true;
                 continue;
               }
               item.result = clipSmart(text, 400);

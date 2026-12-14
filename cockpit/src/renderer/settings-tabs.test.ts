@@ -3,10 +3,9 @@ import assert from "node:assert/strict";
 
 import { chatViewOn, desktopSwitch, fontFamily, fontSize, fontStack, isThemeChoice, resolveTheme, settingsTabs, tabSections } from "./settings-tabs.ts";
 
-test("the chat view is on only when the person turned it on: never set, or turned off, is off", () => {
-  assert.equal(chatViewOn(null), false);
+test("the chat view is on unless the person turned it off: never set is on, \"0\" stays off", () => {
+  assert.equal(chatViewOn(null), true);
   assert.equal(chatViewOn("0"), false);
-  assert.equal(chatViewOn(""), false);
   assert.equal(chatViewOn("1"), true);
 });
 

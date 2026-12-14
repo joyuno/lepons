@@ -90,7 +90,7 @@ type Ask = NonNullable<PhoneState["sessions"][number]["ask"]>;
  * screen), never the session.
  */
 const askOf = (a: unknown): { ask?: Ask } => {
-  if (!isObj(a) || !str(a.id, 64) || !/^[0-9a-f]+$/.test(a.id) || !optStr(a.question, 300)) return {};
+  if (!isObj(a) || !str(a.id, 64) || !/^[0-9a-f]+$/.test(a.id) || !optStr(a.question, 300) || !optStr(a.questionFull, 2000)) return {};
   if (!Array.isArray(a.options) || a.options.length === 0 || a.options.length > 9) return {};
   const options: Ask["options"] = [];
   for (const o of a.options as unknown[]) {
@@ -113,7 +113,7 @@ const askOf = (a: unknown): { ask?: Ask } => {
     tabs = (a.tabs as Array<{ label: string; done: boolean }>).map(({ label, done }) => ({ label, done }));
   }
   if (a.tab !== undefined && !(tabs && Number.isInteger(a.tab) && (a.tab as number) >= 0 && (a.tab as number) < tabs.length)) return {};
-  return { ask: { id: a.id, ...(a.question === undefined ? {} : { question: a.question as string }), options, ...(tabs ? { tabs } : {}), ...(a.tab === undefined ? {} : { tab: a.tab as number }), ...formOf(a.form) } };
+  return { ask: { id: a.id, ...(a.question === undefined ? {} : { question: a.question as string }), ...(a.questionFull === undefined ? {} : { questionFull: a.questionFull as string }), options, ...(tabs ? { tabs } : {}), ...(a.tab === undefined ? {} : { tab: a.tab as number }), ...formOf(a.form) } };
 };
 
 /** The whole question set (cockpit/src/phone/ask.ts askForm), one question or several, all or nothing: a bad one drops only the form, and the phone goes question by question. */
@@ -121,13 +121,13 @@ const formOf = (f: unknown): { form?: NonNullable<Ask["form"]> } => {
   if (!isObj(f) || !str(f.id, 100) || !/^[\w-]+$/.test(f.id) || !Array.isArray(f.questions) || f.questions.length === 0 || f.questions.length > 4) return {};
   const questions: NonNullable<Ask["form"]>["questions"] = [];
   for (const q of f.questions as unknown[]) {
-    if (!isObj(q) || !str(q.header, 40) || !str(q.question, 500) || typeof q.multiSelect !== "boolean" || !Array.isArray(q.options) || q.options.length === 0 || q.options.length > 4) return {};
+    if (!isObj(q) || !str(q.header, 40) || !str(q.question, 500) || !optStr(q.questionFull, 2000) || typeof q.multiSelect !== "boolean" || !Array.isArray(q.options) || q.options.length === 0 || q.options.length > 4) return {};
     const options: NonNullable<Ask["form"]>["questions"][number]["options"] = [];
     for (const o of q.options as unknown[]) {
       if (!isObj(o) || !str(o.label, 120) || o.label === "" || !optStr(o.description, 200)) return {};
       options.push({ label: o.label, ...(o.description === undefined ? {} : { description: o.description as string }) });
     }
-    questions.push({ header: q.header, question: q.question, multiSelect: q.multiSelect, options });
+    questions.push({ header: q.header, question: q.question, ...(q.questionFull === undefined ? {} : { questionFull: q.questionFull as string }), multiSelect: q.multiSelect, options });
   }
   return { form: { id: f.id, questions } };
 };

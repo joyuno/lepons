@@ -1,0 +1,26 @@
+ ▐▛███▛█   Claude Code v2.1.345
+▝▜██████▀  Haiku 5.5 · Claude Ultra
+ ▝▝   ▝▝   ~\work\scratch
+
+
+> Call the AskUserQuestion tool exactly once, now, with exactly this input JSON (copy every string
+  verbatim): {"questions":[{"header":"Color","question":"Which color do you
+  like?","multiSelect":false,"options":[{"label":"Red","description":"A warm
+  color"},{"label":"Green","description":"A calm color"}]},{"header":"Size","question":"Which size
+  do you need?","multiSelect":false,"options":[{"label":"Small","description":"Fits in a
+  pocket"},{"label":"Large","description":"Fills a table"}]},{"header":"Ship","question":"How
+  should we ship it?","multiSelect":false,"options":[{"label":"Post","description":"Slow and
+  cheap"},{"label":"Courier","description":"Fast and dear"},{"label":"Pickup","description":"You
+  fetch it"}]}]} Nothing else first. After I answer, reply only DONE.
+
+────────────────────────────────────────────────────────────────────────────────────────────────────
+  Ask  Color √   Size   Ship   Submit
+
+  Which size do you need?
+  > 1. Small
+       Fits in a pocket
+    2. Large
+       Fills a table
+    3. Type something else
+
+  ↑/↓ to navigate · ←/→ to switch · enter to select · esc to cancel

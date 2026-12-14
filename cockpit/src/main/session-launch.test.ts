@@ -4,7 +4,10 @@ import { stripTypeScriptTypes } from "node:module";
 import { test } from "node:test";
 import { runInNewContext } from "node:vm";
 
+import { agentSpec, botDenyFlag, envPrefix, launchFlags, resumeLine, withUpdate } from "../agent/agents.ts";
+import { codexStartFlag } from "../agent/session-start.ts";
 import { readTmuxVersion, tmuxVersions } from "../ssh/capabilities.ts";
+import { posixQuote } from "../session/state.ts";
 
 // Execute the real callbacks without starting Electron or its IPC handlers.
 const source = stripTypeScriptTypes(readFileSync(new URL("./index.ts", import.meta.url), "utf8").replace(/\r\n/g, "\n"));
@@ -109,4 +112,23 @@ test("an old destination's pending tmux reply cannot replace the new destination
   reply({ output: "tmux 3.3a\n" });
   assert.equal(await current, "3.3a");
   assert.equal(saved.tmuxVersion, "3.3a");
+});
+
+test("every Codex launch line carries SessionStart only when it can run", () => {
+  const launchLine = runInNewContext(`(${source.slice(source.indexOf("function launchLine("), source.indexOf("\nfunction buildSession("))})`, {
+    agentSpec, botDenyFlag, envPrefix, launchFlags, resumeLine, withUpdate, codexStartFlag, posixQuote,
+    llmLaunches: new Map(), accountLaunches: new Map(), modelLaunches: new Map(), shares: new Map([["pc", {}]]),
+    isAccountAgent: () => false, usageFlag: () => "", sessionEnvFor: () => ({}), shareTokenRead: () => "",
+    agentPath: "PATH=x", LLM_KEY_ENV: "K", nativeTheme: { shouldUseDarkColors: false },
+    process: { platform: "win32" }, homedir: () => "C:\\Users\\Jane Doe",
+  });
+  const local = { id: "pc", kind: "local", agent: "codex" };
+  const ssh = { id: "pc", kind: "ssh", agent: "codex", home: "/home/who/", useTmux: false };
+  for (const resume of [false, true, "019a-id", { own: "019a-id" }]) {
+    assert.ok(launchLine(local, "pc::repo", undefined, resume, false, false, false, undefined).includes(codexStartFlag("C:/Users/Jane Doe", "cmd")));
+    assert.ok(launchLine(ssh, "pc::repo", undefined, resume, false, false, false, undefined).includes(codexStartFlag("/home/who", "posix")));
+  }
+  for (const node of [{ ...ssh, home: "" }, { ...ssh, home: "C:/Users/who" }, { ...ssh, id: "gone" }])
+    assert.doesNotMatch(launchLine(node, "pc::repo", undefined, false, false, false, false, undefined), /hooks\./);
+  assert.doesNotMatch(launchLine({ ...local, agent: "claude" }, "pc::repo", undefined, false, false, false, false, undefined), /hooks\./);
 });

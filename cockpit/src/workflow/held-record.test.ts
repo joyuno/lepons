@@ -121,3 +121,24 @@ test("a held record past its first ask grows with one command, under a shell tha
   // Output with no marker is not the command's (an rc file that ended the shell first): never read as a path.
   assert.equal(await heldRecord(dir)(1000, async () => `${file}\n10\n`), undefined);
 });
+
+test("own record: read though another is newer; missing, empty", async (t) => {
+  try {
+    execFileSync("sh", ["-c", "true"]);
+  } catch {
+    t.skip("no sh here");
+    return;
+  }
+  const dir = (await mkdtemp(join(tmpdir(), "held-"))).replaceAll("\\", "/");
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const run = async (script: string) => execFileSync("sh", ["-c", script], { encoding: "utf8" });
+  const a = `${dir}/a.jsonl`;
+  await writeFile(a, '{"n":1}\n{"n":2}\n');
+  await writeFile(`${dir}/b.jsonl`, '{"n":9}\n');
+  const later = new Date(Date.now() + 5000);
+  await utimes(`${dir}/b.jsonl`, later, later);
+  const record = heldRecord(dir);
+  assert.equal((await record(1000, run) as HeldText).text, '{"n":9}\n');
+  assert.ok((await record(1000, run, a) as HeldText).text.endsWith('{"n":2}\n'));
+  assert.deepEqual(await record(1000, run, `${dir}/gone.jsonl`), { text: "", whole: true });
+});

@@ -1,5 +1,7 @@
 /** The header an AI CLI is registered to send, carrying the session it runs in. */
 export const SESSION_HEADER = "x-lepons-session";
+/** The header a SessionStart hook sends its own machine's clock in (epoch seconds): a remote PC's clock may differ from this one. */
+export const CLOCK_HEADER = "x-lepons-at";
 /** The variable the session's launch line sets and the header refers to. */
 export const SESSION_VARIABLE = "LEPONS_SESSION";
 /**

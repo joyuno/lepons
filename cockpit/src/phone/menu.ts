@@ -47,6 +47,8 @@ export interface MenuTab { label: string; done: boolean }
 
 /** "←  ☐ Colors  ☒ Size  ✔ Submit  →": the questions above a menu, when it is one of several. */
 const tabsLine = /^←\s+(.+?)\s+→$/;
+/** 2.1.345's: "Ask  Color √   Size   Ship   Submit", a mark after each answered one. */
+const askTabsLine = /^Ask\s{2,}(\S.*?)\s{2,}Submit$/;
 
 /** A character two cells wide on a terminal: Hangul, CJK, full-width forms. */
 const wide = /[\u1100-\u115f\u2e80-\ua4cf\uac00-\ud7a3\uf900-\ufaff\ufe30-\ufe4f\uff00-\uff60\uffe0-\uffe6]/;
@@ -89,6 +91,11 @@ export function menuTabs(screen: readonly string[]): MenuTab[] | undefined {
     if (solidRule(unboxed(lines[i]!).text)) return undefined;
     const opencode = opencodeTabsLine.exec(unboxed(lines[i]!).text);
     if (opencode) return [...opencode[1]!.split(/\s{2,}/), "Submit"].map((label) => ({ label: label.trim().slice(0, 40), done: false }));
+    const asked = askTabsLine.exec(unboxed(lines[i]!).text);
+    if (asked) {
+      const tabs = asked[1]!.split(/\s{2,}/).map((part) => /^(.+?)(\s+[√✔✓])?$/.exec(part)!).map((tab) => ({ label: tab[1]!.slice(0, 40), done: tab[2] !== undefined }));
+      return [...tabs, { label: "Submit", done: false }];
+    }
     const match = tabsLine.exec(unboxed(lines[i]!).text);
     if (!match) continue;
     // Windows' Claude Code draws them in ASCII: "[ ] Colors  [×] Size  √ Submit".
@@ -105,15 +112,22 @@ const box = /^\[([ ✔✓×xX√])\]\s*/;
 const rule = /^[\s─━═╌╍┄┅╭╮╰╯┌┐└┘├┤┬┴┼│┃║]*$/;
 /** A rule that is drawn, not a blank line. */
 const solidRule = (text: string) => text !== "" && rule.test(text);
-const option = /^((?:[❯›>▶➜→*]\s*)?)(\d)[.)]\s+(\S.*)$/;
+// "↑"/"↓": Claude's mark on the first or last option a short pane's window shows, when more are past it (2.1.346).
+const option = /^((?:[❯›>▶➜→*↑↓]\s*)?)(\d)[.)]\s+(\S.*)$/;
+/** Claude's rows for the options a short pane's window hides: "↑ 1 more" over the first one shown, "↓ 3 more" under the last (2.1.346). */
+const moreRow = /^[↑↓] (\d+) more$/;
+/** Or its key hint's count of them, above and below: "↑ 6 more lines · +1 more option". */
+const moreHint = /\+(\d+) more options?\b/;
+/** A multi-select's Submit/Next row with the cursor on it: its mark left of the options' text ("  >    Submit" in 2.1.345). */
+const markedGoesOn = /^[❯›>]\s*(?:Submit|Next|Review)$/;
 /** "Esc to cancel · Tab to amend", "Enter to select · ↑/↓ to navigate", "enter confirm · esc skip", "ctrl+g to edit in Notepad · …". */
 const footer = /\b(esc|enter|cancel|confirm|navigate)\b|↑|↓|\bctrl\+\w\b/i;
 /** Claude Code's bar under a named session (`--name`): a rule with the name in it. */
 const nameBar = /^[─━═╌╍┄┅-]{3,}\s+\S.*?(?:\s+[─━═╌╍┄┅-]+)?$/;
 /** tmux's status line, which a session in tmux has under everything: `[name] 0:bash* "title" 13:50 05-Nov-26`. */
 const tmuxBar = /^\[.*"[^"]*"\s+\d{1,2}:\d{2}\b/;
-/** A row whose digit opens a text field: Claude's "Type something." and its plan's "Tell Claude what to change", OpenCode's. */
-const freeText = /^(type something|something else|type your own answer|tell claude what to change|other|직접 입력|기타)\.?$/i;
+/** A row whose digit opens a text field: Claude's "Type something." ("Type something else" from 2.1.345) and its plan's "Tell Claude what to change", OpenCode's. */
+const freeText = /^(type something(?: else)?|something else|type your own answer|tell claude what to change|other|직접 입력|기타)\.?$/i;
 /** OpenCode's permission prompt: a row of three buttons, the screen's last, under "△ Permission required". */
 const permissionRow = /^Allow once\s{2,}Allow always\s{2,}Reject\b/;
 
@@ -180,62 +194,84 @@ export function menuFrom(lines: readonly string[]): MenuOption[] | undefined {
   return menuAt(lines)?.options;
 }
 
-/** menuFrom's reading, with the row its first option is on (in withoutSidebar(lines)). */
-function menuAt(lines: readonly string[]): { options: MenuOption[]; start: number } | undefined {
+/**
+ * How many of the menu's options a short pane's window hides: Claude 2.1.346 scrolls a menu taller than the pane, and
+ * menuFrom reads only the ones shown. 0 when all show.
+ */
+export function menuHidden(lines: readonly string[]): number {
+  return menuAt(lines)?.hidden ?? 0;
+}
+
+/** menuFrom's reading, with the row its first option is on (in withoutSidebar(lines)) and how many it hides (menuHidden). */
+function menuAt(lines: readonly string[]): { options: MenuOption[]; start: number; hidden: number } | undefined {
   const rows = withoutSidebar(lines).map(unboxed);
   const permission = opencodePermission(rows);
-  if (permission) return permission;
+  if (permission) return { ...permission, hidden: 0 };
   // The tail: blank lines, rules, what Lepons' own sessions have below everything, and at most two key-hint lines.
   let end = rows.length;
   let hints = 0;
+  let hinted = 0;
   while (end > 0) {
     const { text } = rows[end - 1]!;
     if (text === "" || rule.test(text) || nameBar.test(text) || tmuxBar.test(text)) end -= 1;
-    else if (!option.test(text) && footer.test(text) && hints < 2) {
+    else if (!option.test(text) && !moreRow.test(text) && footer.test(text) && hints < 2) {
       hints += 1;
+      hinted = Math.max(hinted, Number(moreHint.exec(text)?.[1] ?? 0));
       end -= 1;
     } else break;
   }
-  // The last "1." above that, then everything down to the tail must be the menu.
-  let start = -1;
+  // From the last "1." above that -- or in a window, from the first option it shows, or the "↑ 1 more" over it --
+  // everything down to the tail must be the menu.
+  let found: { options: MenuOption[]; start: number; hidden: number } | undefined;
   for (let i = end - 1; i >= 0; i--) {
-    if (option.exec(rows[i]!.text)?.[2] === "1") {
-      start = i;
-      break;
-    }
+    const { text } = rows[i]!;
+    const n = option.exec(text)?.[2];
+    if (n === undefined && !moreRow.test(text)) continue;
+    const numbered = numberedMenu(rows, i, end, hinted);
+    if (numbered) found = { ...numbered, start: i };
+    else if (found) break;
+    if (n === "1") break;
   }
-  const numbered = start < 0 ? undefined : numberedMenu(rows, start, end);
-  if (numbered) return { options: numbered, start };
-  return hints > 0 ? cursorMenu(rows, end) : undefined;
+  if (found) return found;
+  const picker = hints > 0 ? cursorMenu(rows, end) : undefined;
+  return picker && { ...picker, hidden: 0 };
 }
 
-function numberedMenu(rows: ReadonlyArray<{ text: string; indent: number }>, start: number, end: number): MenuOption[] | undefined {
+function numberedMenu(rows: ReadonlyArray<{ text: string; indent: number }>, start: number, end: number, hinted: number): { options: MenuOption[]; hidden: number } | undefined {
   const options: MenuOption[] = [];
   let indent = 0;
+  let more = 0;
   for (let i = start; i < end; i++) {
     const row = rows[i]!;
     const match = option.exec(row.text);
+    const past = moreRow.exec(row.text);
     if (match) {
-      if (Number(match[2]) !== options.length + 1) return undefined;
-      options.push({ n: Number(match[2]), label: match[3]!.trim() });
+      const n = Number(match[2]);
+      // 1, 2, 3…; a window's first one shown may be any, with what it hides counted above it or in the hint.
+      if (options.length > 0 ? n !== options[options.length - 1]!.n + 1 : n !== 1 && more === 0 && hinted === 0) return undefined;
+      options.push({ n, label: match[3]!.trim() });
       indent = row.indent + match[1]!.length;
+    } else if (past) {
+      more += Number(past[1]);
     } else if (row.text === "" || rule.test(row.text)) {
       // Claude sets its last options apart with a rule; a blank line may sit between options.
       continue;
-    } else if (row.indent > indent && options.length > 0) {
+    } else if ((row.indent > indent || markedGoesOn.test(row.text)) && options.length > 0) {
       const last = options[options.length - 1]!;
       last.detail = last.detail === undefined ? row.text : `${last.detail} ${row.text}`;
     } else {
       return undefined;
     }
   }
-  if (options.length < 2) return undefined;
+  const hidden = Math.max(more, hinted);
+  // A window may show one option alone.
+  if (options.length < (hidden > 0 ? 1 : 2)) return undefined;
   const multi = options.some(({ label }) => box.test(label));
-  return options.map(({ n, label, detail }) => {
+  return { hidden, options: options.map(({ n, label, detail }) => {
     const ticked = multi ? box.exec(label) : null;
     const name = (ticked ? label.slice(ticked[0].length) : label).trim();
     // Under a multi-select's last row: its button, "Next" (or "Submit" on the last question, "Review"), no description.
-    const said = multi && detail !== undefined ? detail.replace(/(?:^|\s)(?:Next|Submit|Review)$/, "").trim() : detail;
+    const said = multi && detail !== undefined ? detail.replace(/(?:^|\s)(?:[❯›>]\s*)?(?:Next|Submit|Review)$/, "").trim() : detail;
     return {
       n,
       label: name.replace(/\s+/g, " ").slice(0, 120),
@@ -243,13 +279,28 @@ function numberedMenu(rows: ReadonlyArray<{ text: string; indent: number }>, sta
       ...(freeText.test(name) ? { freeText: true } : {}),
       ...(ticked ? { checked: ticked[1] !== " " } : {}),
     };
-  });
+  }) };
+}
+
+/**
+ * Whether the screen asks `aimed` still (menus as labels joined by "|", activity.menu's): the same, or the same but
+ * for its free-text row, which typing an answer renames to the words typed (fixtures claude-345-ask-field, -typed).
+ */
+export function sameAsk(aimed: string, now: string): boolean {
+  if (now === aimed) return true;
+  const labels = aimed.split("|");
+  const at = labels.findIndex((label) => freeText.test(label));
+  if (at < 0) return false;
+  const before = labels.slice(0, at).map((label) => `${label}|`).join("");
+  const after = labels.slice(at + 1).map((label) => `|${label}`).join("");
+  // As many rows: with the free-text row last, a longer menu would start the same.
+  return now.split("|").length === labels.length && now.startsWith(before) && now.endsWith(after);
 }
 
 /**
  * What the menu at the foot of the screen asks: the paragraph right over its first option (up to two blank lines or
  * rules between), its lines joined. It ends at a blank line, a rule, a tab line or an older list's option, and holds
- * 8 lines at most, so Claude's header chip ("☐ Color", a blank line over the question) is no part of it.
+ * 20 lines at most, so Claude's header chip ("☐ Color", a blank line over the question) is no part of it.
  */
 export function menuQuestion(screen: readonly string[]): string | undefined {
   const lines = withoutSidebar(screen);
@@ -259,11 +310,11 @@ export function menuQuestion(screen: readonly string[]): string | undefined {
   let i = found.start - 1;
   for (let skipped = 0; i >= 0 && skipped < 2 && rule.test(rows[i]!.text); skipped++) i -= 1;
   const said: string[] = [];
-  for (; i >= 0 && said.length < 8; i--) {
+  for (; i >= 0 && said.length < 20; i--) {
     const { text } = rows[i]!;
-    if (rule.test(text) || tabsLine.test(text) || opencodeTabsLine.test(text) || option.test(text)) break;
+    if (rule.test(text) || tabsLine.test(text) || askTabsLine.test(text) || opencodeTabsLine.test(text) || option.test(text)) break;
     said.unshift(text);
   }
-  const text = said.join(" ").replace(/\s+/g, " ").trim().slice(0, 300);
+  const text = said.join(" ").replace(/\s+/g, " ").trim().slice(0, 2000);
   return text === "" ? undefined : text;
 }

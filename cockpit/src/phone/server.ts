@@ -648,6 +648,9 @@ export function createPhoneApi(deps: PhoneDeps, auth: PhoneAuth, now: () => numb
       if (pieces === "bad" || pieces === "long" || pieces === "exit" || pieces === "shell") {
         return fail(pieces === "long" ? 413 : pieces === "exit" ? 422 : pieces === "shell" ? 403 : 400, pieces);
       }
+      // An option's digit come after its question closed (a second tap, late over the relay) would be typed into the
+      // agent's prompt as words. Enter, Esc and the arrows still go: an unnumbered picker and more take them.
+      if (!shell && typeof fields.key === "string" && /^[1-9]$/.test(fields.key) && !session?.ask) return fail(410, "no question");
       const written = await deps.write(key, pieces);
       if (written === "queued") return ok(at, { ok: true, queued: true });
       if (written) liveInput(key);

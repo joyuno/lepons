@@ -138,9 +138,13 @@ test("the PC's ask is kept whole or dropped whole, never the session with it", (
   const ask = (value: unknown) => stateOf({ sessions: [{ id: "ab", pc: "p", folder: "f", mood: "waiting", agent: true, ask: value }], pcs: [] })?.sessions[0];
   assert.deepEqual(ask(good)?.ask, good);
   assert.deepEqual(ask(trust)?.ask, trust);
+  // A long question: its first 300 characters, as older apps take, and the whole beside it.
+  const long = { ...good, question: "q".repeat(300), questionFull: "q".repeat(2000) };
+  assert.deepEqual(ask(long)?.ask, long);
   for (const bad of [
     { ...good, id: "XYZ" },
     { ...good, question: "q".repeat(301) },
+    { ...good, questionFull: "q".repeat(2001) },
     { ...good, options: [] },
     { ...good, options: Array.from({ length: 10 }, (_, i) => ({ n: (i % 9) + 1, label: "x" })) },
     { ...good, options: [{ n: 1, label: "x".repeat(121) }] },
@@ -163,6 +167,8 @@ test("the whole question set is kept whole, or only it is dropped", () => {
   const ask = (value: unknown) => stateOf({ sessions: [{ id: "ab", pc: "p", folder: "f", mood: "waiting", agent: true, ask: value }], pcs: [] })?.sessions[0]?.ask;
   assert.deepEqual(ask({ ...menu, form })?.form, form);
   const one = form.questions[0]!;
+  const long = { ...form, questions: [{ ...one, question: "q".repeat(500), questionFull: "q".repeat(2000) }] };
+  assert.deepEqual(ask({ ...menu, form: long })?.form, long);
   for (const bad of [
     { ...form, id: "toolu 01" },
     { ...form, questions: [] },
@@ -171,6 +177,8 @@ test("the whole question set is kept whole, or only it is dropped", () => {
     { ...form, questions: [{ ...one, options: Array.from({ length: 5 }, () => ({ label: "x" })) }] },
     { ...form, questions: [{ ...one, options: [{ label: "" }] }] },
     { ...form, questions: [{ ...one, header: "h".repeat(41) }] },
+    { ...form, questions: [{ ...one, question: "q".repeat(501) }] },
+    { ...form, questions: [{ ...one, questionFull: "q".repeat(2001) }] },
   ]) assert.deepEqual(ask({ ...menu, form: bad }), menu, JSON.stringify(bad));
   // No tab line read (a lone question, or a narrow pane that wraps it): the form still comes.
   assert.deepEqual(ask({ id: "0a", options: [{ n: 1, label: "Apple" }], form })?.form, form);

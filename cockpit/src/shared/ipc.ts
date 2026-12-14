@@ -223,6 +223,12 @@ export interface RepoRead {
   sourceLabel: string;
 }
 
+/** A Claude hook waiting on the person (agent/claude-hooks.ts). */
+export type HookCard = { id: string; session: string } & (
+  | { kind: "permission"; tool: string; target: string; /** The tool call's own description. */ why?: string; /** What 항상 허용 adds; absent: no suggestions. */ always?: string }
+  | { kind: "ask"; questions: PhoneAskForm["questions"] });
+export type HookAnswer = { do: "allow" } | { do: "always" } | { do: "deny" } | { do: "answers"; answers: Record<string, string> };
+
 /**
  * Identifies one terminal: a node, optionally scoped to a repository. A
  * folder's plain terminal, opened beside its agent, is a session of its own,
@@ -269,6 +275,7 @@ export type WorkflowItem =
       result?: string;
       resultAt?: number;
       /** The operator stopped the turn here. */ cancelled?: true;
+      /** Launched in the background: it outlives its turn, and comes back as a notification. */ background?: true;
     };
 
 /** One tool call: its kind, the command's first line or a file's name (never a whole path: the phone gets this too), how it ended, and when. */
@@ -294,7 +301,8 @@ export interface SessionWorkflow {
 }
 
 export type SessionWorkflowResult =
-  | { ok: true; workflow: SessionWorkflow }
+  /** `record`: the session's own record file read (its SessionStart named it); absent when the folder's newest was. */
+  | { ok: true; workflow: SessionWorkflow; record?: string }
   | {
       ok: false; reason: "remote_unsupported" | "no_transcript";
       /**
@@ -513,7 +521,10 @@ export interface LlmFound { baseUrl: string; models: string[] }
  */
 export interface PhoneAsk {
   id: string;
+  /** 300 characters at most: a phone app older than questionFull drops an ask with a longer one. */
   question?: string;
+  /** The question whole (2000 at most), only when longer than `question`. */
+  questionFull?: string;
   options: Array<{ n: number; label: string; detail?: string; freeText?: true; checked?: boolean; key?: "enter" | "esc"; keys?: string[] }>;
   tabs?: Array<{ label: string; done: boolean }>;
   tab?: number;
@@ -523,11 +534,12 @@ export interface PhoneAsk {
 
 /**
  * A pending AskUserQuestion as Claude's record has it, sent only while it is the one on screen. `id` is its
- * tool_use id. Four questions at most, four options each; labels at most 120 characters, descriptions 200, questions 500.
+ * tool_use id. Four questions at most, four options each; labels at most 120 characters, descriptions 200, questions 500
+ * (an older phone drops a set with a longer one), each whole in questionFull (2000) when longer.
  */
 export interface PhoneAskForm {
   id: string;
-  questions: Array<{ header: string; question: string; multiSelect: boolean; options: Array<{ label: string; description?: string }> }>;
+  questions: Array<{ header: string; question: string; questionFull?: string; multiSelect: boolean; options: Array<{ label: string; description?: string }> }>;
 }
 
 /** One question's answer from the phone: its options' indexes (0-based), or a single-select's typed words. */
@@ -1154,6 +1166,10 @@ export interface CockpitApi {
   onSessionAccount(handler: (key: string, agent: import("../agent/claude-accounts.ts").AccountAgent, account: string, direct?: string) => void): void;
   /** An AI session's read of a shared folder began (`start`) or ended (`end`, with `ok`). */
   onRepoRead(handler: (read: RepoRead) => void): void;
+  onHookCards(handler: (cards: HookCard[]) => void): void;
+  hookAnswer(id: string, answer: HookAnswer): Promise<boolean>;
+  hookRelease(id: string): void;
+  hookViews(sessions: string[]): void;
   /** A folder's AI moves to its next account; `why` "auth" when its sign-in failed rather than its limit. */
   claudeSwitch(nodeId: string, repoId: string, why?: "limit" | "auth"): Promise<{ resume?: string; account: string } | { none: true }>;
   /** The folder's AI onto the first account in its order not at its limit, the same conversation going on; none when already there. */
@@ -1248,6 +1264,8 @@ export interface CockpitApi {
   /** The phone answered the question set on a session's screen (POST /api/answer): type it there (phone/answer.ts), then replyPhoneAnswer. */
   onPhoneAnswer(handler: (requestId: string, key: string, form: PhoneAskForm, answers: PhoneAnswer[]) => void): void;
   replyPhoneAnswer(requestId: string, result: PhoneAnswerResult): void;
+  /** The question set main read for a session's AskUserQuestion (the phone's form), or none any more: the chat's card shows what a short pane hides. */
+  onAskForm(handler: (key: string, form: PhoneAskForm | undefined) => void): void;
   /**
    * The phone's input for a session (POST /api/input, `pieces` as inputFor made them), typed by the window once the
    * person at its pane is not typing and the screen asks what it asked then: replyPhoneInput "go" once typed (main logs
@@ -1450,6 +1468,10 @@ export const channels = {
   accountAdd: "accounts:add",
   sessionAccount: "accounts:session",
   repoRead: "share:repoRead",
+  hookCards: "hook:cards",
+  hookAnswer: "hook:answer",
+  hookRelease: "hook:release",
+  hookViews: "hook:views",
   accountRename: "accounts:rename",
   accountRemove: "accounts:remove",
   claudeSwitch: "claude:switch",
@@ -1534,6 +1556,7 @@ export const channels = {
   phoneAutoKeep: "phone:auto-keep",
   phoneAnswer: "phone:answer",
   phoneAnswerReply: "phone:answer-reply",
+  askForm: "phone:ask-form",
   phoneInputWait: "phone:input-wait",
   phoneInputReply: "phone:input-reply",
   phoneOpen: "phone:open",

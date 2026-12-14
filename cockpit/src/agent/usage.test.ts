@@ -1,6 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { execFileSync, execSync } from "node:child_process";
+import { execFile, execFileSync, execSync } from "node:child_process";
+import { createServer } from "node:http";
 import { mkdtempSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -13,6 +14,11 @@ import {
   agyUsageFile,
   claudeAskHookCommand,
   claudeAskHookSettings,
+  claudePermissionHookCommand,
+  claudeSessionStartCommand,
+  HOOK_CURL_FILE,
+  HOOK_WAIT_S,
+  hookCurlConfig,
   claudeStatusLineCommand,
   claudeStatusLineSettings,
   claudeUsageFile,
@@ -365,7 +371,7 @@ test("the question hook saves its input owner-only, drops day-old ones, and fail
   assert.deepEqual(hooks, JSON.parse(claudeAskHookSettings).hooks);
   assert.deepEqual(hooks.PreToolUse[0].matcher, "AskUserQuestion");
   assert.equal(hooks.PreToolUse[0].hooks[0].command, claudeAskHookCommand);
-  assert.equal(JSON.parse(statusLineSettings({ command: "printf hud" })).hooks.PreToolUse[0].hooks[0].timeout, 5);
+  assert.equal(JSON.parse(statusLineSettings({ command: "printf hud" })).hooks.PreToolUse[0].hooks[0].timeout, HOOK_WAIT_S + 10);
   const home = mkdtempSync(join(tmpdir(), "lepons-ask-"));
   const run = () => execFileSync("sh", ["-c", claudeAskHookCommand], { input: claudeInput, env: { ...process.env, HOME: home, LEPONS_CLAUDE_ACCOUNT: "" } }).toString();
   try {
@@ -387,6 +393,134 @@ test("the question hook saves its input owner-only, drops day-old ones, and fail
     writeFileSync(join(home, ".lepons"), "");
     assert.equal(run(), "", "no output and exit 0");
   } finally {
+    rmSync(home, { recursive: true, force: true });
+  }
+});
+
+test("settings carry both hooks", () => {
+  const want = (hooks: any) => {
+    assert.equal(hooks.PreToolUse[0].matcher, "AskUserQuestion");
+    assert.deepEqual(hooks.PreToolUse[0].hooks, [{ type: "command", command: claudeAskHookCommand, timeout: HOOK_WAIT_S + 10 }]);
+    assert.equal(hooks.PermissionRequest[0].matcher, undefined);
+    assert.deepEqual(hooks.PermissionRequest[0].hooks, [{ type: "command", command: claudePermissionHookCommand, timeout: HOOK_WAIT_S + 10 }]);
+    assert.deepEqual(hooks.SessionStart, [{ hooks: [{ type: "command", command: claudeSessionStartCommand, timeout: 5 }] }]);
+  };
+  want(JSON.parse(claudeStatusLineSettings).hooks);
+  want(JSON.parse(claudeAskHookSettings).hooks);
+  want(JSON.parse(statusLineSettings({ command: "printf hud" })).hooks);
+});
+
+test("the hook curl file names the share and carries the token", () => {
+  assert.equal(HOOK_CURL_FILE, ".lepons/hook.curl");
+  assert.equal(hookCurlConfig(4567, "tok_-A"), 'url = "http://127.0.0.1:4567/hook"\nheader = "Authorization: Bearer tok_-A"\n');
+});
+
+// Run for real in sh with a temp HOME and a local server, never the real ~/.lepons.
+test("the hooks reach Lepons and fail open", async () => {
+  type Seen = { method?: string; url?: string; session?: unknown; auth?: unknown; body: string };
+  const seen: Seen[] = [];
+  let status = 200;
+  const server = createServer((req, res) => {
+    let body = "";
+    req.on("data", (c) => (body += c));
+    req.on("end", () => {
+      seen.push({ method: req.method, url: req.url, session: req.headers["x-lepons-session"], auth: req.headers.authorization, body });
+      res.statusCode = status;
+      res.end('{"x":1}');
+    });
+  });
+  await new Promise<void>((ok) => server.listen(0, "127.0.0.1", ok));
+  const port = (server.address() as { port: number }).port;
+  const home = mkdtempSync(join(tmpdir(), "lepons-hook-"));
+  const odd = JSON.stringify({ tool_input: { questions: [{ question: "색은 $HOME `id` \"x\"?" }] } });
+  const run = (cmd: string, env: Record<string, string> = {}, input = claudeInput) =>
+    new Promise<string>((ok, bad) => {
+      const child = execFile("sh", ["-c", cmd], { env: { ...process.env, HOME: home, LEPONS_CLAUDE_ACCOUNT: "", ...env } }, (err, out) => (err ? bad(err) : ok(out)));
+      child.stdin!.end(input);
+    });
+  const asks = join(home, ".lepons", "asks");
+  const saved = () => readdirSync(asks).length;
+  try {
+    for (const [cmd, isAsk] of [[claudePermissionHookCommand, false], [claudeAskHookCommand, true]] as const) {
+      const before = isAsk ? (() => { try { return saved(); } catch { return 0; } })() : 0;
+      // no file
+      assert.equal(await run(cmd, { LEPONS_SESSION: "local::a" }), "");
+      if (isAsk) assert.equal(saved(), before + 1, "saved with no hook.curl");
+      mkdirSync(join(home, ".lepons"), { recursive: true });
+      writeFileSync(join(home, HOOK_CURL_FILE), hookCurlConfig(port, "tok_-A"));
+      // no session
+      seen.length = 0;
+      assert.equal(await run(cmd, { LEPONS_SESSION: "" }), "");
+      assert.deepEqual(seen, []);
+      // reached, through a proxy variable that must be ignored
+      const proxy = { HTTP_PROXY: "http://127.0.0.1:9", http_proxy: "http://127.0.0.1:9" };
+      assert.equal(await run(cmd, { LEPONS_SESSION: "local::a", ...proxy }), '{"x":1}');
+      assert.deepEqual(seen.map((s: Seen) => [s.method, s.url, s.session, s.auth, s.body]), [["POST", "/hook", "local::a", "Bearer tok_-A", claudeInput]]);
+      status = 401;
+      assert.equal(await run(cmd, { LEPONS_SESSION: "local::a" }), "");
+      status = 200;
+      writeFileSync(join(home, HOOK_CURL_FILE), hookCurlConfig(1, "tok_-A"));
+      assert.equal(await run(cmd, { LEPONS_SESSION: "local::a" }), "");
+      writeFileSync(join(home, HOOK_CURL_FILE), hookCurlConfig(port, "tok_-A"));
+      // Korean, $ and a backtick survive to the server and to the saved file
+      seen.length = 0;
+      assert.equal(await run(cmd, { LEPONS_SESSION: "local::a" }, odd), '{"x":1}');
+      assert.equal((seen as Seen[])[0]?.body, odd);
+      if (isAsk) {
+        assert.ok(saved() > before, "the question is still saved for the phone");
+        assert.ok(readdirSync(asks).some((n) => readFileSync(join(asks, n), "utf8") === odd), "saved intact");
+      }
+      rmSync(join(home, HOOK_CURL_FILE));
+    }
+  } finally {
+    server.close();
+    rmSync(home, { recursive: true, force: true });
+  }
+});
+
+// Run for real in sh with a temp HOME and a local server, never the real ~/.lepons.
+test("SessionStart hook posts input, session and clock, prints nothing", async () => {
+  type Seen = { url?: string; session?: unknown; at?: unknown; body: string };
+  const seen: Seen[] = [];
+  let status = 200;
+  const server = createServer((req, res) => {
+    let body = "";
+    req.on("data", (c) => (body += c));
+    req.on("end", () => {
+      seen.push({ url: req.url, session: req.headers["x-lepons-session"], at: req.headers["x-lepons-at"], body });
+      res.statusCode = status;
+      res.end('{"x":1}');
+    });
+  });
+  await new Promise<void>((ok) => server.listen(0, "127.0.0.1", ok));
+  const port = (server.address() as { port: number }).port;
+  const home = mkdtempSync(join(tmpdir(), "lepons-start-"));
+  const start = JSON.stringify({ hook_event_name: "SessionStart", source: "startup", session_id: "s", transcript_path: "/h/.claude/projects/-w/s.jsonl", cwd: "/w" });
+  const run = (env: Record<string, string>) =>
+    new Promise<string>((ok, bad) => {
+      const child = execFile("sh", ["-c", claudeSessionStartCommand], { env: { ...process.env, HOME: home, ...env } }, (err, out) => (err ? bad(err) : ok(out)));
+      child.stdin!.end(start);
+    });
+  try {
+    // no hook.curl
+    assert.equal(await run({ LEPONS_SESSION: "local::a" }), "");
+    mkdirSync(join(home, ".lepons"), { recursive: true });
+    writeFileSync(join(home, HOOK_CURL_FILE), hookCurlConfig(port, "tok_-A"));
+    // reached, answer swallowed
+    assert.equal(await run({ LEPONS_SESSION: "local::a" }), "");
+    assert.deepEqual(seen.map((s) => [s.url, s.session, s.body]), [["/hook", "local::a", start]]);
+    assert.match(String(seen[0]!.at), /^\d{9,11}$/);
+    // no session
+    seen.length = 0;
+    assert.equal(await run({ LEPONS_SESSION: "" }), "");
+    assert.deepEqual(seen, []);
+    status = 500;
+    assert.equal(await run({ LEPONS_SESSION: "local::a" }), "");
+    status = 200;
+    writeFileSync(join(home, HOOK_CURL_FILE), hookCurlConfig(1, "tok_-A"));
+    assert.equal(await run({ LEPONS_SESSION: "local::a" }), "");
+  } finally {
+    server.close();
     rmSync(home, { recursive: true, force: true });
   }
 });

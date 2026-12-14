@@ -126,11 +126,16 @@ export function remoteRolloutListScript(repoPath: string): string {
 /** One rollout's tail by the path a listing gave; undefined for any other path. */
 export async function codexRolloutTail(path: string, home = homedir()): Promise<string | undefined> {
   if (!path.startsWith(join(home, ".codex", "sessions")) || path.includes("..")) return undefined;
+  return fileTail(path);
+}
+
+/** A file's last `bytes`, wherever it is; undefined when it cannot be read. */
+export async function fileTail(path: string, bytes = tailBytes): Promise<string | undefined> {
   const handle = await open(path, "r").catch(() => undefined);
   if (!handle) return undefined;
   try {
     const { size } = await handle.stat();
-    const start = Math.max(0, size - tailBytes);
+    const start = Math.max(0, size - bytes);
     const tail = Buffer.alloc(size - start);
     await handle.read(tail, 0, tail.length, start);
     return tail.toString("utf8");
@@ -467,10 +472,25 @@ export function earlierOnly(workflow: SessionWorkflow, before: number | undefine
   return before === undefined ? workflow : { ...workflow, events: workflow.events.filter((event) => event.at < before), more: false };
 }
 
+/** Subagents with no result that began before `since` (the session's last start): they went with it. */
+export function endedBy(events: WorkflowItem[], since: number | undefined): WorkflowItem[] {
+  if (since === undefined) return events;
+  return events.map((event) => event.kind === "subagent" && event.result === undefined && event.at < since ? { ...event, cancelled: true as const } : event);
+}
+
 /** The recent story, with the prompt it answers even when the turn has run past it: the goal is read off that prompt. */
-/** The newest `keep` events, and the last prompt before them when none of them is one. */
+/**
+ * The newest `keep` events, and the last prompt before them when none of them is one. A subagent still without a
+ * result that started before them pulls their start back to it, so a chat opened now still has it (a background one
+ * outlives many events). Back to it, not put in front alone: the chat takes a read's first event as where its stretch
+ * starts (mergeEvents, the "older" read), and would lose what lies between.
+ */
+// ponytail: back 5 windows at most; an older open one (its session gone without word) is left out of a new view.
 export function recentEvents(events: WorkflowItem[], keep = 80): WorkflowItem[] {
-  const kept = events.slice(-keep);
+  const start = Math.max(0, events.length - keep);
+  const floor = Math.max(0, events.length - keep * 5);
+  const open = events.findIndex((event, index) => index >= floor && index < start && event.kind === "subagent" && event.result === undefined && !event.cancelled);
+  const kept = events.slice(open === -1 ? start : open);
   const asked = kept.some((event) => event.kind === "prompt") ? undefined : events.findLast((event) => event.kind === "prompt");
   return asked ? [asked, ...kept] : kept;
 }
@@ -546,8 +566,8 @@ function actionSteps(item: Record<string, unknown>, labels: string[], at: number
  * kept only when Codex stored them readable -- it often stores them
  * encrypted -- and it carries no result text, only whether it finished.
  */
-/** `full`: prompts and replies whole, as parseTranscript's. */
-export function parseCodexRollout(jsonl: string, full = false): SessionWorkflow {
+/** `full`: prompts and replies whole, as parseTranscript's. `since`: the session's last start (endedBy). */
+export function parseCodexRollout(jsonl: string, full = false, since?: number): SessionWorkflow {
   const limit = (max: number) => (full ? 20_000 : max);
   const events: WorkflowItem[] = [];
   const subagents = new Map<string, WorkflowItem & { kind: "subagent" }>();
@@ -670,7 +690,7 @@ export function parseCodexRollout(jsonl: string, full = false): SessionWorkflow 
     }
   }
   flushActions();
-  return { ...(model === undefined ? {} : { model }), events: recentEvents(events) };
+  return { ...(model === undefined ? {} : { model }), events: recentEvents(endedBy(events, since)) };
 }
 
 /**

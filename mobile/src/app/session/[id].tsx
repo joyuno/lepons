@@ -31,6 +31,7 @@ import { isFresh } from "@/phone/motion";
 import { CHAT_PAGE, chatKeys, flowPoller, recentChat } from "@/phone/recent-chat";
 import { toolDoing, toolLabels } from "@/phone/tool-labels";
 import { replyBlocks, replyRuns, typedEvents } from "@/phone/reply";
+import { cursorOnSubmit } from "@/phone/submit-row";
 import { menuFrom, menuQuestion, menuTabs, type MenuOption, type MenuTab } from "@/phone/menu";
 import { statusFrom } from "@/phone/status";
 import { termLines, type TermRun } from "@/phone/term-lines";
@@ -49,6 +50,13 @@ type Attached = Picked & { key: number; path?: string; failed?: string };
  */
 const attachedBySession = new Map<string, Attached[]>();
 let attachedKey = 0;
+/**
+ * Each session's question set last sent from here: its id, kept while its screen is away so one coming back does not
+ * ask it again, and the PC's menu then on screen (`ask`) with when the PC said it was typed (`at`).
+ */
+const sentFormBySession = new Map<string, { form: string; ask?: string; at: number }>();
+/** How long after a set is typed the menu the PC read before it may still be the old screen, not a question. */
+const SENT_STALE_MS = 5000;
 /** When a chat in memory was last received, by "pc/session": read from disk, or the PC's last answer for it. */
 const receivedAt = new Map<string, number>();
 /** Opens a file path the agent printed (open-file.ts openPrinted), or a folder in the files tab; the chat's, so a tap on one goes there. */
@@ -92,6 +100,7 @@ export default function SessionScreen() {
   const [menu, setMenu] = useState<MenuOption[]>([]);
   const [question, setQuestion] = useState<string | undefined>();
   const [tabs, setTabs] = useState<MenuTab[] | undefined>();
+  const [atSubmit, setAtSubmit] = useState(false);
   const [statusLine, setStatusLine] = useState("");
   const [limit, setLimit] = useState<string | undefined>();
   // Asked open from the phone: "opening" until it reaches the list, and said plainly if it never does.
@@ -251,6 +260,7 @@ export default function SessionScreen() {
       const next = (menuFrom(lines) ?? []).filter((option) => option.n <= 9);
       setMenu((old) => (JSON.stringify(old) === JSON.stringify(next) ? old : next));
       setQuestion(next.length ? menuQuestion(lines) : undefined);
+      setAtSubmit(next.some((option) => option.checked !== undefined) && cursorOnSubmit(lines));
       const nextTabs = next.length ? menuTabs(lines) : undefined;
       setTabs((old) => (JSON.stringify(old) === JSON.stringify(nextTabs) ? old : nextTabs));
       setStatusLine(statusFrom(lines.slice(-term.rows)) ?? "");
@@ -364,8 +374,8 @@ export default function SessionScreen() {
         {sub === "docs" ? <DocsView key={id} id={id} root={session?.folder} start={docsAt} list={list} request={c.request} canAsk={c.canAsk} /> : null}
         {/* The menu as the PC read it, when it sends one (cockpit/src/phone/ask.ts); this phone's own reading of the screen otherwise. */}
         {sub === "chat" && session ? (
-          <Composer key={`composer-${id}`} id={id} session={session}
-            menu={session.ask ? session.ask.options : menu} tabs={session.ask ? session.ask.tabs : tabs} question={session.ask ? session.ask.question : question} tab={session.ask?.tab}
+          <Composer key={`composer-${id}`} id={id} session={session} atSubmit={atSubmit}
+            menu={session.ask ? session.ask.options : menu} tabs={session.ask ? session.ask.tabs : tabs} question={session.ask ? session.ask.questionFull ?? session.ask.question : question} tab={session.ask?.tab}
             list={list} after={flow?.events.at(-1)?.at ?? 0} onSent={askSoon} />
         ) : null}
       </KeyboardAvoidingView>
@@ -1177,14 +1187,17 @@ function TabStrip({ tabs, here, go, off = false }: { tabs: ReadonlyArray<{ label
                 tabBoxes.current[i] = { x, width };
               }}
               onPress={() => go(i)}
-              style={({ pressed }) => ({
-                height: 26, justifyContent: "center", paddingHorizontal: space.sm, borderRadius: radius.sm, borderCurve: "continuous",
-                borderWidth: 1, borderColor: shown ? p.link : "transparent", backgroundColor: shown ? p.raise : "transparent", opacity: off && !shown ? 0.5 : pressed ? 0.6 : 1,
-              })}
+              // A 40-point target; the pill drawn in it stays 26 high.
+              style={({ pressed }) => ({ height: 40, justifyContent: "center", opacity: off && !shown ? 0.5 : pressed ? 0.6 : 1 })}
             >
+              <View style={{
+                height: 26, justifyContent: "center", paddingHorizontal: space.sm, borderRadius: radius.sm, borderCurve: "continuous",
+                borderWidth: 1, borderColor: shown ? p.link : "transparent", backgroundColor: shown ? p.raise : "transparent",
+              }}>
               <Text numberOfLines={1} style={[s.text, shown && font.semibold, { maxWidth: 140, fontSize: size.caption, color: shown ? p.text : one.done ? p.go : p.muted }]}>
                 {`${one.done ? "✓ " : ""}${i === tabs.length - 1 && /^submit$/i.test(one.label) ? t.menuSubmitTab : one.label}`}
               </Text>
+              </View>
             </Pressable>
           );
         })}
@@ -1260,7 +1273,7 @@ function AskForm({ form, session, onBusy, onSent, onOldPc }: {
   const sep = { borderTopWidth: 1, borderTopColor: p.line } as const;
   const arrow = (by: number) => (
     <Pressable accessibilityRole="button" accessibilityLabel={by < 0 ? t.menuPrev : t.menuNext} onPress={() => go(here + by)} hitSlop={6}
-      style={({ pressed }) => ({ width: 36, height: 32, alignItems: "center", justifyContent: "center", borderRadius: radius.sm, opacity: pressed ? 0.5 : 1 })}>
+      style={({ pressed }) => ({ width: 40, height: 40, alignItems: "center", justifyContent: "center", borderRadius: radius.sm, opacity: pressed ? 0.5 : 1 })}>
       <SymbolView name={by < 0 ? { ios: "chevron.left", android: "chevron_left" } : { ios: "chevron.right", android: "chevron_right" }} tintColor={p.link} size={16} />
     </Pressable>
   );
@@ -1288,7 +1301,7 @@ function AskForm({ form, session, onBusy, onSent, onOldPc }: {
           {arrow(1)}
         </View>
         <ScrollView style={[sep, { maxHeight: Math.round(windowHeight * 0.45), flexShrink: 1 }]} keyboardShouldPersistTaps="handled" nestedScrollEnabled>
-          <Text style={[s.text, font.semibold, { paddingHorizontal: space.lg, paddingTop: space.md, paddingBottom: space.sm }]}>{question.question}</Text>
+          <Text style={[s.text, font.semibold, { paddingHorizontal: space.lg, paddingTop: space.md, paddingBottom: space.sm }]}>{question.questionFull ?? question.question}</Text>
           {question.options.map((option, i) => row(String(i), answer?.picks.includes(i) ?? false, String(i + 1), option.label, option.description, () => choose(i)))}
           {question.multiSelect ? null : row("text", typing, String(question.options.length + 1), `✎ ${t.freeText}`, undefined, () => setAnswer({ picks: [], text: answer?.text ?? "" }))}
           {typing ? (
@@ -1311,7 +1324,7 @@ function AskForm({ form, session, onBusy, onSent, onOldPc }: {
             {note || (busy ? t.formSending : left > 0 ? t.formLeft.replace("{n}", String(left)) : "")}
           </Text>
           <Pressable accessibilityRole="button" accessibilityState={{ disabled: left > 0 || busy || !c.canAsk, busy }} disabled={left > 0 || busy || !c.canAsk} onPress={() => void submit()}
-            style={({ pressed }) => ({ minHeight: 36, minWidth: 72, paddingHorizontal: space.lg, borderRadius: radius.lg, borderCurve: "continuous", backgroundColor: p.ink, alignItems: "center", justifyContent: "center", opacity: left > 0 || !c.canAsk ? 0.4 : pressed || busy ? 0.7 : 1 })}>
+            style={({ pressed }) => ({ minHeight: 44, minWidth: 72, paddingHorizontal: space.lg, borderRadius: radius.lg, borderCurve: "continuous", backgroundColor: p.ink, alignItems: "center", justifyContent: "center", opacity: left > 0 || !c.canAsk ? 0.4 : pressed || busy ? 0.7 : 1 })}>
             {busy ? <ActivityIndicator size="small" color={p.onInk} accessibilityLabel={t.loading} /> : <Text style={[font.semibold, { color: p.onInk, fontSize: size.callout }]}>{t.send}</Text>}
           </Pressable>
         </View>
@@ -1320,7 +1333,7 @@ function AskForm({ form, session, onBusy, onSent, onOldPc }: {
   );
 }
 
-function Composer({ id, session, menu, tabs, question, tab, list, after, onSent }: { id: string; session: PhoneSessionView; menu: MenuOption[]; tabs: MenuTab[] | undefined; question: string | undefined; tab?: number; list: ReturnType<typeof folderLister>; after: number; onSent(): void }) {
+function Composer({ id, session, atSubmit, menu, tabs, question, tab, list, after, onSent }: { id: string; session: PhoneSessionView; atSubmit: boolean; menu: MenuOption[]; tabs: MenuTab[] | undefined; question: string | undefined; tab?: number; list: ReturnType<typeof folderLister>; after: number; onSent(): void }) {
   const c = useConnection();
   const { c: p, s } = useSessionTheme();
   const [text, setText] = useState(() => sends.box(id));
@@ -1354,16 +1367,35 @@ function Composer({ id, session, menu, tabs, question, tab, list, after, onSent 
   }, [reviewing, tabsKey]);
   const here = tab ?? tabAt;
   // A whole question set the PC read from Claude's record: answered here and sent once (AskForm), the only card
-  // while it is on screen. Kept while on its way (the screen under it changes as the PC types); once typed, neither
-  // card shows that set again, so its review never lingers on the phone after the PC submitted it.
+  // while it is on screen. Kept while on its way (the screen under it changes as the PC types); once typed, its form
+  // never shows again, and for a few seconds neither card does while the PC still sends the menu it read before, so
+  // its review does not linger. A menu still there after that, or another, is shown.
   const [sendingForm, setSendingForm] = useState<NonNullable<PhoneSessionView["ask"]>["form"]>();
-  const [sentForm, setSentForm] = useState<string>();
+  const [sent, setSent] = useState(() => sentFormBySession.get(id));
+  const [hiding, setHiding] = useState(() => (sentFormBySession.get(id)?.at ?? -Infinity) + SENT_STALE_MS > Date.now());
+  const setSentForm = (formId: string) => {
+    const next = { form: formId, ask: session.ask?.id, at: Date.now() };
+    sentFormBySession.set(id, next);
+    setSent(next);
+    setHiding(true);
+  };
+  useEffect(() => {
+    if (!hiding || !sent) return;
+    const timer = setTimeout(() => setHiding(false), Math.max(0, sent.at + SENT_STALE_MS - Date.now()));
+    return () => clearTimeout(timer);
+  }, [hiding, sent]);
   const [oldPcForm, setOldPcForm] = useState<string>();
   const form = sendingForm ?? (session.ask?.form?.id === oldPcForm ? undefined : session.ask?.form);
-  const formDone = form !== undefined && form.id === sentForm;
+  const formDone = form !== undefined && form.id === sent?.form;
+  const stale = hiding && session.ask !== undefined && session.ask.id === sent?.ask;
   /** Moves `by` questions: Tab forward; back, Left in Claude's ("Tab/Arrow keys to navigate"), Shift+Tab in OpenCode's. */
   const step = async (by: number) => {
     const back = session.agentName === "OpenCode" ? "backtab" : "left";
+    // 2.1.345: Tab only moves the cursor onto Submit; Enter there sends. Only when the screen just read shows it so.
+    if (by === 1 && atSubmit) {
+      await send({ key: "enter" });
+      return;
+    }
     for (let i = 0; i < Math.abs(by); i++) {
       if ((await send({ key: by < 0 ? back : "tab" })) !== undefined) return;
       setTabAt((at) => Math.max(0, Math.min(at + Math.sign(by), (tabs?.length ?? 1) - 1)));
@@ -1614,7 +1646,7 @@ function Composer({ id, session, menu, tabs, question, tab, list, after, onSent 
   const arrow = (back: boolean) => (
     <Pressable accessibilityRole="button" accessibilityLabel={back ? t.menuPrev : t.menuNext} accessibilityState={{ disabled: offline }} disabled={offline}
       onPress={() => void step(back ? -1 : 1)} hitSlop={6}
-      style={({ pressed }) => ({ width: 36, height: 32, alignItems: "center", justifyContent: "center", borderRadius: radius.sm, opacity: offline || pressed ? 0.5 : 1 })}>
+      style={({ pressed }) => ({ width: 40, height: 40, alignItems: "center", justifyContent: "center", borderRadius: radius.sm, opacity: offline || pressed ? 0.5 : 1 })}>
       <SymbolView name={back ? { ios: "chevron.left", android: "chevron_left" } : { ios: "chevron.right", android: "chevron_right" }} tintColor={p.link} size={16} />
     </Pressable>
   );
@@ -1622,12 +1654,14 @@ function Composer({ id, session, menu, tabs, question, tab, list, after, onSent 
     // The menu gives way first when the keyboard leaves little room: its choices scroll in what is left, and the
     // question, the way between questions and the text field stay in view.
     <View style={{ flexShrink: 1 }}>
-      {formDone ? null : answerable && form ? (
+      {stale ? null : answerable && form && !formDone ? (
         <AskForm key={form.id} form={form} session={id} onBusy={setSendingForm} onSent={() => setSentForm(form.id)} onOldPc={() => setOldPcForm(form.id)} />
       ) : answerable && options.length > 0 ? (
         <View style={{ flexShrink: 1, minHeight: 0, paddingHorizontal: space.xl, paddingBottom: space.md }}>
           <View style={[s.card, { flexShrink: 1, minHeight: 0, padding: 0, gap: 0, overflow: "hidden" }]}>
-            {/* The question is the fold: folded, one line stays and the chat above can be read and scrolled. */}
+            {/* The question is the fold: folded, one line stays and the chat above can be read and scrolled. Open, all of
+                it, scrolled within a quarter of the screen when long. */}
+            <ScrollView style={{ flexGrow: 0, maxHeight: Math.round(windowHeight * 0.25) }} keyboardShouldPersistTaps="handled" nestedScrollEnabled>
             <Pressable
               accessibilityRole="button"
               accessibilityState={{ expanded: !folded }}
@@ -1635,10 +1669,11 @@ function Composer({ id, session, menu, tabs, question, tab, list, after, onSent 
               onPress={() => setFolded((was) => !was)}
               style={({ pressed }) => [{ flexDirection: "row", alignItems: "center", gap: space.sm, minHeight: 44, paddingHorizontal: space.lg, paddingVertical: space.md }, pressed && { backgroundColor: p.raise }]}
             >
-              <Text style={[s.text, font.semibold, { flex: 1 }]} numberOfLines={folded ? 1 : 4}>{question ?? t.menuAsks}</Text>
+              <Text style={[s.text, font.semibold, { flex: 1 }]} numberOfLines={folded ? 1 : undefined}>{question ?? t.menuAsks}</Text>
               <Text style={[s.dim, { fontSize: size.caption }]}>{folded ? t.menuShow.replace("{n}", String(options.length)) : t.menuHide}</Text>
               <SymbolView name={folded ? { ios: "chevron.up", android: "expand_less" } : { ios: "chevron.down", android: "expand_more" }} tintColor={p.muted} size={16} />
             </Pressable>
+            </ScrollView>
             {!folded && (tabs || multi) && !typingAnswer ? (
               // One of several questions, as Claude draws them ("←  ☒ Color  ☐ Size  ✔ Submit  →"): the arrows go to the one
               // before or after, a tab goes to that one, and the one on screen and the answered ones are marked. The tabs

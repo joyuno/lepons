@@ -8,7 +8,7 @@ import { DatabaseSync } from "node:sqlite";
 import { zstdCompressSync } from "node:zlib";
 
 import { findGitBash } from "../main/allow-ssh.ts";
-import { codexItemsFromDb, codexModelList, codexRecordFromDb, cwdNeedle, earlierOnly, headBytes, latestCodexRollout, outputOf, parseCodexRollout, remoteCodexRecord, remoteRolloutListScript, remoteRolloutScript, rolloutId } from "./codex.ts";
+import { codexItemsFromDb, codexModelList, codexRecordFromDb, cwdNeedle, earlierOnly, endedBy, headBytes, latestCodexRollout, outputOf, parseCodexRollout, recentEvents, remoteCodexRecord, remoteRolloutListScript, remoteRolloutScript, rolloutId } from "./codex.ts";
 import { remoteCodexPastScript } from "./past.ts";
 import { OUTPUT_MARK } from "./held-record.ts";
 
@@ -244,6 +244,19 @@ test("asked for older events, a record read only from its end gives those it hol
   const workflow = { events: [{ kind: "prompt" as const, at: 1, text: "a" }, { kind: "prompt" as const, at: 5, text: "b" }] };
   assert.deepEqual(earlierOnly(workflow, 5), { events: [{ kind: "prompt", at: 1, text: "a" }], more: false });
   assert.equal(earlierOnly(workflow, undefined), workflow);
+});
+
+test("a subagent still running from before the newest events reaches a chat opened now, with all that came after it", () => {
+  const notes = (from: number, n: number) => Array.from({ length: n }, (_, i) => ({ kind: "note" as const, at: from + i, text: `n${from + i}` }));
+  const sub = (at: number, extra: object = {}) => ({ kind: "subagent" as const, at, description: "scan", instructions: "", ...extra });
+  const go = { kind: "prompt" as const, at: 1, text: "go" };
+  const open = [go, sub(2, { background: true }), ...notes(3, 100)];
+  assert.deepEqual(recentEvents(open).slice(0, 3).map((event) => event.at), [1, 2, 3], "back to it, nothing between left out");
+  assert.equal(recentEvents(open).length, 102);
+  const done = [go, sub(2, { result: "ok", resultAt: 90 }), ...notes(3, 100)];
+  assert.deepEqual(recentEvents(done).slice(0, 2).map((event) => event.at), [1, 23], "finished: the newest 80 and their prompt");
+  assert.equal(recentEvents([go, sub(2, { cancelled: true }), ...notes(3, 100)]).length, 81, "stopped");
+  assert.equal(recentEvents([go, sub(2), ...notes(3, 500)]).length, 81, "too far back: left out");
 });
 
 // Codex 0.169+: a session's items in ~/.codex/thread_history_1.sqlite, its rollout a head alone (fixtures/codex-history.json).
@@ -535,4 +548,16 @@ test("Lepons MCP calls keep the generic MCP label, whichever tool", () => {
   ].join("\n");
   const action = parseCodexRollout(jsonl).events[0];
   assert.deepEqual(action?.kind === "action" && action.labels, ["MCP lepons.read_file", "MCP lepons.list_repos"]);
+});
+
+const sub = (at: number, more = {}) => ({ kind: "subagent" as const, at, description: "d", instructions: "", ...more });
+test("subagents begun before the session's last start are stopped; later or finished ones are not", () => {
+  const out = endedBy([sub(1, { background: true }), sub(2, { result: "ok" }), sub(5, { background: true })], 3);
+  assert.deepEqual(out.map((e) => (e as { cancelled?: true }).cancelled), [true, undefined, undefined]);
+  assert.deepEqual(endedBy([sub(1)], undefined), [sub(1)]);
+});
+test("ended subagents do not pull the window back", () => {
+  const events = [sub(1, { background: true }), ...Array.from({ length: 100 }, (_, i) => ({ kind: "note" as const, at: 10 + i, text: "n" }))];
+  assert.equal(recentEvents(endedBy(events, 5))[0]!.at, 30);
+  assert.equal(recentEvents(events)[0]!.at, 1);   // unchanged without a start
 });

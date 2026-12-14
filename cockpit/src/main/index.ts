@@ -75,7 +75,10 @@ import { currentLocale, dictionaries, setLocale, isLocale, t, formatDate, inEngl
 import { startMcpEndpoint, type McpEndpoint } from "../mcp/http.ts";
 import { startRepoBridge, type RepoBridge } from "../mcp/bridge.ts";
 import { readRelay } from "../mcp/read-relay.ts";
-import { SESSION_HEADER, SESSION_VARIABLE } from "../mcp/caller.ts";
+import { callerSession, SESSION_HEADER, SESSION_VARIABLE } from "../mcp/caller.ts";
+import { CODEX_START_CMD, CODEX_START_SH, codexStartFlag, codexStartScript, newTalkRead, recordAfter, recordFits, type SessionRecord } from "../agent/session-start.ts";
+import { hookHolds } from "./hook-holds.ts";
+import { RELEASE } from "../agent/claude-hooks.ts";
 import { OutputRing } from "../phone/screen.ts";
 import { usageSummary } from "../phone/server.ts";
 import {
@@ -153,6 +156,7 @@ import {
   type TerminalMenuMore,
   type DesktopBarView,
   type DesktopState,
+  type HookAnswer,
 } from "../shared/ipc.ts";
 import { heldPictures, parseTranscript, projectSlug, transcriptDir, transcriptId } from "../workflow/transcript.ts";
 import { startLlmHost, type LlmHost, type LlmLaunch } from "./llm-host.ts";
@@ -160,7 +164,7 @@ import { readLidAwake, setLidAwake } from "./lid-awake.ts";
 import { LLM_KEY_ENV } from "../agent/local-llm.ts";
 import { afterDraftMark, badgeCount, cleanDraft, commitChanges, createBranch, deleteBranch, discardFile, DRAFT_MARK, draftInput, draftLine, draftPrompt, draftSet, fetchOnce, LIST_CAP, localRead, PANEL_FLAGS, pullChanges, pushChanges, readAsGit, readAuthor, readBranches, readChanges, readWorktrees, remoteRead, setAuthor, switchBranch, type GitRead } from "./git-panel.ts";
 import { addWorktree, goneWorktrees, localHost, mergeWorktree, movedTranscript, pendingWork, remoteHost, removeWorktree, startRepo, within, type WorktreeHost } from "./worktree.ts";
-import { codexModelList, codexRecordFromDb, earlierOnly, parseCodexRollout, recentEvents, remoteCodexRecord, rolloutId } from "../workflow/codex.ts";
+import { codexModelList, codexRecordFromDb, earlierOnly, endedBy, parseCodexRollout, recentEvents, remoteCodexRecord, rolloutId } from "../workflow/codex.ts";
 import { answerOfRun, recordsBefore } from "./bot-answer.ts";
 import { PHONE_EVENTS } from "../phone/contract.ts";
 import { parseOpencodeExport } from "../workflow/opencode.ts";
@@ -169,7 +173,7 @@ import { accountAfterLogin, ACCOUNT_TAG_ENV, CONFIG_ENV, DEFAULT_LOGIN, firstRea
 import { readTurn } from "../workflow/turn.ts";
 import { isTerminalReport, type TurnEnd } from "../shared/status.ts";
 import { dropFolder } from "../shared/term-paths.ts";
-import { accountOfUsageFile, agySettingsFile, agyStatusLineWith, agyUsageFile, asStatusLineInput, claudeAskHookSettings, claudeStatusLineSettings, claudeUsageFile, localUsage, movedReadings, newerReading, newestUsage, parseUsageCommand, UsageGate, OWN_SETTINGS, ownStatusLine, readRemoteUsage, remoteStatusLineFile, remoteUsageScript, splitRemoteUsage, statusLineIn, statusLineSettings, type StatusLine, type Usage } from "../agent/usage.ts";
+import { accountOfUsageFile, agySettingsFile, agyStatusLineWith, agyUsageFile, asStatusLineInput, claudeAskHookSettings, claudeStatusLineSettings, claudeUsageFile, HOOK_CURL_FILE, hookCurlConfig, localUsage, movedReadings, newerReading, newestUsage, parseUsageCommand, UsageGate, OWN_SETTINGS, ownStatusLine, readRemoteUsage, remoteStatusLineFile, remoteUsageScript, splitRemoteUsage, statusLineIn, statusLineSettings, type StatusLine, type Usage } from "../agent/usage.ts";
 import { collectTokenStats, type TokenStats } from "../agent/token-stats.ts";
 import { mergeTokenStats, remoteTokenStats, remoteUsageCommand } from "../agent/remote-token-stats.ts";
 import { codexWatchList, TranscriptWatchers, watchRemoteRecord, type TranscriptTarget, type WatchHandle } from "./transcript-watch.ts";
@@ -305,6 +309,14 @@ function appDialog(window: BrowserWindow | undefined, options: Electron.MessageB
   });
 }
 
+/** Claude hook requests (permission dialogs, questions) held open until the window answers them. */
+const hookCards = hookHolds({
+  changed: (cards) => { if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send(channels.hookCards, cards); },
+  idleSeconds: () => powerMonitor.getSystemIdleTime(),
+  every: (run, ms) => void setInterval(run, ms).unref(),
+  newId: () => randomUUID(),
+});
+
 /**
  * An AI's schedule request, asked in the app's own editable dialog
  * (renderer/approval.ts), one at a time. No window is no answer; a page still
@@ -396,6 +408,10 @@ const survivesDisconnect = new Set<string>();
  * it belonged to the Codex session on screen.
  */
 const sessionExecutor = new Map<string, Executor>();
+/** Each session's own record file and last start, from its CLI's SessionStart hook; none means the folder's newest. */
+const sessionRecords = new Map<string, SessionRecord>();
+/** When each session was launched into a new conversation, and whether on another PC, until its own record or talk is read (newTalkRead). */
+const newTalks = new Map<string, { at: number; remote: boolean }>();
 /** When each session's AI was first opened in this run (a reconnect of the same AI keeps it): what a handoff may remember (keepLeft). */
 const sessionOpenedAt = new Map<string, { agent: Executor; at: number }>();
 /** Sessions whose AI has gone from a terminal that is still up; see session/agent-life.ts. */
@@ -985,8 +1001,13 @@ function launchLine(
   const spec = agentSpec(node.agent);
   const llm = node.agent === "opencode" ? llmLaunches.get(scope) : isAccountAgent(node.agent) && !plain ? accountLaunches.get(scope) : undefined;
   const model = node.agent === "codex" ? modelLaunches.get(scope) : undefined;
+  // Codex's SessionStart hook (ensureRegistered puts its script beside hook.curl, so only with a share). A node's home
+  // not known, or a Windows one: none, and the chat reads the newest record as before.
+  const home = (node.kind === "local" ? homedir().replaceAll("\\", "/") : node.home).replace(/\/+$/, "");
+  const start = (shell: "posix" | "cmd") =>
+    node.agent === "codex" && shares.has(node.id) && (node.kind === "local" || home.startsWith("/")) ? codexStartFlag(home, shell) : "";
   // The deny flag must stay last: Claude's --disallowedTools is variadic and would swallow any positional argument after it.
-  const extra = (shell: "posix" | "cmd") => [usageFlag(node, shell), llm?.flags ?? "", model ? `-m ${model}` : "", botDenyFlag(spec, shell, bot)].filter((flag) => flag !== "").join(" ");
+  const extra = (shell: "posix" | "cmd") => [usageFlag(node, shell), llm?.flags ?? "", model ? `-m ${model}` : "", start(shell), botDenyFlag(spec, shell, bot)].filter((flag) => flag !== "").join(" ");
   // Only a session that is started runs this: one reattached in tmux keeps
   // its own conversation, which is the better answer anyway. `wrap` is what
   // each launch needs on its way out -- an environment, on the remote nodes.
@@ -1315,6 +1336,16 @@ async function ensureRegistered(nodeId: string): Promise<void> {
     const dir = `${node.home.replace(/\/+$/, "")}/.lepons`;
     await machineOf(node).makeDirs(dir).catch(() => undefined);
     tokenFailed = !(await machineOf(node).overwrite(`${dir}/share.token`, share.endpoint.token).catch(() => ({ ok: false }))).ok;
+  }
+  // The address and token the Claude hooks post to (hookCurlConfig); no file, no card, and the hooks stay silent.
+  const hookPort = node.kind === "local" ? share.endpoint.port : share.tunnel?.remotePort;
+  if (hookPort !== undefined) {
+    const home = (node.kind === "local" ? homedir().replaceAll("\\", "/") : node.home).replace(/\/+$/, "");
+    await machineOf(node).makeDirs(`${home}/.lepons`).catch(() => undefined);
+    await machineOf(node).overwrite(`${home}/${HOOK_CURL_FILE}`, hookCurlConfig(hookPort, share.endpoint.token)).catch(() => undefined);
+    // Codex's SessionStart hook posts through that file too (codexStartFlag names the script).
+    const shell = node.kind === "local" && process.platform === "win32" ? "cmd" : "posix";
+    await machineOf(node).overwrite(`${home}/${shell === "cmd" ? CODEX_START_CMD : CODEX_START_SH}`, codexStartScript(shell)).catch(() => undefined);
   }
   if (!registered.ok) registrationErrors.set(nodeId, registered.detail);
   else if (tokenFailed) registrationErrors.set(nodeId, t("err.registerFailed"));
@@ -2967,23 +2998,31 @@ app.whenReady().then(() => {
     if (format === null) return { ok: false, reason: "no_transcript" };
     // A bot's own record, or a person's: never the other's newer one in the same folder.
     const owner = bot === undefined ? undefined : botNameOf(nodeId, repoId, bot) ?? bot;
+    // This session's own record and last start, from its SessionStart; a handoff reading another AI's never uses it,
+    // nor one another AI of the key reported (recordFits).
+    const key = sessionKey(nodeId, repoId, false, bot);
+    const reported = as === undefined || as === sessionExecutor.get(key) ? sessionRecords.get(key) : undefined;
+    const own = reported?.path === undefined || recordFits(format, reported.path) ? reported : undefined;
+    // Its own record read: the talk is its own, older or not.
+    if (own?.path !== undefined) newTalks.delete(key);
+    const ownRecord = own?.path === undefined ? {} : { record: own.path };
     if (format === "opencode") {
       const exported = await machineOf(node).record("opencode", repo.path);
       if (!exported) return { ok: false, reason: "no_transcript" };
       return { ok: true, workflow: earlierOnly(parseOpencodeExport(exported, full), before) };
     }
     if (format === "codex") {
-      const rollout = await machineOf(node).record("codex", repo.path, owner);
+      const rollout = await machineOf(node).record("codex", repo.path, owner, own?.path);
       if (!rollout) return { ok: false, reason: "no_transcript", ...(node.kind === "ssh" ? { why: "missing" as const } : {}) };
       // Codex 0.169+ keeps the items in its history database: read here, or on the node by its own sqlite3 or python3.
       const fromDb = node.kind === "local" ? await codexRecordFromDb(rollout)
         : await remoteCodexRecord(rollout, `${nodeId}::${repo.path}`, async (script) => (await sharedRun.run(node.id, sshOptions(node), script)) ?? runRemote(sshOptions(node), script));
       if (fromDb === "no_reader") return { ok: false, reason: "no_transcript", why: "no_reader" };
       const record = fromDb ?? rollout;
-      const workflow = parseCodexRollout(record, full);
+      const workflow = parseCodexRollout(record, full, own?.at);
       // The database holds the items only: the model is named in the rollout's own settings lines.
       const model = workflow.model ?? (record === rollout ? undefined : parseCodexRollout(rollout).model);
-      return { ok: true, workflow: earlierOnly({ ...workflow, ...(model === undefined ? {} : { model }) }, before) };
+      return { ok: true, workflow: earlierOnly({ ...workflow, ...(model === undefined ? {} : { model }) }, before), ...ownRecord };
     }
     // Over SSH the record is read from its end only as far back as these events need: often MBs of tool output each.
     const machine = machineOf(node);
@@ -2992,25 +3031,28 @@ app.whenReady().then(() => {
     const place = `${nodeId}::${repo.path}\0${owner ?? ""}`;
     // On this PC the record's newest file, size and time say whether it changed: a chat read on every change in its
     // record folder (watchChat) and on its 2.5 s floor parses it only when it did.
-    const stamp = before === undefined && node.kind === "local" ? await machine.recordStamp("claude", repo.path, owner).catch(() => undefined) : undefined;
+    const fileStamp = before === undefined && node.kind === "local" ? await machine.recordStamp("claude", repo.path, owner, own?.path).catch(() => undefined) : undefined;
+    // A restart into the same file (a resume) moves only the start, and with it which subagents read as stopped.
+    const stamp = fileStamp === undefined ? undefined : `${fileStamp}\0${own?.at ?? ""}`;
     const readKey = `${place}\0${full}`;
     const cached = stamp === undefined ? undefined : lastRead.get(readKey);
     if (cached !== undefined && cached.stamp === stamp) return cached.result;
     for (let bytes = before === undefined ? newestBytes.get(place) ?? 2_000_000 : 2_000_000; ; ) {
-      const held = await machine.claudeRecord(repo.path, bytes, owner);
+      const held = await machine.claudeRecord(repo.path, bytes, owner, own?.path);
       // Another PC's record not found is said so (its folder may go by another name there); on this PC none is none yet.
       if (held === undefined) return { ok: false, reason: "no_transcript", ...(node.kind === "ssh" ? { why: "missing" as const } : {}) };
       if (typeof held === "string") return { ok: false, reason: "no_transcript", why: held };
       const workflow = parseTranscript(held.text, full, Infinity);
-      const earlier = before === undefined ? workflow.events : workflow.events.filter((event) => event.at < before);
+      const events = endedBy(workflow.events, own?.at);
+      const earlier = before === undefined ? events : events.filter((event) => event.at < before);
       if (earlier.length > keep || held.whole || bytes >= (before === undefined ? 8_000_000 : 128_000_000)) {
         if (before === undefined) {
           newestBytes.set(place, bytes);
-          const result: SessionWorkflowResult = { ok: true, workflow: { ...workflow, events: recentEvents(workflow.events) } };
+          const result: SessionWorkflowResult = { ok: true, workflow: { ...workflow, events: recentEvents(events) }, ...ownRecord };
           if (stamp !== undefined) lastRead.set(readKey, { stamp, result });
           return result;
         }
-        return { ok: true, workflow: { ...workflow, events: earlier.slice(-keep), more: earlier.length > keep || !held.whole } };
+        return { ok: true, workflow: { ...workflow, events: earlier.slice(-keep), more: earlier.length > keep || !held.whole }, ...ownRecord };
       }
       const length = Buffer.byteLength(held.text);
       bytes = Math.max(bytes, length) + (before === undefined ? Math.max(length, 1_000_000) : 4_000_000);
@@ -3022,6 +3064,15 @@ app.whenReady().then(() => {
   ipcMain.handle(channels.sessionWorkflow, (_event, nodeId: string, repoId: string, bot?: string, full?: boolean, before?: number) =>
     // Failing to reach the PC at all (its key unreadable, say) is a reason the chat shows, not a read it drops quietly.
     workflowOf(nodeId, repoId, full === true, Number.isFinite(before) ? before : undefined, typeof bot === "string" ? bot : undefined)
+      .then((read) => {
+        // Launched into a new conversation, its record not reported yet: the folder's newest is the last conversation's.
+        const key = sessionKey(nodeId, repoId, false, typeof bot === "string" ? bot : undefined);
+        const talk = newTalks.get(key);
+        if (talk === undefined) return read;
+        const after = newTalkRead(talk.at, read, Date.now(), talk.remote);
+        if (after.done && newTalks.get(key) === talk) newTalks.delete(key);
+        return after.read;
+      })
       .then((read): SessionWorkflowResult => read.ok ? { ...read, workflow: { ...read.workflow, events: heldPictures(read.workflow.events, picturePlace(nodeId, repoId, bot), pictures) } } : read)
       .catch((): SessionWorkflowResult => ({ ok: false, reason: "no_transcript", why: "unreachable" })));
   ipcMain.handle(channels.chatPhoto, (_event, nodeId: string, repoId: string, bot: unknown, name: unknown): string | undefined =>
@@ -3031,11 +3082,11 @@ app.whenReady().then(() => {
    * when. Going back to one goes on with that conversation. In memory: after a restart of the app, a summary again.
    */
   const leftChats = new Map<string, Map<AgentKind, { id: string; at: number }>>();
-  /** The conversation of the folder's newest record of that AI, the one its chat reads; undefined when it cannot tell. */
-  const conversationOf = async (node: NodeConfig, folder: string, agent: AgentKind): Promise<string | undefined> => {
-    if (agent === "codex") return rolloutId((await machineOf(node).record("codex", folder)) ?? "");
+  /** The conversation of the record its chat reads (`own`: the session's own, else the folder's newest of that AI); undefined when it cannot tell. */
+  const conversationOf = async (node: NodeConfig, folder: string, agent: AgentKind, own?: string): Promise<string | undefined> => {
+    if (agent === "codex") return rolloutId((await machineOf(node).record("codex", folder, undefined, own)) ?? "");
     if (agent !== "claude") return undefined;
-    const held = await machineOf(node).claudeRecord(folder, 2_000_000);
+    const held = await machineOf(node).claudeRecord(folder, 2_000_000, undefined, own);
     return typeof held === "object" ? transcriptId(held.text) : undefined;
   };
   /**
@@ -3068,9 +3119,13 @@ app.whenReady().then(() => {
     if (!node || !repo || !from) return {};
     // Moving the chat: the conversation it leaves is kept to come back to, if its AI can be pointed back at it.
     const moving = isAgentKind(to) && to !== from;
+    const reported = sessionExecutor.get(key) === from ? sessionRecords.get(key)?.path : undefined;
+    const own = reported !== undefined && recordFits(from, reported) ? reported : undefined;
     const [read, id] = await Promise.all([
       workflowOf(nodeId, repoId, false, undefined, undefined, from).catch(() => undefined),
-      moving && agentSpec(from).resumeIdCommand ? conversationOf(node, repo.path, from).catch(() => undefined) : undefined,
+      moving && agentSpec(from).resumeIdCommand
+        ? conversationOf(node, repo.path, from, own).catch(() => undefined)
+        : undefined,
     ]);
     const left = leftChats.get(key) ?? new Map<AgentKind, { id: string; at: number }>();
     const back = moving ? left.get(to) : undefined;
@@ -3529,8 +3584,11 @@ app.whenReady().then(() => {
     const current = sessions.get(key);
     if (state.kind === "closed" && (current === undefined || current === session)) {
       gate.endSession(key);
+      hookCards.endSession(key);
       browser.endSession(key);
       void desktop.endSession(key);
+      // A CLI that outlives the drop in tmux sends no new SessionStart when it is reattached.
+      if (!survivesDisconnect.has(key)) sessionRecords.delete(key);
     }
     const outage = shareOutages.get(nodeId);
     if (outage) {
@@ -3677,12 +3735,25 @@ app.whenReady().then(() => {
     // Both the token and the port are stable across launches, so the line the
     // operator pasted on the node keeps working instead of rotting overnight.
     const wanted = preferredSharePort(nodeId);
+    const readySessions = () => [...sessions].filter(([, session]) => session.state.kind === "ready").map(([key]) => key);
     const endpoint = await startMcpEndpoint(buildCatalog(nodeId), delegationHub(nodeId), {
       token: tokens.for(nodeId),
       ...(node.kind === "local" ? { port: wanted } : {}),
+      // A delegated run's NO_SESSION_KEY names no session: released.
+      hook: (body, header, gone, sent) => {
+        const caller = callerSession(header, nodeId, readySessions());
+        if (!caller.ok) return Promise.resolve(RELEASE);
+        // A SessionStart is remembered and answered at once, never held.
+        const record = recordAfter(sessionRecords.get(caller.key), body, sent, Date.now());
+        if (record) {
+          sessionRecords.set(caller.key, record);
+          return Promise.resolve(RELEASE);
+        }
+        return hookCards.hold(caller.key, body, gone);
+      },
     }, {
       nodeId,
-      aiSessions: () => [...sessions].filter(([, session]) => session.state.kind === "ready").map(([key]) => key),
+      aiSessions: readySessions,
       browser,
       // This PC's screen only: a remote PC's endpoint never lists desktop_* tools.
       ...(nodeId === localNodeId && desktopSupported ? { desktop } : {}),
@@ -4627,6 +4698,7 @@ app.whenReady().then(() => {
         session.close();
         sessions.delete(key);
         sessionExecutor.delete(key);
+        sessionRecords.delete(key);
         sessionOpenedAt.delete(key);
       }
     }
@@ -4685,6 +4757,7 @@ app.whenReady().then(() => {
         sessions.get(key)?.close();
         sessions.delete(key);
         sessionExecutor.delete(key);
+        sessionRecords.delete(key);
         sessionOpenedAt.delete(key);
       }
       revokeGrantsOn(wireRepoId(nodeId, repo.path));
@@ -4786,6 +4859,7 @@ app.whenReady().then(() => {
       sessions.get(key)?.close();
       sessions.delete(key);
       sessionExecutor.delete(key);
+      sessionRecords.delete(key);
       sessionOpenedAt.delete(key);
       survivesDisconnect.delete(key);
     }
@@ -5476,6 +5550,13 @@ app.whenReady().then(() => {
     const cwd = repo?.path ?? (node.kind === "local" ? homedir() : undefined);
     const { session, survives } = buildSession(node, key, cwd, cols, rows, launch, update, plain, bypass === true || bot !== undefined, repo?.label, bot !== undefined);
     sessions.set(key, session);
+    // Only the same AI reattached in tmux keeps its record; any other open starts a CLI that reports its own. `replace`
+    // (a fresh start, or a picked conversation) killed the tmux session above: a new CLI too.
+    if (!(!replace && node.kind === "ssh" && node.useTmux && sessionExecutor.get(key) === (plain ? "shell" : node.agent))) sessionRecords.delete(key);
+    // A launch line that surely runs (no tmux session to attach to instead) and goes on with nothing: a new conversation,
+    // none of the folder's older talk its own (newTalkRead).
+    if (!plain && launch === false && (replace || node.kind !== "ssh" || !node.useTmux)) newTalks.set(key, { at: Date.now(), remote: node.kind === "ssh" });
+    else newTalks.delete(key);
     sessionExecutor.set(key, plain ? "shell" : node.agent);
     sessionOpenedAt.set(key, openedStamp(sessionOpenedAt.get(key), plain ? "shell" : node.agent, reattached, Date.now()));
     const screen = { ring: new OutputRing(), cols, rows };
@@ -5490,7 +5571,11 @@ app.whenReady().then(() => {
       const at = lastInputAt.get(key) ?? -Infinity;
       return at < from && Date.now() - at >= 3000;
     };
-    const handBack = (text: string) => ({ ms: 20_000, gaveUp: () => void (!window.isDestroyed() && window.webContents.send(channels.handoffHeld, key, text)) });
+    const handBack = (text: string) => ({
+      ms: 20_000,
+      gaveUp: () => void (!window.isDestroyed() && window.webContents.send(channels.handoffHeld, key, text)),
+      typedSince: (at: number) => (lastInputAt.get(key) ?? -Infinity) >= at,
+    });
     const typeFork = (fork: string, from: number) =>
       bot === undefined ? typeWhenSettled(session, fork, 1500, undefined, nobodyTypedSince(from), undefined, handBack(fork)) : typeWhenSettled(session, fork);
     const watch = !plain && (node.kind === "local" || node.useTmux) ? {
@@ -6076,7 +6161,17 @@ app.whenReady().then(() => {
     layoutNow = layout;
     writeFileSync(layoutFile, JSON.stringify({ layout, clean: false }));
   });
+  ipcMain.handle(channels.hookAnswer, (_event, id: unknown, answer: HookAnswer) => typeof id === "string" && hookCards.answer(id, answer));
+  ipcMain.on(channels.hookRelease, (_event, id: unknown) => { if (typeof id === "string") hookCards.release(id); });
+  ipcMain.on(channels.hookViews, (_event, keys: unknown) => {
+    if (Array.isArray(keys)) hookCards.views(keys.filter((k): k is string => typeof k === "string"));
+  });
+  // A reloaded page has lost the cards main still holds.
+  window.webContents.on("did-finish-load", () => window.webContents.send(channels.hookCards, hookCards.cards()));
+  // A dead page can't answer or release: nothing is on screen for a held question.
+  window.webContents.on("render-process-gone", () => hookCards.views([]));
   window.on("closed", () => {
+    hookCards.views([]);
     if (layoutNow !== undefined) writeFileSync(layoutFile, JSON.stringify({ layout: layoutNow, clean: true }));
   });
 
@@ -6372,6 +6467,7 @@ app.whenReady().then(() => {
     sessions.get(key)?.close();
     sessions.delete(key);
     sessionExecutor.delete(key);
+    sessionRecords.delete(key);
     sessionOpenedAt.delete(key);
     survivesDisconnect.delete(key);
     return told;
@@ -6690,6 +6786,7 @@ app.whenReady().then(() => {
 // Cmd+Q / app.quit(), which closes the windows without ever emitting
 // window-all-closed. Running twice finds nothing left the second time.
 function teardown(): void {
+  hookCards.releaseAll();
   transcriptWatchers.stop();
   for (const key of [...chatWatchers.keys(), ...remoteChatWatchers.keys()]) unwatchChat(key);
   probePool.stop();

@@ -1,0 +1,29 @@
+{
+ "hook_event_name": "PreToolUse",
+ "tool_name": "AskUserQuestion",
+ "tool_use_id": "toolu_window",
+ "cwd": "C:\\work\\proj",
+ "tool_input": {
+  "questions": [
+   {
+    "question": "폰 글이 막힌 원인을 찾았습니다. 13:38에 TestFlight 질문에 폰으로 답한 뒤 '1'이 한 번 더 전송됐습니다. 질문이 이미 닫혀 있어서 그 '1'이 Claude 입력칸에 그대로 남았습니다. Lepons는 입력칸에 글자가 있으면 사람이 치는 중이라고 보고, 그 뒤로 보낸 폰 글을 모두 붙잡아 뒀습니다. 그래서 보내신 첫 글이 '1이건…'으로 시작했습니다. 이 버그는 이미 릴리스된 1.14.2에도 있습니다. PC 릴리스와 스토어 심사·게시는 어떻게 할까요?",
+    "header": "릴리스",
+    "options": [
+     {
+      "label": "고치고 한 번에 (추천)",
+      "description": "PC에서 두 가지를 고칩니다. ① 질문이 닫힌 뒤 도착한 폰의 선택 키는 입력칸에 넣지 않습니다. ② 입력칸에 남은 글자 때문에 막혔으면 화면에 그렇게 알려 줍니다. 검토를 받은 뒤 PC 릴리스(푸시·GitHub 릴리스), Android AAB 빌드, 두 스토어 심사 제출을 차례로 진행합니다."
+     },
+     {
+      "label": "스토어 먼저 제출",
+      "description": "폰 앱은 지금 빌드로 바로 심사에 냅니다. Android는 스토어용 AAB를 맥에서 새로 빌드해야 합니다. 버그는 PC 쪽이라 따로 고쳐서 PC 릴리스 때 넣습니다."
+     },
+     {
+      "label": "전부 지금 그대로",
+      "description": "버그는 두고 지금 PC 빌드로 릴리스하고, 두 스토어에도 바로 심사를 냅니다."
+     }
+    ],
+    "multiSelect": false
+   }
+  ]
+ }
+}

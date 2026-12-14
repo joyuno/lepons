@@ -121,6 +121,66 @@ test("a request without the token is refused", async () => {
   assert.doesNotMatch(text, /list_repos/, "refusal disclosed the tool surface");
 });
 
+test("POST /hook reaches the hook with body and session; no token is refused; a dropped client fires gone", async () => {
+  let gone: AbortSignal | undefined;
+  const hooked = await startMcpEndpoint(catalog, hub, {
+    hook: (body, session, signal, sent) => {
+      if ((body as { wait?: boolean }).wait) { gone = signal; return new Promise<string>(() => {}); }
+      return Promise.resolve(JSON.stringify({ body, session, sent }));
+    },
+  });
+  try {
+    const hookUrl = `http://127.0.0.1:${hooked.port}/hook`;
+    const ok = await fetch(hookUrl, {
+      method: "POST",
+      headers: { "content-type": "application/json", Authorization: `Bearer ${hooked.token}`, "x-lepons-session": "local::a", "x-lepons-at": "1765500000" },
+      body: JSON.stringify({ a: 1 }),
+    });
+    assert.equal(ok.status, 200);
+    assert.deepEqual(await ok.json(), { body: { a: 1 }, session: "local::a", sent: "1765500000" });
+
+    const no = await fetch(hookUrl, { method: "POST", body: "{}" });
+    assert.equal(no.status, 401);
+
+    const bad = await fetch(hookUrl, { method: "POST", headers: { Authorization: `Bearer ${hooked.token}` }, body: "{nope" });
+    assert.equal(bad.status, 400);
+
+    const ctl = new AbortController();
+    const held = fetch(hookUrl, { method: "POST", headers: { Authorization: `Bearer ${hooked.token}` }, body: '{"wait":true}', signal: ctl.signal }).catch(() => {});
+    while (!gone) await new Promise((r) => setTimeout(r, 10));
+    ctl.abort();
+    await held;
+    for (let i = 0; i < 100 && !gone.aborted; i++) await new Promise((r) => setTimeout(r, 10));
+    assert.equal(gone.aborted, true);
+  } finally {
+    await hooked.close();
+  }
+});
+
+test("an endpoint without a hook treats /hook like any other path", async () => {
+  const post = (path: string) => fetch(`http://127.0.0.1:${endpoint.port}${path}`, {
+    method: "POST",
+    headers: { "content-type": "application/json", Authorization: `Bearer ${endpoint.token}` },
+    body: "{}",
+  });
+  const hook = await post("/hook");
+  const other = await post("/other");
+  assert.equal(hook.status, other.status);
+  assert.equal(await hook.text(), await other.text());
+});
+
+test("a hook that fails, sync or async, ends in 500", async () => {
+  for (const hook of [() => { throw new Error("x"); }, () => Promise.reject(new Error("x"))]) {
+    const hooked = await startMcpEndpoint(catalog, hub, { hook });
+    try {
+      const response = await fetch(`http://127.0.0.1:${hooked.port}/hook`, { method: "POST", headers: { Authorization: `Bearer ${hooked.token}` }, body: "{}" });
+      assert.equal(response.status, 500);
+    } finally {
+      await hooked.close();
+    }
+  }
+});
+
 test("a request with the wrong token is refused", async () => {
   const response = await fetch(url(), {
     method: "POST",

@@ -1515,10 +1515,7 @@ const panels: Record<SettingsSection, (deps: SettingsDeps, info: SettingsInfo) =
     box.type = "checkbox";
     box.checked = chatView();
     box.addEventListener("change", () => setChatView(box.checked));
-    const beta = document.createElement("span");
-    beta.className = "setBeta";
-    beta.textContent = t("settings.beta");
-    chat.append(box, t("settings.theme.chat"), beta);
+    chat.append(box, t("settings.theme.chat"));
     return [...(["light", "dark", "system"] as const).map((choice) =>
       radio("setTheme", t(`settings.theme.${choice}`), themeChoice() === choice, () => setThemeChoice(choice))), chat];
   },

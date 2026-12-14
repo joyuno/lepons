@@ -551,7 +551,7 @@ test("a question set Claude's hook saved for this folder comes first, and its fi
   let records = 0;
   const dropped: string[] = [];
   const questions = [{ header: "A", question: "Which apple?", options: [{ label: "x" }, { label: "y" }] }];
-  const { deps, snapshot, root } = setup(t, { overrides: {
+  const { deps, snapshot, root, sent } = setup(t, { overrides: {
     sessionExecutor: new Map([[KEY, "claude"]]),
     machineOf: () => ({
       windows: false,
@@ -568,8 +568,18 @@ test("a question set Claude's hook saved for this folder comes first, and its fi
   await until(() => form() !== undefined);
   assert.equal(form()?.id, "toolu_hook", "the one asked in this session's folder");
   assert.equal(records, 0, "the record is not read");
+  const told = () => sent.filter(([channel]) => channel === channels.askForm).map(([, key, form]) => [key, (form as { id: string } | undefined)?.id]);
+  assert.deepEqual(told(), [[KEY, "toolu_hook"]], "the window is told it too: the chat's card shows what a short pane hides");
   snapshot([session("working")]);
   assert.deepEqual(dropped, ["1-1.json"]);
+  assert.deepEqual(told(), [[KEY, "toolu_hook"], [KEY, undefined]], "and when it goes");
+
+  // Its session closed while the question showed: the set goes as well, not kept for a session opened again under that key.
+  snapshot([{ ...session("waiting"), askUser: true, ask: { id: "aa", question: "Which apple?", options: [{ n: 1, label: "x" }] } }]);
+  await until(() => form() !== undefined);
+  snapshot([]);
+  assert.deepEqual(dropped, ["1-1.json", "1-1.json"]);
+  assert.deepEqual(told().slice(2), [[KEY, "toolu_hook"], [KEY, undefined]], "the window lets go of it too");
 });
 
 // ---- pushes -------------------------------------------------------------

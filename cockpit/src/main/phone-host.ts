@@ -17,7 +17,7 @@ import { hashPassword, PhoneAuth } from "../phone/auth.ts";
 import type { Machine } from "../machine/machine.ts";
 import { maskForEgress } from "../mask/mask.ts";
 import { answersFit } from "../phone/answer.ts";
-import { askForm, formFits, hookForm } from "../phone/ask.ts";
+import { askForm, formAsked, formFits, hookForm } from "../phone/ask.ts";
 import { PHONE_EVENTS } from "../phone/contract.ts";
 import { phoneMayOpen, viewable } from "../phone/docs.ts";
 import { outsidePlaces, outsideSecret, printedIn, readOutside } from "../phone/outside.ts";
@@ -221,16 +221,25 @@ export function startPhoneHost(deps: PhoneHostDeps): PhoneHost {
    * questions asked again are read again; read again when the menu shows another set.
    */
   const askForms = new Map<string, { form?: PhoneAskForm; reading: boolean; drop?: () => void }>();
+  /** The window is told each set as it is read, and when it goes: the chat's card shows what a short pane hides. */
+  const tellForm = (key: string, form: PhoneAskForm | undefined) => {
+    if (!window.isDestroyed()) window.webContents.send(channels.askForm, key, form);
+  };
   const readAskForms = (list: PhoneSession[]): void => {
-    for (const { key, ask, askUser } of list) {
+    // A session gone from the list (closed) lets go of its set as one whose menu went: its key may come back.
+    const listed = new Set(list.map((session) => session.key));
+    const gone = [...askForms.keys()].filter((key) => !listed.has(key)).map((key) => ({ key, ask: undefined, askUser: undefined }));
+    for (const { key, ask, askUser } of [...list, ...gone]) {
       const kept = askForms.get(key);
       if (!ask || !askUser) {
         kept?.drop?.();
+        if (kept?.form) tellForm(key, undefined);
         askForms.delete(key);
         continue;
       }
       if (kept && (kept.reading || !kept.form || formFits(kept.form, ask))) continue;
       kept?.drop?.();
+      if (kept?.form) tellForm(key, undefined);
       const entry: { form?: PhoneAskForm; reading: boolean; drop?: () => void } = { reading: true };
       askForms.set(key, entry);
       const place = phoneSessionPlace(key);
@@ -244,8 +253,13 @@ export function startPhoneHost(deps: PhoneHostDeps): PhoneHost {
         return form !== undefined && now !== undefined && formFits(form, now);
       };
       const found = async (): Promise<{ form: PhoneAskForm; drop?: () => void } | undefined> => {
-        const hooked = hookForm(await machine.askHooks().catch(() => []), place.repo.path, machine.windows);
-        if (fits(hooked?.form)) return { form: hooked.form, drop: () => void machine.dropAskHook(hooked.name).catch(() => undefined) };
+        // One saved in a folder inside this one may be another session's: only when the screen asks it, word for word.
+        const asked = (form: PhoneAskForm, inside: boolean) => {
+          const now = phoneSessions.find((session) => session.key === key)?.ask;
+          return inside ? now !== undefined && formAsked(form, now) : fits(form);
+        };
+        const hooked = hookForm(await machine.askHooks().catch(() => []), place.repo.path, machine.windows, asked);
+        if (hooked) return { form: hooked.form, drop: () => void machine.dropAskHook(hooked.name).catch(() => undefined) };
         const jsonl = await machine.record("claude", place.repo.path, recordOwner(key, place)).catch(() => undefined);
         const form = jsonl === undefined ? undefined : askForm(jsonl);
         return fits(form) ? { form } : undefined;
@@ -256,6 +270,7 @@ export function startPhoneHost(deps: PhoneHostDeps): PhoneHost {
           if (askForms.get(key) !== entry) return;
           if (got) {
             Object.assign(entry, got, { reading: false });
+            tellForm(key, got.form);
             api.changed();
           } else if (left > 0) setTimeout(() => attempt(left - 1), 1500);
           else entry.reading = false;
