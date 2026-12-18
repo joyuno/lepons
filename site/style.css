@@ -339,11 +339,11 @@ label.ptab:hover { color: var(--ink); }
 .rail { display: block; width: min(100%, 305px); height: auto; margin-top: 20px; border: 1px solid var(--line); border-radius: 14px; }
 /* Screenshots of the app: bots, accounts, chat */
 .shot { display: block; width: 100%; height: auto; border: 1px solid var(--line); border-radius: 14px; background: var(--sheet); }
-.leg > .shot { margin-top: clamp(24px, 3vw, 36px); }
+.leg > .shot, .leg > picture > .shot { margin-top: clamp(24px, 3vw, 36px); }
 .copy > .shot { margin-top: 20px; }
 .copy > .shot + h2 { margin-top: clamp(48px, 5vw, 72px); }
 .copy > .usage { margin-top: 20px; }
-.leg > .shot + .twin { margin-top: clamp(64px, 7vw, 104px); }
+.leg > .shot + .twin, .leg > picture + .twin { margin-top: clamp(64px, 7vw, 104px); }
 .ico { width: 1em; height: 1em; vertical-align: -0.125em; }
 .shotnote { margin: 10px 0 0; font-size: .875rem; line-height: 1.5; color: var(--muted); }
 .leg > .shotnote + .twin { margin-top: clamp(48px, 6vw, 88px); }
