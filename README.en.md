@@ -24,13 +24,12 @@
 | Windows 10/11 | the `.exe` installer on the [latest release](https://github.com/joyuno/lepons/releases/latest) |
 | macOS (Apple Silicon, M1 or later) | the `.dmg` on the [latest release](https://github.com/joyuno/lepons/releases/latest) |
 | iPhone | Get it on the [App Store](https://apps.apple.com/app/id6829282468). |
-| Android | download the `.apk` directly from the [latest release](https://github.com/joyuno/lepons/releases/latest). The Google Play release is in review. |
+| Android | Get it on [Google Play](https://play.google.com/store/apps/details?id=app.lepons.mobile). |
 
 ### Install
 
 - **Windows**: run the `.exe`. The installer can be shown in Korean, English or Chinese. If "Windows protected your PC" appears, choose **More info → Run anyway**; the app has no code-signing certificate, which is what triggers the warning. If your browser blocks the download, choose **Keep**.
 - **macOS**: open the `.dmg` and drag Lepons into Applications. From 1.10.9 on, new versions install from the in-app update and folder permissions stay. The app is signed and notarized by Apple, so it opens without a warning. From 1.9.6 the in-app update opens the new `.dmg`; drag the new app over the old one and its folder permissions stay.
-- **Android**: on the phone, download the `.apk` from the release page and open it. If Android asks you to allow installs from this source, allow it and install. The file's SHA-256 is listed on the release page.
 
 ## What it does
 
@@ -117,7 +116,7 @@ Add only your own accounts. Using someone else's account or token may break the 
 - **Terminal and files.** Open your PC's terminal on your phone and run commands. Browse project folders with support for attaching and viewing images, readable code, and HTML.
 - **Secure connection.** Scan a QR code once to connect. Everything is end-to-end encrypted on its way through the relay (`relay.lepons.app`), which cannot read it, and signing in takes a password plus an authenticator code.
 - **Demo.** Tap **Try the demo** on the first screen to look around without a PC.
-- **Updates.** **App version** in Settings goes straight to the store's (or the APK's) update page.
+- **Updates.** **App version** in Settings goes straight to the store's update page.
 
 ### 7. Also
 

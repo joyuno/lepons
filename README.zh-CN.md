@@ -24,13 +24,12 @@
 | Windows 10/11 | [最新版本](https://github.com/joyuno/lepons/releases/latest)中的 `.exe` 安装程序 |
 | macOS（Apple Silicon，M1 及以上） | [最新版本](https://github.com/joyuno/lepons/releases/latest)中的 `.dmg` |
 | iPhone | 在 [App Store](https://apps.apple.com/app/id6829282468) 下载。 |
-| Android | 从[最新版本](https://github.com/joyuno/lepons/releases/latest)直接下载 `.apk`。Google Play 版本正在审核中。 |
+| Android | 在 [Google Play](https://play.google.com/store/apps/details?id=app.lepons.mobile) 下载。 |
 
 ### 安装
 
 - **Windows**：运行 `.exe`。安装界面可选择韩语、英语或中文。如果出现"Windows 已保护你的电脑"，选择 **更多信息 → 仍要运行**。这是因为应用没有代码签名证书。如果浏览器拦截下载，选择 **保留**。
 - **macOS**：打开 `.dmg`，把 Lepons 拖进"应用程序"文件夹。从 1.10.9 起，新版本可通过应用内更新安装，文件夹访问权限保持不变。应用已通过 Apple 签名和公证，可以直接打开，不会出现警告。从 1.9.6 起，应用内更新会打开新的 `.dmg`，把新应用拖到旧应用的位置即可，文件夹权限会保留。
-- **Android**：在手机上从版本页面下载 `.apk` 并打开。如果系统要求允许安装此来源的应用，允许后安装即可。文件的 SHA-256 值列在版本页面上。
 
 ## 能做什么
 
@@ -117,7 +116,7 @@
 - **终端和文件。** 在手机上打开电脑的终端并执行命令。浏览项目文件夹时，支持图片附件与查看、易读的代码显示以及 HTML。
 - **安全连接。** 扫一次二维码即可连接。内容经过中继服务器（`relay.lepons.app`）时全程端到端加密，中继服务器无法读取；登录时还需要密码和身份验证器验证码。
 - **演示。** 在首屏点 **看看演示**，无需电脑即可浏览所有画面。
-- **更新。** 在设置的 **应用版本** 里可直接前往商店（或 APK）的更新页面。
+- **更新。** 在设置的 **应用版本** 里可直接前往商店的更新页面。
 
 ### 7. 其他
 

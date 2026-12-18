@@ -13,7 +13,7 @@ npx wrangler deploy --name lepons --assets /tmp/site-out --compatibility-date 20
 ```
 
 - `.html` 주소는 확장자 없는 주소로 넘겨져요. 스토어 양식에는 `https://lepons.app/privacy`, `https://lepons.app/support`를 넣어요.
-- Android 링크(`releases/latest/download/Lepons-Android.apk`)는 GitHub 최신 릴리스에 이 이름의 파일이 있어야 열려요. 올린 뒤에 배포해요.
+- Android 링크는 Google Play(`app.lepons.mobile`)예요. 2026-12-19부터 APK는 올리지 않아요.
 
 배포는 외부에 공개되는 작업이라 올리기 전에 꼭 승인을 받고 진행해요.
 
@@ -21,7 +21,7 @@ npx wrangler deploy --name lepons --assets /tmp/site-out --compatibility-date 20
 
 개인정보 처리방침 내용은 실제 동작(중계 서버 기록 항목, 알림 내용, 저장 위치)과 같아야 해요. 그 동작을 바꾸면 이 페이지와 시행일도 함께 고쳐요.
 
-- **iPhone 상태**: `index.html`과 `en/index.html`의 내려받기 구역에 있는 주석 바로 아래 한 줄만 바꾸면 돼요. App Store 승인 전에는 "App Store에서 받기"라고 적지 않아요. Google Play 문구도 공개 출시 뒤에 고쳐요.
+- **스토어 문구**: `index.html`과 `en/index.html`의 다운로드 구역에서 iPhone·Android 줄만 바꾸면 돼요. 스토어에 실제로 나온 뒤에만 "…에서 다운로드"라고 적어요.
 - **그림**: 첫 화면의 지도와 폰은 HTML 안의 SVG이고, 상태가 바뀌는 시간표는 `style.css`의 `t1w`, `t1a` 같은 keyframes예요. 움직임을 끄면 입력 대기, 작업 중, 끝남이 함께 보이는 멈춘 그림이 나와요.
 - **공유 카드**: 링크를 붙여 넣으면 나오는 카드는 `og.png`(한국어)와 `og-en.png`(영어)예요. 헤드라인을 바꾸면 `python site/og.py`로 다시 만들고, 두 페이지의 `og:image` 주소 끝 `?v=` 숫자를 올려요. 카카오톡은 이미지 주소가 같으면 옛 카드를 계속 보여 줘요.
 - **글꼴**: `fonts/lepons-sans.woff2`는 Pretendard에서 사이트에 쓰는 글자만 추린 파일이에요(라이선스 `fonts/LICENSE.txt`). 새 글자를 쓰면 그 글자만 시스템 글꼴로 보이니, 문구를 많이 고쳤다면 다시 만들어요.
