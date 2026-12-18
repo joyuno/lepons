@@ -52,6 +52,8 @@ export interface PhoneSessionView {
   bot?: string;
   /** 자리 비움 기본 답: when the PC answers the question on screen by itself (epoch ms), and with which option. POST /api/auto-keep holds it. */
   auto?: { at: number; n: number; option: string };
+  /** The phone's lines the PC kept (POST /api/input `id`) and then dropped, newest last: the phone gives their words back. */
+  dropped?: string[];
 }
 
 export interface PhonePc {
@@ -117,6 +119,8 @@ export interface PhoneApproval {
   notes: string[];
   /** When the PC stops waiting for any answer, epoch ms. */
   until: number;
+  /** A bot's 부르는 이름 (no "@"), when the request names one. */
+  handle?: string;
 }
 export interface PhoneExecutor { kind: string; label: string }
 
@@ -128,8 +132,12 @@ export type PhoneApprovalAnswer =
   | { id: string; answer: "refused" }
   | { id: string; answer: "allowed"; as: "bot" | "schedule" | "schedules"; name: string; executor: string; role: string; jobs: PhoneJob[] };
 
-/** A bot made on the phone: `f` a folder's id from GET /api/bots `places`; each job's `when` as parseWhen takes it ("daily 09:00", "weekdays 09:00", "weekly mon 09:00", "hourly"). */
-export interface PhoneNewBot { f: string; name: string; role: string; executor: string; jobs: Array<{ when: string; instructions: string }> }
+/**
+ * A bot made on the phone: `f` a folder's id from GET /api/bots `places`; each job's `when` as parseWhen takes it ("daily 09:00",
+ * "weekdays 09:00", "weekly mon 09:00", "hourly"); `jobs` may be empty. `handle`: its 부르는 이름, no "@"; `template`: a
+ * PhoneTemplate's id, whose intro and browser the bot gets (never its schedule). Both absent from a phone before the bot overhaul.
+ */
+export interface PhoneNewBot { f: string; name: string; role: string; executor: string; jobs: Array<{ when: string; instructions: string }>; handle?: string; template?: string }
 
 /** When a bot's job comes due, as the PC keeps it (agent/schedule.ts): the phone words it in its own language. */
 export type { When };
@@ -161,15 +169,34 @@ export interface PhoneBot {
   last: { at: string; status: PhoneBotRunStatus; reason?: string } | null;
   /** Due times passed while the PC or Lepons was off, not yet run or let go: how many, the latest, and its job. */
   missed: { count: number; at: string; jobId: string } | null;
-  /** In the bot's order, its priority. `text`: the instructions' first line, cut at 80. */
-  jobs: Array<{ id: string; when: When; text: string }>;
+  /** In the bot's order, its priority. `text`: the instructions' first line, cut at 80. `paused`: this one timetable is off. */
+  jobs: Array<{ id: string; when: When; text: string; paused?: true }>;
   /** The last ten, newest first. `jobText` is absent for a job since edited away. */
   runs: PhoneBotRun[];
   /** Its role and memory file, relative to its folder: only when the phone may open it (the PC's 숨김 폴더 보기), through `sessionId`. */
   profilePath?: string;
   /** Its session's id while it is in the list. */
   sessionId: string | null;
+  /** Each absent from a PC older than the bot overhaul. `handle`: its 부르는 이름, no "@"; `picture`: "pic:NN" or "pic:NN:hHHH"; `role` cut at 200; `chief`: the 총괄 bot. */
+  handle?: string;
+  picture?: string;
+  role?: string;
+  chief?: true;
 }
+
+/**
+ * One thing in 내가 볼 것. `bot`: the bot's id, a 지휘실 card's too (it is answered in that bot's chat); optional only for a
+ * PC that sends none. `text`: a decision's question, or a missed or failed run's job by its first line (the bot's name once
+ * that job is edited away). `reason`: a failed run's code (timeout, needs_approval, ...), for the phone to word.
+ */
+export interface PhoneFeedItem { id: string; bot?: string; kind: "decision" | "missed" | "failed"; text: string; reason?: string; at: number }
+/** A 봇 만들기 starting point: `line` its one-line intro; `picture` the one a bot made from it would wear. */
+export interface PhoneTemplate { id: string; name: string; handle: string; picture?: string; line: string; role: string }
+/** One line of the 지휘실, bots by their 부르는 이름. A bot's failed turn has no text, only its `reason` code. */
+export type PhoneRoomItem =
+  | { kind: "you"; at: number; text: string }
+  | { kind: "bot"; at: number; from: string; text: string; reason?: string }
+  | { kind: "handoff"; at: number; from: string; to: string; text: string };
 
 /** A sign-in as the phone sees it: signed in, out, cannot tell, or not installed. */
 export type AccountState = "in" | "out" | "unknown" | "none";
@@ -228,15 +255,28 @@ export interface PhoneRoutes {
    * 403 "secret" for a place that keeps keys, 413 "big", else 404. A PC before 1.10.4 answers 404 "not found".
    */
   "GET /api/outside": { query: "s&p"; reply: Uint8Array };
-  /** token null stops the pushes; prefs.done false stops only the all-done one. */
-  "POST /api/push-token": { body: { token: string | null; prefs?: { done?: boolean } }; reply: Ok };
-  /** One of key and text. */
-  /** `queued`: the person at the PC is typing in that pane; it is kept there and typed once they stop. */
-  "POST /api/input": { body: { s: string; key?: string; text?: string }; reply: Ok & { queued?: true } };
+  /**
+   * token null stops the pushes; prefs.done false stops only the all-done one. prefs.holds: this app answers the questions
+   * and permissions the PC holds for Claude's hook (a form `hook-…`), so the PC shows them to it and stops handing them
+   * back to the terminal when it sits idle; absent from an older app, which keeps seeing them on the screen as before.
+   */
+  "POST /api/push-token": { body: { token: string | null; prefs?: { done?: boolean; holds?: boolean } }; reply: Ok };
+  /**
+   * One of key and text. `n`: the text's own mark, the same when the phone sends again words it heard no answer for:
+   * the PC types it once (absent from an older app).
+   * `queued`: the person at the PC is busy in that pane; it is kept there and typed once they stop, and `id` names it in
+   * its session's `dropped` if the PC drops it instead.
+   */
+  "POST /api/input": { body: { s: string; key?: string; text?: string; n?: string }; reply: Ok & { queued?: true; id?: string } };
   /**
    * Every answer to the question set `s` shows (`form`: its ask.form id), in one go: the PC types them into its
    * terminal, key by key as the screen takes each, then presses Submit, and says how that went. 409 "stale" when that
-   * set is no longer the one on screen. A PC older than this answers 404.
+   * set is no longer the one on screen. A bot's open ask_you card (`decision-<feed id>`) is answered through 내가 볼 것
+   * instead, nothing typed; 409 "stale" when it was answered or went meanwhile, 409 "paused" when its bot is paused, 400
+   * "empty" for words that are empty, 500 "failed" when it could not be passed on. A held card (`hook-<id>`, phone/held.ts)
+   * is answered on the PC as its chat card is, nothing typed, and its multi-select may take ticks with words
+   * (`{ picks, text }`, PhoneAnswer); 409 "answered" when the PC answered it first, "stale" when it went to the terminal
+   * meanwhile. A PC older than this answers 404.
    */
   "POST /api/answer": { body: { s: string; form: string; answers: PhoneAnswer[] }; reply: PhoneAnswerResult };
   /** The terminal tab: `s`'s project's plain terminal, asked open on the PC if it is not; its id may reach the list a moment later. */
@@ -254,7 +294,8 @@ export interface PhoneRoutes {
   "POST /api/upload": { query: "s&n"; reply: { path: string } };
   /** The PC's bots, as its 자동화 view lists them. A PC older than this answers 404 "not found". */
   /** `places`: the folders a bot may be made in; `executors`: the AIs it may run. Both absent from a PC older than the phone's 봇 만들기. */
-  "GET /api/bots": { reply: { bots: PhoneBot[]; places?: PhoneFolder[]; executors?: PhoneExecutor[] } };
+  /** `feed`: 내가 볼 것, at most 50; `templates`: 봇 만들기's starting points; `room`: the 지휘실's last line (`{}` when it is empty). Each absent from a PC older than the bot overhaul. */
+  "GET /api/bots": { reply: { bots: PhoneBot[]; places?: PhoneFolder[]; executors?: PhoneExecutor[]; feed?: PhoneFeedItem[]; templates?: PhoneTemplate[]; room?: { preview?: string; at?: number } } };
   /** A bot made from the phone; the phone asked its own question. 400 with the PC's reason (a name taken, a time it does not read, ...). A PC older than this answers 404. */
   "POST /api/bots/new": { body: PhoneNewBot; reply: Ok };
   /** The answer to the request GET /api/state's `approval` shows. 409 "gone" when that one is no longer waiting. A PC older than this answers 404. */
@@ -268,6 +309,14 @@ export interface PhoneRoutes {
   "POST /api/bots/missed": { body: { id: string; run: boolean }; reply: Ok };
   /** The bot's session, opened on the PC unless it is running (as 세션으로 가기 opens it); its id, which reaches the list a moment later. */
   "POST /api/bots/open": { body: { id: string }; reply: { sessionId: string } };
+  /** The bot's role (cut at 4000) and memory lines (the first 200, each cut at 500), read from its profile on its PC. 404 "bot", 500 "memory" when it could not be read. */
+  "POST /api/bots/memory": { body: { id: string }; reply: { role: string; memory: string[] } };
+  /** The 지휘실's last 50 lines, each text cut at 2000. 404 "room" before the PC has one up. */
+  "GET /api/bots/room": { reply: { items: PhoneRoomItem[] } };
+  /** A line typed into the 지휘실, routed as the PC's own (@이름 only, else the leader). 400 "no_target": no bot to reach (an @ needed); 409 "chief_paused" or "paused" (every @-called bot is paused); 413 "long" past 4000; 404 "room" before the PC has one up; 400 "text" when empty; 500 "send" when it could not be sent. */
+  "POST /api/bots/room": { body: { text: string }; reply: Ok };
+  /** The folder's 만들기 도우미, made if it is not there yet, its session opened; that session's id, which reaches the list a moment later. 409 "helper_file": an old bot's profile file is in its place, asked about on the PC only; 500 "helper" when it could not be made. */
+  "POST /api/bots/helper": { body: { f: string }; reply: { sessionId: string } };
   /**
    * Opens the live stream (PhoneEvents); `s` also starts it with that session's
    * screen. `live=1` with it asks for that session's output in batches, and for "flow".

@@ -94,11 +94,11 @@ test("bot changes list role, AI and jobs", () => {
     "a bot request is not allowed as a schedule");
 });
 
-test("an edit keeps the bot's name", () => {
-  const editing = replyOf({ ...botRequest, editing: true }, botAllow({ name: "다른 이름" }));
-  assert.ok(editing.answer === "allowed");
-  assert.equal(editing.name, "리뷰어");
-  assert.deepEqual(changesOf({ ...botRequest, editing: true }, editing), []);
+test("a bot being edited may be renamed", () => {
+  const renamed = replyOf({ ...botRequest, editing: true }, botAllow({ name: "다른 이름" }));
+  assert.ok(renamed.answer === "allowed");
+  assert.equal(renamed.name, "다른 이름", "a bot being edited may be renamed: its slug stays");
+  assert.deepEqual(changesOf({ ...botRequest, editing: true }, renamed).map((c) => c.field), ["name"]);
   const fresh = replyOf(botRequest, botAllow({ name: "다른 이름" }));
   assert.ok(fresh.answer === "allowed");
   assert.equal(fresh.name, "다른 이름", "a new bot's name can be edited");

@@ -5,7 +5,7 @@ import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-import { buildGrepCommand, parseGrepLine, maxMatches, linkRefused } from "./grep.ts";
+import { buildGrepCommand, buildGrepListCommand, gatedMatch, grepRemote, parseGrepLine, maxMatches, maxMatchLength, maxRemoteLineBytes, linkRefused } from "./grep.ts";
 import { maskForEgress } from "../mask/mask.ts";
 
 // The pattern reaches a shell on the node, so the only assertion that means
@@ -138,6 +138,87 @@ test("a search path through a symlink is refused, not followed out of the reposi
     const inside = run("sub");
     assert.equal(inside.status, 0);
     assert.match(inside.stdout, /^\.\/sub\/a\.txt:1:SECRETLINE inside/);
+  } finally {
+    rmSync(base, { recursive: true, force: true });
+  }
+});
+
+// A secret across the 500-character cut: cut first, its head no longer looks like one and goes out.
+test("a matched line is masked whole before it is cut", () => {
+  const line = `${"x".repeat(maxMatchLength - 10)} sk-live-0123456789abcdef0123456789abcdef`;
+  const match = gatedMatch("notes.md", 1, line, "salt");
+  assert.equal(match.masked, true);
+  assert.ok(match.text.length <= maxMatchLength);
+  assert.doesNotMatch(match.text, /sk-live/);
+});
+
+test("one file named as the path still comes back with its name, and a long line is cut", (t) => {
+  try {
+    execFileSync("sh", ["-c", "command -v grep"], { encoding: "utf8" });
+  } catch {
+    t.diagnostic("NOT VERIFIED HERE: no POSIX sh with grep");
+    return;
+  }
+  const base = mkdtempSync(join(tmpdir(), "lepons-grep-"));
+  try {
+    writeFileSync(join(base, "a.txt"), `needle one\n${"y".repeat(100_000)} needle\n`);
+    const result = spawnSync("sh", ["-c", buildGrepCommand(base.replaceAll("\\", "/"), "needle", "a.txt")], { encoding: "utf8" });
+    const lines = result.stdout.split("\n").filter(Boolean);
+    assert.equal(lines[0], "./a.txt:1:needle one");
+    assert.ok(lines[1]!.startsWith("./a.txt:2:yyy") && Buffer.byteLength(lines[1]!) === maxRemoteLineBytes, String(lines[1]?.length));
+  } finally {
+    rmSync(base, { recursive: true, force: true });
+  }
+});
+
+// Hundreds of session records would not fit a command line: the list comes on stdin.
+test("a list of paths on stdin: each searched, one through a link or over the size left out, a missing one skipped", (t) => {
+  try {
+    execFileSync("sh", ["-c", "command -v xargs && command -v find"], { encoding: "utf8" });
+  } catch {
+    t.diagnostic("NOT VERIFIED HERE: no POSIX sh with find and xargs");
+    return;
+  }
+  const base = mkdtempSync(join(tmpdir(), "lepons-grep-"));
+  try {
+    mkdirSync(join(base, "outside"));
+    writeFileSync(join(base, "outside", "x.txt"), "needle outside\n");
+    mkdirSync(join(base, "repo", "sub"), { recursive: true });
+    writeFileSync(join(base, "repo", "a.txt"), "needle a\n");
+    writeFileSync(join(base, "repo", "sub", "b.txt"), "needle b\n");
+    writeFileSync(join(base, "repo", "big.txt"), `needle big\n${"z".repeat(10_000)}\n`);
+    symlinkSync(join(base, "outside"), join(base, "repo", "link"), "junction");
+    const command = buildGrepListCommand(base.replaceAll("\\", "/") + "/repo", "needle", 4096);
+    assert.doesNotMatch(command, /a\.txt/, "no path on the command line");
+    const paths = ["a.txt", "sub", "link", "link/x.txt", "missing.txt", "big.txt", ...Array.from({ length: 400 }, (_, n) => `2026/12/16/rollout-${n}-${"0".repeat(60)}.jsonl`)];
+    const result = spawnSync("sh", ["-c", command], { encoding: "utf8", input: `${paths.join("\n")}\n` });
+    assert.deepEqual(result.stdout.split("\n").filter(Boolean).sort(), ["./a.txt:1:needle a", "./sub/b.txt:1:needle b"]);
+    const none = spawnSync("sh", ["-c", command], { encoding: "utf8", input: "link\nlink/x.txt\n\n" });
+    assert.equal(none.stdout, "", "nothing left to search searches nothing, not the whole root");
+  } finally {
+    rmSync(base, { recursive: true, force: true });
+  }
+});
+
+test("an empty list searches nothing and asks no PC", async () => {
+  // No connect options at all: a connection attempt would fail, so ok means none was made.
+  const result = await grepRemote({} as Parameters<typeof grepRemote>[0], { root: "/srv", pattern: "x", salt: "s", subPath: [] });
+  assert.deepEqual(result, { ok: true, matches: [], truncated: false });
+});
+
+// A folder named "x\n" holding etc/passwd under sub: split at the newline, its tail would be the real /etc/passwd.
+test("a file name with a newline stays one name in a list search", (t) => {
+  const base = mkdtempSync(join(tmpdir(), "lepons-grep-"));
+  try {
+    try {
+      mkdirSync(join(base, "repo", "sub", "x\n", "etc"), { recursive: true });
+    } catch {
+      t.diagnostic("NOT VERIFIED HERE: this file system has no newline in a name");
+      return;
+    }
+    writeFileSync(join(base, "repo", "sub", "x\n", "etc", "passwd"), "nothing here\n");
+    const result = spawnSync("sh", ["-c", buildGrepListCommand(join(base, "repo"), "^root:")], { encoding: "utf8", input: "sub\n" });
+    assert.doesNotMatch(result.stdout, /etc\/passwd:/);
   } finally {
     rmSync(base, { recursive: true, force: true });
   }

@@ -2,7 +2,7 @@ import { t } from "../i18n/i18n.ts";
 import { lampGlyph } from "../shared/lamp-glyph.ts";
 import type { AppMetrics, KeepAwake, PcResources } from "../shared/ipc.ts";
 import type { PcState, SessionStatus } from "../shared/status.ts";
-import { bytesText, resourceLine } from "./footer-format.ts";
+import { bytesText, lidMemo, lidMemoOf, lidRow, resourceLine } from "./footer-format.ts";
 import { lucideIcon } from "./lucide.ts";
 
 /** What the window footer reads and does. It never reaches `window.cockpit` itself: main.ts hands everything in. */
@@ -25,13 +25,14 @@ export interface FooterDeps {
   appMetrics(): Promise<AppMetrics>;
   keepAwake(): Promise<KeepAwake>;
   setKeepAwake(mode: KeepAwake, busy: boolean): void | Promise<void>;
-  /** Closing the lid leaves this PC awake, as the OS has it; undefined with no lid. */
+  /** Closing the lid leaves this PC awake, as the OS has it; undefined with no lid; rejects when the OS could not be read. */
   lidAwake(): Promise<boolean | undefined>;
   /** May show the OS admin prompt; resolves to what the OS then says. */
   setLidAwake(on: boolean): Promise<boolean | undefined>;
 }
 
 const POLL_MS = 5000;
+const LID_KEY = "lidMemo";
 
 /**
  * Reads each live PC's load: once when opened, then every 5 s until closed. A PC whose last read has not
@@ -96,7 +97,9 @@ export function mountFooter(right: HTMLElement, deps: FooterDeps): { tick(): voi
   let mode: KeepAwake = "off";
   let busy = false;
   let loaded = false; // until the saved mode is read, "off" is only a guess and must not be sent
-  let lid: boolean | undefined; // read from the OS each time the menu opens; undefined hides the row
+  let lidMemoNow = lidMemo(localStorage.getItem(LID_KEY)); // this PC's lid as last read: shown at once, corrected quietly
+  let lidReading = false;
+  let lidRead = 0; // numbers each answer from the OS, read or switch: only the latest one is kept
   let lidBusy = false; // an admin prompt may be up
   const loads = new Map<string, PcResources | null>();
 
@@ -182,10 +185,19 @@ export function mountFooter(right: HTMLElement, deps: FooterDeps): { tick(): voi
       };
       pop.append(line);
     }
-    if (lid !== undefined) {
+    const lid = lidRow(lidMemoNow, lidReading);
+    if (lid === "loading") {
+      const spinner = node("span", "lamp");
+      spinner.dataset.glyph = "spinner";
+      const line = node("div", "footWait");
+      line.setAttribute("aria-busy", "true");
+      line.setAttribute("role", "status");
+      line.append(node("span", "footName", t("footer.lidChecking")), spinner);
+      pop.append(node("div", "footSep"), line);
+    } else if (lid !== "hidden") {
       const line = row();
       line.setAttribute("role", "switch");
-      line.setAttribute("aria-checked", String(lid));
+      line.setAttribute("aria-checked", String(lid === "on"));
       line.disabled = lidBusy;
       line.setAttribute("aria-busy", String(lidBusy));
       line.title = t("footer.lidTip");
@@ -193,13 +205,13 @@ export function mountFooter(right: HTMLElement, deps: FooterDeps): { tick(): voi
       line.onclick = () => {
         lidBusy = true;
         fill();
-        const done = (now: boolean | undefined) => {
-          lid = now;
+        const done = () => {
           lidBusy = false;
           refill();
           if (open === "awake" && !pop?.contains(document.activeElement)) pop?.querySelector<HTMLElement>('[role="switch"]')?.focus(); // it was disabled while waiting
         };
-        deps.setLidAwake(!lid).then(done, () => done(lid));
+        const n = ++lidRead;
+        deps.setLidAwake(lid !== "on").then((now) => { if (n === lidRead) rememberLid(now); }, () => {}).finally(done);
       };
       pop.append(node("div", "footSep"), line, node("div", "footNote footHint", t("footer.lidHint")));
     }
@@ -212,6 +224,16 @@ export function mountFooter(right: HTMLElement, deps: FooterDeps): { tick(): voi
     const at = [...pop.querySelectorAll("button")].indexOf(document.activeElement as HTMLButtonElement);
     fill();
     if (at >= 0) pop.querySelectorAll<HTMLElement>("button")[at]?.focus();
+  };
+
+  const rememberLid = (read: boolean | undefined) => { lidMemoNow = lidMemoOf(read); localStorage.setItem(LID_KEY, lidMemoNow); };
+
+  /** Asks the OS whether there is a lid and how it is set; a failed read leaves what is remembered alone. */
+  const readLid = () => {
+    if (lidReading || lidBusy) return;
+    lidReading = true;
+    const n = ++lidRead;
+    deps.lidAwake().then((now) => { if (n === lidRead) rememberLid(now); }, () => {}).finally(() => { lidReading = false; refill(); });
   };
 
   const wrap = (line: HTMLElement, extra: HTMLElement): HTMLElement => {
@@ -269,7 +291,7 @@ export function mountFooter(right: HTMLElement, deps: FooterDeps): { tick(): voi
     document.addEventListener("pointerdown", onPointerDown, true);
     document.addEventListener("keydown", onKey, true);
     if (kind === "pcs") poller.open();
-    if (kind === "awake" && !lidBusy) deps.lidAwake().then((now) => { if (now !== lid && !lidBusy) { lid = now; refill(); } }, () => {});
+    if (kind === "awake" && lidMemoNow !== "none") readLid(); // fresh on/off; a remembered desktop is not asked again
     (pop.querySelector<HTMLElement>(`.footRow[aria-pressed="true"]`) ?? pop.querySelector<HTMLElement>("button"))?.focus();
   };
   for (const kind of ["pcs", "sessions", "awake"] as const) items[kind].onclick = () => show(kind);
@@ -283,6 +305,7 @@ export function mountFooter(right: HTMLElement, deps: FooterDeps): { tick(): voi
   busy = deps.working();
   deps.keepAwake().then((saved) => { mode = saved; loaded = true; void deps.setKeepAwake(mode, busy); paintItems(); }, () => {});
   paintItems();
+  readLid(); // once per app start, menu or not: corrects what is remembered if this PC changed
 
   return {
     tick() {

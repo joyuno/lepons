@@ -1,7 +1,9 @@
 package main
 
 import (
+	"bytes"
 	"context"
+	"log"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -22,6 +24,8 @@ func reset() {
 	conns = 0
 	full = map[string]time.Time{}
 	lastSweep = time.Time{}
+	refusedAt = map[string]time.Time{}
+	refusedSkip = map[string]int{}
 }
 
 const id = "0123456789abcdef0123456789abcdef"
@@ -192,6 +196,72 @@ func TestServeRejectsFastReconnects(t *testing.T) {
 	defer mu.Unlock()
 	if conns != 0 || len(perIP) != 0 {
 		t.Fatalf("거절한 연결이 자리를 차지했다: conns=%d perIP=%v", conns, perIP)
+	}
+}
+
+// 거절도 한 줄 남긴다. 처리방침에 적은 것만: 시각, 방 앞 6자리, 역할, 이유. IP와 방 ID 전체는 없다.
+func TestServeLogsRefusals(t *testing.T) {
+	reset()
+	var out bytes.Buffer
+	log.SetOutput(&out)
+	t.Cleanup(func() { log.SetOutput(os.Stderr) })
+	srv := httptest.NewServer(http.HandlerFunc(serveWS))
+	t.Cleanup(srv.Close)
+	get := func(role string) int {
+		res, err := http.Get(srv.URL + "/ws?room=" + id + "&role=" + role)
+		if err != nil {
+			t.Fatal(err)
+		}
+		res.Body.Close()
+		return res.StatusCode
+	}
+
+	mu.Lock()
+	perIP["127.0.0.1"] = maxPerIP
+	mu.Unlock()
+	if code := get("phone"); code != http.StatusServiceUnavailable {
+		t.Fatalf("503이어야 한다: %d", code)
+	}
+	reset()
+	mu.Lock()
+	full["127.0.0.1"] = time.Now().Add(newBurst * newEvery)
+	mu.Unlock()
+	if code := get("pc"); code != http.StatusTooManyRequests {
+		t.Fatalf("429여야 한다: %d", code)
+	}
+	get("nobody") // 형식이 틀린 요청은 남기지 않는다. 받은 값을 기록에 쓰지 않기 위해서다.
+
+	lines := strings.Split(strings.TrimSpace(out.String()), "\n")
+	if len(lines) != 2 || !strings.HasSuffix(lines[0], " refused room=012345 role=phone why=full") || !strings.HasSuffix(lines[1], " refused room=012345 role=pc why=rate") {
+		t.Fatalf("거절 기록이 다르다: %q", out.String())
+	}
+	if strings.Contains(out.String(), "127.0.0.1") || strings.Contains(out.String(), id) {
+		t.Fatalf("IP나 방 ID 전체가 기록에 남았다: %q", out.String())
+	}
+}
+
+// 거절이 쏟아져도 이유마다 1초에 한 줄만 남긴다. 그래야 하루 상한이 차서 그날의 정상 기록이 버려지지 않는다.
+// 건너뛴 수는 다음 줄에 붙인다.
+func TestRefusalLogIsRateLimited(t *testing.T) {
+	reset()
+	var out bytes.Buffer
+	log.SetOutput(&out)
+	t.Cleanup(func() { log.SetOutput(os.Stderr) })
+	now := time.Now()
+	for i := 0; i < 5; i++ {
+		logRefused("012345", "pc", "rate", now)
+	}
+	logRefused("012345", "phone", "full", now) // 다른 이유는 따로 센다.
+	logRefused("abcdef", "phone", "rate", now.Add(time.Second))
+	lines := strings.Split(strings.TrimSpace(out.String()), "\n")
+	want := []string{" refused room=012345 role=pc why=rate", " refused room=012345 role=phone why=full", " refused room=abcdef role=phone why=rate skipped=4"}
+	if len(lines) != len(want) {
+		t.Fatalf("줄 수가 다르다: %q", out.String())
+	}
+	for i, w := range want {
+		if !strings.HasSuffix(lines[i], w) {
+			t.Fatalf("%d번째 줄이 다르다: %q, 원하는 끝: %q", i, lines[i], w)
+		}
 	}
 }
 

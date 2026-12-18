@@ -15,7 +15,7 @@ import { codexRolloutFiles, codexRolloutTail, fileTail, latestCodexRollout, remo
 import { localPast, parsePastListing, remoteClaudePastScript, remoteCodexPastScript } from "../workflow/past.ts";
 import { probeCommand, readWithProbe, type ProbedRead } from "../workflow/probe.ts";
 import { afterMark, heldRecord, marked, type HeldMiss, type HeldText } from "../workflow/held-record.ts";
-import { pickScript } from "../workflow/owner.ts";
+import { pickScript, type BotNames } from "../workflow/owner.ts";
 import { latestTranscript, latestTranscriptTail, parseFileList, projectSlug, remoteTranscriptListScript, remoteTranscriptTailScript, transcriptFiles, transcriptStamp, transcriptText } from "../workflow/transcript.ts";
 import type { RecordFormat, RecordTail } from "../workflow/turn.ts";
 import { pickOpencodeSession } from "../workflow/opencode.ts";
@@ -211,7 +211,7 @@ export interface Machine {
    */
   agentFile(kind: AgentKind, file: string): Promise<string | undefined>;
   /** One task for an agent in a folder, and its answer. `env` reaches this PC's agent only; another PC has its own. */
-  delegate(kind: AgentKind, folder: string, instructions: string, env: NodeJS.ProcessEnv): Promise<string>;
+  delegate(kind: AgentKind, folder: string, instructions: string, env: NodeJS.ProcessEnv, command?: string): Promise<string>;
 
   /** A directory for the folder picker, links included. An empty path is the account's home. */
   list(path: string): Promise<BrowseResult>;
@@ -231,9 +231,9 @@ export interface Machine {
   /**
    * The end of the newest record an agent keeps for a folder (empty when it has
    * none yet), with this machine's clock. Undefined when it cannot be asked.
-   * Here and below, `bot`: that bot's record, by its name; none, a person's (owner.ts). OpenCode's are not told apart.
+   * Here and below, `bot`: that bot's record, by its slug or name; none, a person's (owner.ts). OpenCode's are not told apart.
    */
-  recordTail(format: RecordFormat, folder: string, bot?: string): Promise<RecordTail | undefined>;
+  recordTail(format: RecordFormat, folder: string, bot?: BotNames): Promise<RecordTail | undefined>;
   /**
    * The newest record an agent keeps for a folder, for what it says rather than
    * how it ends. Over SSH its last 500KB only: enough for recent activity without
@@ -241,20 +241,20 @@ export interface Machine {
    * because the parsers skip what does not parse. Undefined when it has none.
    * `own` (Codex only): the session's own rollout, read wherever it is instead of the newest; nothing while it is missing.
    */
-  record(format: RecordFormat, folder: string, bot?: string, own?: string): Promise<string | undefined>;
+  record(format: RecordFormat, folder: string, bot?: BotNames, own?: string): Promise<string | undefined>;
   /**
    * Claude's newest record for a folder, at least its last `bytes` (whole lines): all of it here, and over SSH
    * kept between reads, so a read fetches only what was written since (held-record.ts). `whole` when it is all there.
    * Undefined: there is none; a HeldMiss says why none could be read. `own`: the session's own record, read wherever
    * it is instead of the newest; while it is missing the session has not written yet, so it reads as empty.
    */
-  claudeRecord(folder: string, bytes: number, bot?: string, own?: string): Promise<HeldText | HeldMiss | undefined>;
+  claudeRecord(folder: string, bytes: number, bot?: BotNames, own?: string): Promise<HeldText | HeldMiss | undefined>;
   /**
    * A string that stays the same while that record does, so it need not be read
    * and parsed again. Undefined when it cannot tell: Codex's rollout is found only
    * by reading it, so it has none. `own`: the stamp of that record rather than the newest.
    */
-  recordStamp(format: RecordFormat, folder: string, bot?: string, own?: string): Promise<string | undefined>;
+  recordStamp(format: RecordFormat, folder: string, bot?: BotNames, own?: string): Promise<string | undefined>;
   /**
    * Every record file an agent keeps for a folder, each with a mark that changes when the file does: two lists
    * tell which file a run wrote. Undefined where files cannot be told apart (OpenCode keeps none) or listed.
@@ -376,7 +376,7 @@ export function localMachine(trash: MachineReach["trash"]): Machine {
       await mkdir(dirname(path), { recursive: true });
       return path;
     },
-    delegate: (kind, folder, instructions, env) => runDelegatedTask(kind, folder, instructions, undefined, env),
+    delegate: (kind, folder, instructions, env, command) => runDelegatedTask(kind, folder, instructions, undefined, env, command),
 
     list: listLocalDirectory,
     listInside: phoneDirectory,
@@ -557,7 +557,7 @@ export function sshMachine(node: SshNode, reach: MachineReach): Machine {
       const made = await run(`command -v ${programOf(kind)} >/dev/null 2>&1 && mkdir -p "$HOME"/${posixQuote(file.slice(0, file.lastIndexOf("/")))}`, { login: true });
       return made?.code === 0 ? file : undefined;
     },
-    delegate: async (kind, folder, instructions, env) => runDelegatedTask(kind, folder, instructions, options(), env),
+    delegate: async (kind, folder, instructions, env, command) => runDelegatedTask(kind, folder, instructions, options(), env, command),
 
     list: async (path) => {
       const key = await reach.ensureKeyReady(node);

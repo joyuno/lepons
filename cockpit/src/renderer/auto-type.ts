@@ -2,11 +2,16 @@
  * Typing Lepons does into a person's session by itself -- a handoff, the phone's input, a chat line that waited, 자리
  * 비움 기본 답 -- goes in only while nobody is typing there: no key pressed in that pane for KEYS_QUIET_MS (real
  * keydowns, counted apart from main's lastInputAt, which Lepons' own pastes reach too), and the CLI's prompt line
- * holding none of their words. Else it waits, a bounded time.
+ * holding none of their words (for the phone's input and the like, mayType: only words their keys put there). Else it
+ * waits, a bounded time.
  */
 export const KEYS_QUIET_MS = 3000;
 /** How long a held typing waits before it says so (the phone's request has 20 s before it gives up itself). */
 export const AUTO_WAIT_MS = 15_000;
+/** The longest the phone's input is held past AUTO_WAIT_MS: then it is dropped and said, never a wait without end. */
+export const PHONE_HOLD_MAX = 10 * 60_000;
+/** A question off the screen this long has gone, not been redrawn: two looks of untilFree's at least. */
+export const ASK_GONE_MS = 500;
 
 /** A prompt line: Claude's "❯", Codex's "›", Gemini's "│ >"; not a menu's numbered row ("❯ 1. Yes"). */
 const PROMPT = /^\s*(?:│\s*)?[❯›>](?:\s|$)/;
@@ -39,14 +44,44 @@ export const personTyping = (keyAt: number | undefined, now: number, menu: boole
 /** No key pressed in the pane (`keyAt`, its last) for KEYS_QUIET_MS: a remote screen lags a key by a round trip. */
 export const keysQuiet = (keyAt: number | undefined, now: number): boolean => now - (keyAt ?? -Infinity) >= KEYS_QUIET_MS;
 
+/** How long with no key in a pane and no prompt line seen before a draft there is let go (draftGone): a pause mid-thought, a redraw, keep it. */
+export const DRAFT_FORGET_MS = 60_000;
+
+/**
+ * Whether a key pressed in a pane may leave the person's words in its prompt (mayType's `drafted`): a letter, an IME's,
+ * an Enter with a modifier (a new line in it), ↑/↓ (a prompt called back), Tab, Esc (a stop Claude answers by putting
+ * lines back). A plain Enter neither starts nor ends one: a completion's or a menu's leaves the words. With a question on
+ * screen (`menu`) the keys answer it: none of them is a draft. A paste is counted where it is pasted.
+ */
+export const startsDraft = (event: { key: string; ctrlKey: boolean; metaKey: boolean; altKey: boolean; shiftKey: boolean; isComposing: boolean }, menu: boolean): boolean =>
+  !menu && (event.isComposing || event.key === "Process" || (event.key === "Enter" ? event.shiftKey || event.altKey || event.ctrlKey || event.metaKey
+    : ["ArrowUp", "ArrowDown", "Tab", "Escape"].includes(event.key) || (event.key.length === 1 && !event.ctrlKey && !event.metaKey)));
+
+/**
+ * Whether a draft is over by a read of the prompt (`words`, promptWords): empty, with the person's keys quiet (a remote
+ * screen lags them); no prompt line seen and no key for DRAFT_FORGET_MS; or, while Claude works or compacts (`working`,
+ * its working line on screen), the words the line the person sent with their last key, a plain Enter (`sent`, the
+ * prompt's words at it): queued, or left above a compaction, not a draft. Any other words keep it, whoever drew them:
+ * a hold PHONE_HOLD_MAX ends is better than a line typed into the person's words and sent with them. ponytail: words
+ * grown since the Enter (a completion it picked, or the screen behind the last keys at it) keep it too.
+ */
+export function draftGone(words: string | undefined, keyAt: number | undefined, now: number, sent?: string, working = false): boolean {
+  const flat = (text: string) => text.replace(/\s+/g, " ").trim();
+  if (words !== undefined && words !== "" && working && sent !== undefined) return flat(sent).startsWith(flat(words));
+  return words === "" ? keysQuiet(keyAt, now) : words === undefined && now - (keyAt ?? -Infinity) >= DRAFT_FORGET_MS;
+}
+
 /**
  * Whether automatic typing may go now: the screen asks what it asked when the typing was meant (`aimed`: "" none -- a
- * line for the prompt; else that question, as askOnScreen names it -- keys for it), and nobody is typing (personTyping,
- * the prompt read only while no question is up). A question come up since, or gone, holds it: its keys, and an Enter
- * above all, would answer what nobody saw.
+ * line for the prompt; else that question, as askOnScreen names it -- keys for it), no key pressed in the pane for
+ * KEYS_QUIET_MS, and, while no question is up, no draft of the person's in the prompt: words on screen there only with
+ * `drafted`, a key of theirs that can leave words there (startsDraft), a paste, a stop, or Lepons' own line left without
+ * its Enter, since a read found the prompt empty (draftGone). Words alone are not enough: Claude draws
+ * its own there (queued lines, a prompt above a compaction), and a line held on them waited minutes for nobody. A
+ * question come up since, or gone, holds it: its keys, and an Enter above all, would answer what nobody saw.
  */
-export const mayType = (state: { ask: string; aimed: string; keyAt: number | undefined; now: number; rows: ReadonlyArray<{ text: string; typed: string }> }): boolean =>
-  state.ask === state.aimed && !personTyping(state.keyAt, state.now, state.ask !== "", state.rows);
+export const mayType = (state: { ask: string; aimed: string; keyAt: number | undefined; now: number; rows: ReadonlyArray<{ text: string; typed: string }>; drafted: boolean }): boolean =>
+  state.ask === state.aimed && keysQuiet(state.keyAt, state.now) && (state.ask !== "" || !(state.drafted && promptHasWords(state.rows)));
 
 /**
  * Whether a Claude cut off from lepons may be restarted now (main.ts restartWhenIdle): up, not at work, no question on
@@ -75,30 +110,57 @@ export async function typeWhenFree(
 /**
  * One look for the phone's input: "gone" once the session it was sent to is no more (`sent`, that session's instance;
  * `now`, the one under its key now -- a session closed and one opened again in the folder are not the same, a
- * reconnect or a restart keeps it), else "go" when it is the oldest waiting there, the session takes typing, and
- * mayType says so.
+ * reconnect or a restart keeps it), once the question it was meant for has been off the screen ASK_GONE_MS (`askOff`),
+ * or once the PC's note dropped it (`drop`); else "go" when it is the oldest waiting there, the session takes typing,
+ * and mayType says so.
  */
-export const phoneStep = (state: { sent: number; now: number; first: boolean; ready: boolean; may: boolean }): "go" | "wait" | "gone" =>
-  state.sent !== state.now ? "gone" : state.first && state.ready && state.may ? "go" : "wait";
+export const phoneStep = (state: { sent: number; now: number; first: boolean; ready: boolean; may: boolean; askOff?: number; drop?: boolean }): "go" | "wait" | "gone" =>
+  state.sent !== state.now || state.drop || (state.askOff ?? 0) >= ASK_GONE_MS ? "gone" : state.first && state.ready && state.may ? "go" : "wait";
 
 /**
  * The phone's input, a person's own send there, held for the person at the PC: typed as soon as `io.step` says go; past
- * `ms` the phone is told it is kept (`io.queued`) and it goes on waiting, with no end but its session's (`io.dropped`).
+ * `ms` the phone is told it is kept (`io.queued`) and it waits on, `max` at most: dropped and said (`io.dropped`, "late"),
+ * as when `io.step` says gone ("gone").
  */
 export async function phoneInput(
-  io: { step(): "go" | "wait" | "gone"; type(): void; queued(): void; dropped(): void },
+  io: { step(): "go" | "wait" | "gone"; type(): void; queued(): void; dropped(why: "gone" | "late"): void },
   ms = AUTO_WAIT_MS,
   sleep?: (ms: number) => Promise<void>,
   now?: () => number,
+  max = PHONE_HOLD_MAX,
 ): Promise<"go" | "gone"> {
   let step = await untilFree(io.step, ms, sleep, now);
   if (step === "late") {
     io.queued();
-    step = await untilFree(io.step, Infinity, sleep, now);
+    step = await untilFree(io.step, max, sleep, now);
   }
   if (step === "go") io.type();
-  else io.dropped();
+  else io.dropped(step);
   return step === "go" ? "go" : "gone";
+}
+
+/**
+ * The phone's input through its session's line (`waits`, ids oldest first, the key gone with the last): `io.run` it
+ * (phoneInput), then, however it ended -- an error is "gone" -- `io.reply` main and `io.settle` (its note off, the pause
+ * before the next), and only then off the line, so the next waits for all of it.
+ */
+export async function phoneLine(
+  waits: Map<string, string[]>,
+  key: string,
+  id: string,
+  io: { run(): Promise<"go" | "gone">; reply(end: "go" | "gone"): void; settle(end: "go" | "gone"): unknown },
+): Promise<"go" | "gone"> {
+  waits.set(key, [...waits.get(key) ?? [], id]);
+  const end = await io.run().catch(() => "gone" as const);
+  try {
+    io.reply(end);
+    await io.settle(end);
+  } finally {
+    const left = waits.get(key)?.filter((one) => one !== id) ?? [];
+    if (left.length) waits.set(key, left);
+    else waits.delete(key);
+  }
+  return end;
 }
 
 /**

@@ -182,3 +182,20 @@ test("a folder gone with both its session and its changes tab is named once", ()
   ] };
   assert.deepEqual(restorable(layoutOf(tree, {}), () => false, (id) => id === "n").gone, [key]);
 });
+
+test("a picked grid's mark round-trips through text; a split without one gets none", () => {
+  const grid: SavedPane = { ...tree, children: [tree.children[0]!, { ...tree.children[0]!, id: "pane-5" }], grid: true } as SavedPane;
+  const saved = layoutOf(grid, {});
+  assert.deepEqual(readLayout(JSON.stringify(saved), fileProject), saved);
+  assert.equal("grid" in readLayout(JSON.stringify(layoutOf(tree, {})), fileProject)!.tree, false);
+});
+
+test("a picked 1×1's mark, on a lone pane, round-trips through text and a restore; a lone pane without one gets none", () => {
+  const lone: SavedPane = { kind: "leaf", id: "pane-root", project: "n::r", tabs: [{ kind: "session", key: "n::r" }], active: 0, grid: true };
+  const saved = layoutOf(lone, {});
+  const read = readLayout(JSON.stringify(saved), fileProject)!;
+  assert.deepEqual(read, saved);
+  assert.equal(restorable(read, () => true, () => true).tree.grid, true);
+  const { grid: _, ...plain } = lone;
+  assert.equal("grid" in readLayout(JSON.stringify(layoutOf(plain, {})), fileProject)!.tree, false);
+});

@@ -16,7 +16,7 @@ const fixture = JSON.parse(readFileSync(new URL("./cua-tools.fixture.json", impo
 
 const catalog: RepoCatalog = { list: () => [], find: () => undefined };
 const nope = async () => ({ ok: false as const, error: "unused" });
-const hub: DelegationHub = { delegate: nope, check: nope, schedule: nope, schedules: nope, unschedule: nope, bot: nope, bots: nope, updateBot: nope };
+const hub: DelegationHub = { delegate: nope, check: nope, schedule: nope, schedules: nope, unschedule: nope, bot: nope, bots: nope, updateBot: nope, messageBot: nope, askYou: nope, suggest: nope };
 
 function fakeDesktop(answer: ToolResult = { ok: true, content: [{ type: "text", text: "{}" }] }) {
   const runs: Array<{ key: string; tool: string; args: Record<string, unknown> }> = [];

@@ -5,7 +5,7 @@ import { mkdirSync, mkdtempSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { claudeEntry, codexEntry, codexNames, localPast, parsePastListing, remoteClaudePastScript, remoteCodexPastScript } from "./past.ts";
-import { projectSlug } from "./transcript.ts";
+import { PEER_PREAMBLE, projectSlug } from "./transcript.ts";
 
 const id = "95c7d9d4-d741-4643-9f06-2e0f431f1a40";
 const line = (type: string, key: string, value: string) => JSON.stringify({ type, [key]: value, sessionId: id });
@@ -17,6 +17,14 @@ test("a Claude title is the operator's own name, then Claude's, then the last pr
   assert.equal(claudeEntry(id, 5, [line("custom-title", "customTitle", "app"), ai].join("\n"), "app")?.title, "zsrch 위치");
   assert.equal(claudeEntry(id, 5, prompts.join("\n"), "app")?.title, "second");
   assert.deepEqual(claudeEntry(id, 5, '{"type":"user","cwd":"/x"}\n{"type":"ai-ti', "app"), { agent: "claude", id, at: 5, title: "" });
+});
+
+test("a last prompt that is another session's message is no title", () => {
+  const peer = line("last-prompt", "lastPrompt", `${PEER_PREAMBLE} <teammate-message teammate_id="x">`);
+  const mine = line("last-prompt", "lastPrompt", "mine");
+  assert.equal(claudeEntry(id, 5, [mine, peer].join("\n"), "app")?.title, "mine");
+  assert.equal(claudeEntry(id, 5, peer, "app")?.title, "");
+  assert.equal(claudeEntry(id, 5, [peer, line("ai-title", "aiTitle", "T")].join("\n"), "app")?.title, "T");
 });
 
 test("programs driving Claude, and files that are not conversations, are not offered", () => {

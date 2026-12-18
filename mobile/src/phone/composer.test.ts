@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { composerAction, formAnswered, formAnswers, menuKeys } from "./composer.ts";
+import { composerAction, formAnswered, formAnswers, formNext, menuKeys, recommendedStart } from "./composer.ts";
 import { menuQuestion } from "./menu.ts";
 
 test("a menu's question is the text right above its first option", () => {
@@ -47,9 +47,37 @@ test("an unnumbered picker's row sends its arrows and Enter, in turn", () => {
 test("a whole question set goes to the PC as its answers, one per question: picks, or a single-select's words", () => {
   assert.deepEqual(formAnswers(3, [{ picks: [2, 0] }, { picks: [], text: "  Medium " }, { picks: [1] }]), [{ picks: [2, 0] }, { text: "Medium" }, { picks: [1] }]);
   assert.deepEqual(formAnswers(2, [{ picks: [0], text: " " }]), [{ picks: [0] }, { picks: [] }], "blank words are no words; a missing answer sends none");
+  assert.deepEqual(formAnswers(1, [{ picks: [0, 2], text: " XL " }]), [{ picks: [0, 2], text: "XL" }], "a held card's ticks with 직접 입력 go together");
   assert.equal(formAnswered(undefined), false);
   assert.equal(formAnswered({ picks: [] }), false);
   assert.equal(formAnswered({ picks: [], text: " " }), false);
   assert.equal(formAnswered({ picks: [0] }), true);
   assert.equal(formAnswered({ picks: [], text: "Medium" }), true);
+});
+
+test("★추천 is picked from the start on single-select questions only; a bad index picks nothing", () => {
+  const q = (over = {}) => ({ multiSelect: false, options: [{}, {}], ...over });
+  assert.deepEqual(recommendedStart([q({ recommended: 1 }), q(), q({ recommended: 2 }), q({ multiSelect: true, recommended: 0 })]), [{ picks: [1] }, undefined, undefined, undefined]);
+});
+
+test("typed words in a question card move to the next unanswered question, or send the set", () => {
+  assert.equal(formNext([undefined, undefined], 2, 0, "my words", false), 1);
+  assert.equal(formNext([undefined, { picks: [1] }], 2, 0, "my words", false), "send");
+  assert.equal(formNext([undefined, undefined], 2, 1, "my words", false), 0);
+  assert.equal(formNext([undefined], 1, 0, "my words", false), "send");
+});
+
+test("empty typed words do nothing", () => {
+  assert.equal(formNext([undefined, { picks: [0] }], 2, 0, "", false), undefined);
+  assert.equal(formNext([undefined, { picks: [0] }], 2, 0, "  ", false), undefined);
+});
+
+test("typed words with ticks move on but never send by themselves", () => {
+  assert.equal(formNext([undefined, undefined], 2, 0, "x", true), 1);
+  assert.equal(formNext([undefined, { picks: [0] }], 2, 0, "x", true), undefined);
+});
+
+test("the next unanswered question is searched forward from this one, wrapping", () => {
+  assert.equal(formNext([undefined, { picks: [0] }, undefined], 3, 1, "x", false), 2);
+  assert.equal(formNext([undefined, { picks: [0] }, undefined], 3, 2, "x", false), 0);
 });

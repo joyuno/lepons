@@ -2,7 +2,7 @@ import type { Machine } from "../machine/machine.ts";
 import { formatDate, t } from "../i18n/i18n.ts";
 import { posixQuote } from "../session/state.ts";
 import { agentBinDirs, agentPath } from "./install.ts";
-import { NO_SESSION_KEY, SESSION_VARIABLE } from "../mcp/caller.ts";
+import { NO_SESSION_KEY, ownedRunValue, SESSION_VARIABLE } from "../mcp/caller.ts";
 
 /**
  * Agent runs on a timetable that live on the machine that runs them -- cron on
@@ -77,14 +77,15 @@ function at(text: string | undefined): { hour: number; minute: number } | undefi
   return hour === undefined || minute === undefined ? undefined : { hour, minute };
 }
 
-/** A timetable in words, not cron: "매일 09:00", "월, 금 09:00". Here so the window words a bot's jobs as the approval does. */
+/** A timetable in words, not cron: "매일 09:00", "평일 09:00", "매주 월, 금 09:00". Here so the window words a bot's jobs as the approval does. */
 export function describeWhen(when: When): string {
   const minute = String(when.minute).padStart(2, "0");
   if (when.hour === undefined) return t("schedule.hourly", { minute });
   const time = `${String(when.hour).padStart(2, "0")}:${minute}`;
   if (when.days === undefined) return t("schedule.daily", { time });
+  if (when.days.join(",") === "1,2,3,4,5") return t("schedule.weekdays", { time });
   // 2026-11-01 was a Sunday, so day n of the week is the n-th day after it.
-  return `${when.days.map((day) => formatDate(new Date(2026, 10, 1 + day), { weekday: "short" })).join(", ")} ${time}`;
+  return t("schedule.weekly", { days: when.days.map((day) => formatDate(new Date(2026, 10, 1 + day), { weekday: "short" })).join(", "), time });
 }
 
 /** The 5-field cron for a When. */
@@ -264,13 +265,14 @@ tmux new-session -d -s '${session}' "sh '$dir/run.sh'" \\; set-option -w -t '=${
 }
 
 /** The POSIX runner, run.sh. */
-export function posixRunner(id: string, folder: string, command: string): string {
+export function posixRunner(id: string, folder: string, command: string, owner?: string): string {
   return `#!/bin/sh
 # Lepons schedule ${id}. cron starts this through the account's login shell.
 # Where the agents' installers put them, which that shell may not have on PATH.
 ${agentPath}
 # A scheduled run is no session: its MCP header names none, so no open session's approvals are its.
-export ${SESSION_VARIABLE}=${NO_SESSION_KEY}
+# Made by a bot, it carries that bot's key behind the "-", so create_bot and update_bot are still checked as that bot in the run.
+export ${SESSION_VARIABLE}=${owner === undefined ? NO_SESSION_KEY : posixQuote(ownedRunValue(owner))}
 dir="$HOME/.lepons/schedules/${id}"
 mkdir -p "$dir/runs" || exit 1
 # One run at a time. mkdir is atomic everywhere (flock is not on macOS). A lock
@@ -343,12 +345,12 @@ const BOM = "\uFEFF";
  * limit -- the agent and whatever it started -- by force; Windows has no TERM
  * to send first. The precheck and the agent share one budget, as on POSIX.
  */
-export function windowsRunner(id: string, folder: string, command: string): string {
+export function windowsRunner(id: string, folder: string, command: string, owner?: string): string {
   return `${BOM}# Lepons schedule ${id}. Task Scheduler starts this.
 # Where the agents' installers put them: Claude Code's leaves its folder off PATH.
 $env:Path = "$env:Path;${agentBinDirs.win32.map((dir) => dir.replace(/%(\w+)%/g, "$env:$1")).join(";")}"
 # A scheduled run is no session: its MCP header names none, so no open session's approvals are its.
-$env:${SESSION_VARIABLE} = '${NO_SESSION_KEY}'
+$env:${SESSION_VARIABLE} = ${psQuote(owner === undefined ? NO_SESSION_KEY : ownedRunValue(owner))}
 $dir = $PSScriptRoot
 $null = New-Item -ItemType Directory -Force (Join-Path $dir 'runs')
 # One run at a time: a file held open unshared, which Windows lets go of however this process ends.
@@ -512,6 +514,8 @@ export interface ScheduleInfo {
   windowsLogon?: WindowsLogon;
   /** A Mac, found at install: cron starts launch.sh, which runs it in tmux (macLauncher). */
   darwin?: true;
+  /** The key of the bot that made it (schedule_task from a bot): its runs count as that bot (only the leader may create or update bots). */
+  owner?: string;
 }
 
 /** One schedule to put on a machine, new or edited (the same id rewrites it). */
@@ -532,6 +536,7 @@ export function scheduleInfo(spec: ScheduleSpec, windowsLogon?: WindowsLogon, da
     name: spec.name, folder: spec.folder, cron: spec.cron, executor: spec.executor,
     ...(spec.precheck ? { precheck: spec.precheck } : {}), ...(spec.paused ? { paused: true } : {}),
     ...(windowsLogon ? { windowsLogon } : {}), ...(darwin ? { darwin: true as const } : {}),
+    ...(spec.owner ? { owner: spec.owner } : {}),
   };
   return JSON.stringify(info);
 }
@@ -544,12 +549,12 @@ export function scheduleFiles(spec: ScheduleSpec, windows: boolean): Record<stri
   return windows
     ? {
         "instructions.txt": spec.instructions,
-        "run.ps1": windowsRunner(spec.id, spec.folder, spec.command),
+        "run.ps1": windowsRunner(spec.id, spec.folder, spec.command, spec.owner),
         "precheck.ps1": spec.precheck ? windowsPrecheck(spec.precheck) : "",
       }
     : {
         "instructions.txt": spec.instructions,
-        "run.sh": posixRunner(spec.id, spec.folder, spec.command),
+        "run.sh": posixRunner(spec.id, spec.folder, spec.command, spec.owner),
         "precheck.sh": spec.precheck ? `${spec.precheck}\n` : "",
       };
 }
@@ -717,6 +722,29 @@ export async function setPaused(machine: ScheduleMachine, home: string, id: stri
   const { paused: _was, ...rest } = info;
   const saved = await machine.overwrite(`${dir}/schedule.json`, JSON.stringify(paused ? { ...rest, paused: true } : rest));
   return saved.ok ? { ok: true } : { ok: false, error: `write_failed: schedule.json: ${saved.detail ?? saved.reason}` };
+}
+
+/** Starts the schedule's own runner now, without waiting; its lock turns a second start into a quiet exit. A paused one runs too. */
+export async function runScheduleNow(machine: ScheduleMachine, home: string, id: string): Promise<Done> {
+  const unknown = { ok: false, error: `unknown_schedule: ${id} is not on that machine` } as const;
+  if (!/^[\w-]+$/.test(id)) return unknown;
+  const dir = scheduleDir(home, id);
+  const read = await machine.readText(`${dir}/schedule.json`);
+  const info = read.ok ? parseInfo(read.contents) : undefined;
+  if (!info) return read.ok ? unknown : { ok: false, error: "unreachable: could not reach that machine" };
+  if (machine.windows) {
+    // A disabled (paused) task will not start; its action is run directly. run.ps1 holds its own lock, so an overlap just exits.
+    const runner = `-NoProfile -NonInteractive -ExecutionPolicy Bypass -WindowStyle Hidden -File "${backslashed(dir)}\\run.ps1"`;
+    const start = info.paused
+      ? `Start-Process -FilePath 'powershell.exe' -ArgumentList ${psQuote(runner)} -WindowStyle Hidden`
+      : `Start-ScheduledTask -TaskPath '\\Lepons\\' -TaskName ${psQuote(id)}`;
+    return powershell(machine, `$ErrorActionPreference = 'Stop'\n${start}`);
+  }
+  // A Mac starts launch.sh, as cron and launchd do: only a run under its tmux session reaches the login keychain.
+  const start = (script: string) => `nohup /bin/sh ${posixQuote(`${dir}/${script}`)} </dev/null >/dev/null 2>&1`;
+  // A login shell, for the PATH launch.sh needs (Homebrew's tmux); the subshell goes to the background whole, off the caller's pipes so the call returns at once.
+  const started = await machine.run(`( if [ "$(uname -s)" = Darwin ]; then ${start("launch.sh")}; else ${start("run.sh")}; fi ) </dev/null >/dev/null 2>&1 &`, { login: true });
+  return started?.code === 0 ? { ok: true } : { ok: false, error: `run_failed: ${started?.output.trim() || "unreachable"}` };
 }
 
 /** Takes a schedule off a machine: its crontab line or task, then its folder and logs. */

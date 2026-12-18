@@ -4,8 +4,12 @@ import { stripTypeScriptTypes } from "node:module";
 import { test } from "node:test";
 import { runInNewContext } from "node:vm";
 
-import { agentSpec, botDenyFlag, envPrefix, launchFlags, resumeLine, withUpdate } from "../agent/agents.ts";
+import { agentSpec, BOT_COMPACT_TOKENS, botCompactFlag, botDenyFlag, envPrefix, launchFlags, resumeLine, withUpdate } from "../agent/agents.ts";
 import { codexStartFlag } from "../agent/session-start.ts";
+import { ACCOUNT_TAG_ENV, API_KEY_ENV, clearEnvKeys, DEFAULT_LOGIN, isAccountAgent, isLoginAccount, LOGIN_AGENTS, pinnedStart, startAccount, TOKEN_ENV, withApiKeyHelper } from "../agent/claude-accounts.ts";
+import { validModel } from "../agent/local-llm.ts";
+import { botEnvOf, claudeAskHookSettings, claudeStatusLineSettings, CONTEXT_ID_ENV, contextIdOf } from "../agent/usage.ts";
+import { botKey } from "../shared/ipc.ts";
 import { readTmuxVersion, tmuxVersions } from "../ssh/capabilities.ts";
 import { posixQuote } from "../session/state.ts";
 
@@ -41,7 +45,7 @@ for (const kind of ["local", "ssh"]) {
     const launches = new Map([["pc::repo", { port: 1 }]]);
     const relaunch = runInNewContext(`(${start})`, {
       node: { kind, useTmux: false, agent: "opencode" }, key: "pc::repo", cwd: undefined, repo: undefined,
-      bot: undefined, bypass: false, llmLaunches: launches, accountLaunches: new Map(),
+      bot: undefined, bypass: false, skipAsking: false, botLlmId: () => undefined, llmLaunches: launches, accountLaunches: new Map(),
       llmHost: { launchFor: async () => ({ port: 2 }) },
       session: { write: (line: string) => { writes.push(line); } },
       plan: async (resume: boolean, fresh: boolean) => {
@@ -63,7 +67,7 @@ test("an SSH Claude without tmux gets a new token file for the line typed again,
   const asked: unknown[][] = [];
   const relaunch = runInNewContext(`(${start})`, {
     node: { kind: "ssh", useTmux: false, agent: "claude" }, key: "pc::repo", cwd: undefined, repo: undefined,
-    bot: undefined, bypass: false, llmLaunches: new Map(), accountLaunches: accounts,
+    bot: undefined, bypass: false, skipAsking: false, botLlmId: () => undefined, llmLaunches: new Map(), accountLaunches: accounts,
     claudeAccountOf: new Map([["pc::repo", "token-b"]]), DEFAULT_LOGIN: "", CLAUDE_TOKEN_ENV: "CLAUDE_CODE_OAUTH_TOKEN",
     llmHost: { secretLaunch: async (...args: unknown[]) => (asked.push(args.slice(1)), { flags: "", env: {}, keyFile: "/home/u/.lepons/llm/new.key", keyEnv: "CLAUDE_CODE_OAUTH_TOKEN" }) },
     session: { write: (line: string) => { writes.push(line); } },
@@ -81,7 +85,7 @@ test("an SSH Cursor without tmux gets its API key again in Cursor's own variable
   const asked: unknown[][] = [];
   const relaunch = runInNewContext(`(${start})`, {
     node: { kind: "ssh", useTmux: false, agent: "agent" }, key: "pc::repo", cwd: undefined, repo: undefined,
-    bot: undefined, bypass: false, llmLaunches: new Map(), accountLaunches: accounts,
+    bot: undefined, bypass: false, skipAsking: false, botLlmId: () => undefined, llmLaunches: new Map(), accountLaunches: accounts,
     claudeAccountOf: new Map([["pc::repo", "cursor-key"]]), DEFAULT_LOGIN: "", CLAUDE_TOKEN_ENV: "CLAUDE_CODE_OAUTH_TOKEN",
     llmHost: { secretLaunch: async (_node: unknown, id: string, name: string) => (asked.push([id, name]), { flags: "", env: {}, keyFile: "/home/u/.lepons/llm/new.key", keyEnv: name }) },
     session: { write: () => {} },
@@ -131,4 +135,198 @@ test("every Codex launch line carries SessionStart only when it can run", () => 
   for (const node of [{ ...ssh, home: "" }, { ...ssh, home: "C:/Users/who" }, { ...ssh, id: "gone" }])
     assert.doesNotMatch(launchLine(node, "pc::repo", undefined, false, false, false, false, undefined), /hooks\./);
   assert.doesNotMatch(launchLine({ ...local, agent: "claude" }, "pc::repo", undefined, false, false, false, false, undefined), /hooks\./);
+});
+
+// A bot on an Anthropic API key: accountLaunch, usageFlag and launchLine as index.ts has them.
+const cut = (from: string, end: string): string => {
+  const at = source.indexOf(from);
+  return source.slice(at, source.indexOf(end, at) + end.length);
+};
+
+// A bot's AI compacts early (botCompactEnv, botCompactFlag); a person's session is launched as before.
+test("a bot's launch compacts early on this PC and another, by variable or flag, beside Claude's one --settings", () => {
+  const parts = runInNewContext(`${cut("function launchLine(", "\n}\n")}\n${cut("function buildSession(", "\n}\n")}\n({ launchLine, buildSession })`, {
+    agentSpec, botEnvOf, botCompactFlag, botDenyFlag, envPrefix, launchFlags, resumeLine, withUpdate, codexStartFlag, posixQuote,
+    llmLaunches: new Map(), accountLaunches: new Map(), modelLaunches: new Map(), shares: new Map(),
+    isAccountAgent: () => false, usageFlag: () => "--settings S", sessionEnvFor: () => ({ LEPONS_SESSION: "k" }), shareTokenRead: () => "",
+    agentPath: "PATH=x", LLM_KEY_ENV: "K", nativeTheme: { shouldUseDarkColors: false }, t: (key: string) => key,
+    tmuxCommand: (_name: string, _cwd: string, command: string) => `tmux new ${command}`, tmuxSessionName: (s: string) => s, tmuxScope: (s: string) => s,
+    process: { platform: "win32" }, homedir: () => "C:/u", API_KEY_ENV, clearEnvKeys,
+    LocalSession: class { options: unknown; constructor(options: unknown) { this.options = options; } },
+  });
+  const window = `CLAUDE_CODE_AUTO_COMPACT_WINDOW=${posixQuote(String(BOT_COMPACT_TOKENS))}`;
+  for (const useTmux of [false, true]) {
+    const ssh = { id: "pc", kind: "ssh", agent: "claude", useTmux, home: "/home/u" };
+    for (const resume of [false, true]) {
+      const line: string = parts.launchLine(ssh, "pc::r::bot:a", "/w", resume, false, false, true, undefined, true);
+      assert.ok(line.includes(window) && line.includes(`${CONTEXT_ID_ENV}=${posixQuote(contextIdOf("pc::r::bot:a"))}`), line);
+      assert.equal(line.match(/--settings/g)?.length, resume ? 2 : 1, "one --settings on each launch, resume and its fallback");
+      assert.ok(!parts.launchLine(ssh, "pc::r", "/w", resume, false, false, true, undefined, false).includes("COMPACT"), "a person's session is as before");
+    }
+    const codex: string = parts.launchLine({ ...ssh, agent: "codex" }, "pc::r::bot:a", "/w", false, false, false, true, undefined, true);
+    assert.ok(codex.includes(` -c model_auto_compact_token_limit=${BOT_COMPACT_TOKENS}`), codex);
+    assert.ok(!parts.launchLine({ ...ssh, agent: "codex" }, "pc::r", "/w", false, false, false, true, undefined, false).includes("compact"));
+    assert.ok(!codex.includes(CONTEXT_ID_ENV), "only a Claude bot's status line keeps its context use");
+    const opencode: string = parts.launchLine({ ...ssh, agent: "opencode" }, "pc::r::bot:a", "/w", false, false, false, true, undefined, true);
+    assert.ok(opencode.includes(`OPENCODE_CONFIG_CONTENT=${posixQuote('{"compaction":{"buffer":"40%"}}')}`), opencode);
+  }
+  // This PC: the variable in the terminal's environment, not on its line.
+  const local = { id: "here", kind: "local", agent: "claude" };
+  const bot = parts.buildSession(local, "here::r::bot:a", "C:/w", 80, 24, false, false, false, true, undefined, true).session.options;
+  assert.equal(bot.env.CLAUDE_CODE_AUTO_COMPACT_WINDOW, String(BOT_COMPACT_TOKENS));
+  assert.equal(bot.env[CONTEXT_ID_ENV], contextIdOf("here::r::bot:a"));
+  assert.equal(bot.command.match(/--settings/g)?.length, 1);
+  const person = parts.buildSession(local, "here::r", "C:/w", 80, 24, false, false, false, true, undefined, false).session.options;
+  assert.deepEqual({ ...person.env }, { LEPONS_SESSION: "k" });
+  const shell = parts.buildSession(local, "here::r::bot:a", "C:/w", 80, 24, false, false, true, false, undefined, true).session.options;
+  assert.equal(shell.env.CLAUDE_CODE_AUTO_COMPACT_WINDOW, undefined, "a plain terminal runs no AI");
+});
+
+const keyParts = `${cut("function usageFlag(", "\n}\n")}\n${cut("function launchLine(", "\n}\n")}\n${cut("  const accountLaunch = async", "\n  };\n")}\n({ usageFlag, launchLine, accountLaunch })`;
+const SECRET = "sk-ant-api03-SECRET-never-on-a-line";
+function keyBot(node: Record<string, unknown>, remoteReady: boolean, platform = "linux") {
+  const accountLaunches = new Map();
+  const asked: string[] = [];
+  const parts = runInNewContext(keyParts, {
+    // usageFlag
+    agentSpec, posixQuote, withApiKeyHelper, claudeAskHookSettings, claudeStatusLineSettings,
+    localStatusLine: "C:/u/claude-statusline.json", localKeyStatusLine: "C:/u/claude-statusline-key.json",
+    remoteStatusLineFile: "~/.lepons-statusline.json", remoteKeyStatusLineFile: "~/.lepons-statusline-key.json",
+    remoteStatusLines: new Set(remoteReady ? [node.id] : []), app: undefined, join: undefined, writeFileSync: undefined,
+    // launchLine
+    llmLaunches: new Map(), accountLaunches, modelLaunches: new Map(), isAccountAgent, homedir: () => "C:/u", shares: new Map(), codexStartFlag,
+    API_KEY_ENV, clearEnvKeys, LLM_KEY_ENV: "LEPONS_LLM_KEY", botEnvOf, botCompactFlag, botDenyFlag, launchFlags, resumeLine, withUpdate, envPrefix, agentPath: "PATH=x",
+    sessionEnvFor: () => ({}), shareTokenRead: () => "", nativeTheme: { shouldUseDarkColors: true }, t: (key: string) => key, process: { platform },
+    tmuxCommand: (_name: string, _cwd: string, command: string) => `tmux new ${command}`, tmuxSessionName: (s: string) => s, tmuxScope: (s: string) => s,
+    // accountLaunch
+    llmHost: {
+      accounts: () => ({ order: [""], spent: {} }),
+      // As llm-host's: the key in the variable named, here; through a file read into it, on another PC.
+      secretLaunch: async (at: { kind: string }, _id: string, name: string) => (asked.push(name),
+        at.kind === "local" ? { flags: "", env: { [name]: SECRET } } : { flags: "", env: {}, keyFile: "/home/u/.lepons/llm/k.key", keyEnv: name }),
+    },
+    claudeMoving: new Map(), claudeAccountOf: new Map(), claudeSpent: new Map(), claudeLaunched: new Map(), claudeDirectOf: new Map(), loginMoves: new Map(),
+    spentAccounts: async () => new Set(), pinOf: () => undefined, pinnedStart, startAccount, isLoginAccount, LOGIN_AGENTS, TOKEN_ENV, DEFAULT_LOGIN,
+    ACCOUNT_TAG_ENV, validModel, botKey, bots: { list: () => [{ nodeId: node.id, repoId: "r", slug: "api", account: "ant1", model: "claude-sonnet-4-5", executor: "claude" }] },
+    window: { isDestroyed: () => false, webContents: { send: () => {} } }, channels: {},
+  });
+  return { parts, accountLaunches, asked };
+}
+
+test("a bot on an Anthropic key: its key only in its own variable, read by the apiKeyHelper of Claude's one --settings", async () => {
+  const node = { id: "here", kind: "local", agent: "claude" };
+  const { parts, accountLaunches, asked } = keyBot(node, false);
+  const key = botKey({ nodeId: "here", repoId: "r", slug: "api" });
+  const launch = await parts.accountLaunch("claude", key, node, false);
+  assert.deepEqual(asked, [API_KEY_ENV]);
+  assert.deepEqual(JSON.parse(JSON.stringify(launch.env)), { [API_KEY_ENV]: SECRET, [ACCOUNT_TAG_ENV]: "ant1" }, "never ANTHROPIC_API_KEY: an interactive Claude stops to ask about it");
+  assert.equal(launch.flags, "--model claude-sonnet-4-5");
+  accountLaunches.set(key, launch);
+  const line: string = parts.launchLine(node, key, "C:/work", false, false, false, false, undefined, true);
+  assert.equal(line.match(/--settings/g)?.length, 1, line);
+  assert.match(line, /--settings (?:"C:\/u\/claude-statusline-key\.json"|'C:\/u\/claude-statusline-key\.json')/);
+  assert.match(line, /--model claude-sonnet-4-5/);
+  assert.ok(!line.includes(SECRET) && !/\bANTHROPIC_/.test(line.replace(clearEnvKeys("posix"), "")), line);
+  // Any other Claude session keeps the plain file.
+  accountLaunches.delete(key);
+  assert.match(parts.launchLine(node, key, "C:/work", false, false, false, false, undefined, true), /claude-statusline\.json/);
+});
+
+test("on another PC the key comes from its file into the same variable; the settings carry the helper for that PC's shell", async () => {
+  for (const windows of [false, true]) {
+    const node = { id: "pc", kind: "ssh", agent: "claude", useTmux: false, windows, home: "/home/u" };
+    const { parts, accountLaunches } = keyBot(node, false);
+    const key = botKey({ nodeId: "pc", repoId: "r", slug: "api" });
+    const launch = await parts.accountLaunch("claude", key, node, false);
+    assert.equal(launch.keyEnv, API_KEY_ENV);
+    accountLaunches.set(key, launch);
+    const line: string = parts.launchLine(node, key, "/work", false, false, false, false, undefined, true);
+    assert.ok(line.includes(`export ${API_KEY_ENV}="$(cat '/home/u/.lepons/llm/k.key'`), line);
+    assert.equal(line.match(/echo --settings/g)?.length, 1);
+    assert.ok(line.includes("> ~/.lepons-statusline-key.json"), line);
+    // Claude on a Windows PC runs the helper in cmd, elsewhere in /bin/sh.
+    const shell = windows ? "cmd" : "posix";
+    assert.ok(line.includes(posixQuote(withApiKeyHelper(claudeAskHookSettings, shell))) && line.includes(posixQuote(withApiKeyHelper(claudeStatusLineSettings, shell))), line);
+    assert.equal(JSON.parse(withApiKeyHelper(claudeAskHookSettings, shell)).apiKeyHelper, windows ? `echo %${API_KEY_ENV}%` : `printf '%s' "$${API_KEY_ENV}"`);
+    assert.ok(!line.includes(SECRET) && !/\bANTHROPIC_/.test(line.replace(clearEnvKeys("posix"), "")), line);
+  }
+  const ready = keyBot({ id: "pc", kind: "ssh", agent: "claude", useTmux: false }, true);
+  assert.equal(ready.parts.usageFlag({ id: "pc", kind: "ssh", agent: "claude" }, "posix", true), "--settings ~/.lepons-statusline-key.json");
+});
+
+test("a key bot's line clears an ANTHROPIC_API_KEY or ANTHROPIC_AUTH_TOKEN the PC already has, before Claude; no other launch does", async () => {
+  const cases = [
+    { node: { id: "here", kind: "local", agent: "claude" }, platform: "win32", shell: "cmd" as const },
+    { node: { id: "here", kind: "local", agent: "claude" }, platform: "linux", shell: "posix" as const },
+    ...[false, true].flatMap((windows) => [false, true].map((useTmux) =>
+      ({ node: { id: "pc", kind: "ssh", agent: "claude", useTmux, windows, home: "/home/u" }, platform: "win32", shell: "posix" as const }))),
+  ];
+  for (const { node, platform, shell } of cases) {
+    const { parts, accountLaunches } = keyBot(node, false, platform);
+    const key = botKey({ nodeId: node.id, repoId: "r", slug: "api" });
+    accountLaunches.set(key, await parts.accountLaunch("claude", key, node, false));
+    for (const resume of [false, true]) {
+      const line: string = parts.launchLine(node, key, "/work", resume, false, false, false, undefined, true);
+      const at = line.indexOf(clearEnvKeys(shell));
+      assert.ok(at >= 0 && line.indexOf(clearEnvKeys(shell), at + 1) < 0, line);
+      // Before Claude, and on another PC inside the subshell that has the key, so the tmux server's environment cannot bring them back.
+      assert.ok(at < line.indexOf("claude "), line);
+      if (node.kind === "ssh") assert.ok(line.indexOf(`export ${API_KEY_ENV}=`) < at, line);
+      // Not ahead of a resume alone: `resume || new` must stay one command after it.
+      if (resume) assert.ok(!line.includes(`|| ${clearEnvKeys(shell)}`), line);
+    }
+    // A session on the PC's login or token is as before.
+    accountLaunches.delete(key);
+    assert.ok(!parts.launchLine(node, key, "/work", false, false, false, false, undefined, true).includes("ANTHROPIC_"));
+  }
+});
+
+// A key bot's look-around: runLook and lookOnKey as index.ts has them.
+const lookParts = `${cut("async function runLook(", "\n}\n")}\n${cut("async function lookOnKey(", "\n}\n")}\n({ runLook })`;
+function looker(node: Record<string, unknown>, platform = "linux") {
+  const ran: Array<{ command: string; env: Record<string, string> }> = [];
+  const written: Record<string, string> = {};
+  const { runLook } = runInNewContext(lookParts, {
+    nodes: { list: () => [node] }, runReadOnly: async (_kind: string, _folder: string, _text: string, command: string, _connect: unknown, env: Record<string, string>) => (ran.push({ command, env }), ""),
+    machineOf: () => ({ connection: () => undefined }), LOOK_TEXT: "look", botPreamble: () => "",
+    sanitizedRunEnv: () => ({ PATH: "p", ANTHROPIC_API_KEY: "the-PCs-own", ANTHROPIC_AUTH_TOKEN: "the-PCs-own" }), sessionEnvFor: () => ({}),
+    delegateAccountEnv: async () => ({ CLAUDE_CODE_OAUTH_TOKEN: "sub" }),
+    validModel, API_KEY_ENV, clearEnvKeys, withApiKeyHelper, posixQuote, process: { platform },
+    app: { getPath: () => "C:/u" }, join: (...p: string[]) => p.join("/"), writeFileSync: (path: string, text: string) => { written[path] = text; },
+    llmHost: {
+      secretLaunch: async (at: { kind: string }, _id: string, name: string) =>
+        at.kind === "local" ? { flags: "", env: { [name]: SECRET } } : { flags: "", env: {}, keyFile: "/home/u/.lepons/llm/k.key", keyEnv: name },
+    },
+  });
+  return { runLook, ran, written };
+}
+const lookBot = { nodeId: "here", folder: "/work", executor: "claude", account: "ant1", model: "claude-sonnet-4-5" };
+const LOOK = "claude --effort high --permission-mode plan -p";
+
+test("a key bot looks around on its key and model, by the same apiKeyHelper, with the PC's own ANTHROPIC_ variables left out", async () => {
+  for (const [platform, shell] of [["win32", "cmd"], ["linux", "posix"]] as const) {
+    const { runLook, ran, written } = looker({ id: "here", kind: "local" }, platform);
+    await runLook(lookBot, LOOK);
+    const { command, env } = JSON.parse(JSON.stringify(ran[0]));
+    assert.ok(command.startsWith(`${LOOK} --model claude-sonnet-4-5 --settings `) && command.includes("C:/u/claude-key-helper.json"), command);
+    assert.deepEqual(JSON.parse(written["C:/u/claude-key-helper.json"]!), JSON.parse(withApiKeyHelper("{}", shell)));
+    assert.equal(env[API_KEY_ENV], SECRET);
+    assert.ok(!("ANTHROPIC_API_KEY" in env) && !("ANTHROPIC_AUTH_TOKEN" in env) && !("CLAUDE_CODE_OAUTH_TOKEN" in env), JSON.stringify(Object.keys(env)));
+    assert.ok(!command.includes(SECRET));
+  }
+  for (const windows of [false, true]) {
+    const { runLook, ran } = looker({ id: "pc", kind: "ssh", windows, home: "/home/u" });
+    await runLook({ ...lookBot, nodeId: "pc" }, LOOK);
+    const { command } = ran[0]!;
+    const file = posixQuote("/home/u/.lepons/llm/k.key");
+    assert.equal(command, `{ ${clearEnvKeys("posix")}${API_KEY_ENV}="$(cat ${file} 2>/dev/null; rm -f ${file})" ${LOOK} --model claude-sonnet-4-5 --settings ${posixQuote(withApiKeyHelper("{}", windows ? "cmd" : "posix"))}; }`);
+  }
+  // A bot on its subscription is as before.
+  const { runLook, ran } = looker({ id: "here", kind: "local" });
+  await runLook({ ...lookBot, model: undefined }, LOOK);
+  assert.equal(ran[0]!.command, LOOK);
+  assert.equal(ran[0]!.env.CLAUDE_CODE_OAUTH_TOKEN, "sub");
+  assert.equal(ran[0]!.env.ANTHROPIC_API_KEY, "the-PCs-own");
+  // A model no launch line may carry is never run.
+  await assert.rejects(looker({ id: "here", kind: "local" }).runLook({ ...lookBot, model: "x; rm -rf /" }, LOOK), /badmodel/);
 });

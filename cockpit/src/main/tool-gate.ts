@@ -11,7 +11,7 @@ export interface ToolGate {
   /** `markNext` false: a call in flight reports this stop itself, so the next call is not refused for it. */
   stop(kind: DriveKind, sessionKey: string, markNext?: boolean): void;
   endSession(sessionKey: string): void;
-  /** "이 폴더 항상 허락 취소". */
+  /** "이 폴더 항상 허용 취소". */
   forget(kind: DriveKind, project: string): void;
   always(kind: DriveKind, project: string): boolean;
 }

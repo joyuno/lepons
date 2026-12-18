@@ -1,13 +1,16 @@
 import { router, useFocusEffect } from "expo-router";
+import { SymbolView } from "expo-symbols";
 import { useCallback, useEffect, useRef, useState } from "react";
-import { ActivityIndicator, Pressable, Text, TextInput, View } from "react-native";
+import { ActivityIndicator, Image, Pressable, Text, TextInput, useColorScheme, View } from "react-native";
 
-import { useConnection } from "@/connection";
+import { botPictures } from "@/bot-pictures";
+import { useConnection, type Connection } from "@/connection";
 import { fmt, t } from "@/i18n";
-import { botReply, clockOf, dayTime, makeReply, pickOf, runTone, whenText, whenWords, wordsWhen, type TimePick, type TimeWords } from "@/phone/bots";
-import type { PhoneApproval, PhoneApprovalAnswer, PhoneBot, PhoneExecutor, PhoneFolder, When } from "@/phone/types";
+import { botColor, botReply, memoryReply, clockOf, dayTime, makeReply, pickOf, pictureNumber, runTone, whenText, whenWords, wordsWhen, type TimePick, type TimeWords } from "@/phone/bots";
+import type { PhoneApproval, PhoneApprovalAnswer, PhoneBot, When } from "@/phone/types";
 import { botPlacesOf, botsOf } from "@/phone/validate";
 import { saved } from "@/store";
+import type { ReplyOf } from "../../cockpit/src/phone/contract.ts";
 import { font, Group, radius, Section, Segments, size, space, useTheme } from "@/ui";
 
 export const timeWords: TimeWords = {
@@ -15,11 +18,24 @@ export const timeWords: TimeWords = {
 };
 export const when = (iso: string) => dayTime(iso, new Date(), timeWords);
 
-/** Where a bot may be made and which AIs it may run (GET /api/bots); absent from an older PC, and from what was saved on disk. */
-type Places = { places?: PhoneFolder[]; executors?: PhoneExecutor[] };
+/** GET /api/bots less its bots: where a bot may be made, its AIs, 내가 볼 것, templates, the 지휘실's last line; absent from an older PC, and from what was saved on disk. */
+type Places = Omit<ReplyOf<"GET /api/bots">, "bots">;
 
 /** What was read last, per PC: the other bot screen shows it at once, then reads again. `savedAt`: when it was received, live or from disk. */
 let kept: ({ pc: string; bots: PhoneBot[]; savedAt?: number } & Places) | undefined;
+
+/** The bots of the last list read (live or from disk), for a screen that opens a chat by id. */
+export const knownBots = (pc?: string): PhoneBot[] => (pc !== undefined && kept?.pc !== pc ? [] : kept?.bots ?? []);
+
+/** The id a PC's list is kept under (useBots). */
+export const pcOf = (c: { demo?: boolean; pairing?: { id: string } }): string => (c.demo ? "demo" : c.pairing?.id ?? "");
+
+/** 대화 열기: the PC opens the bot's session unless it is running; its id once it answers, else undefined. */
+export async function openBotChat(request: Connection["request"], id: string): Promise<string | undefined> {
+  const reply = await request("POST", "/api/bots/open", { body: { id } }).catch(() => undefined);
+  const sessionId = reply?.status === 200 && typeof reply.body === "object" && reply.body !== null ? (reply.body as { sessionId?: unknown }).sessionId : undefined;
+  return typeof sessionId === "string" ? sessionId : undefined;
+}
 
 /**
  * The PC's bots (GET /api/bots), read on coming into view and every 30 s while in view. "old": a PC without the
@@ -45,7 +61,7 @@ export function useBots() {
     }
     setRead((was) => bots ? { pc, bots, status: "ok", savedAt: at, ...more } : {
       pc, bots: was.pc === pc ? was.bots : undefined, savedAt: was.pc === pc ? was.savedAt : undefined,
-      ...(was.pc === pc ? { places: was.places, executors: was.executors } : {}),
+      ...(was.pc === pc ? { places: was.places, executors: was.executors, feed: was.feed, templates: was.templates } : {}),
       status: reply?.status === 404 && error === "not found" ? "old" : "failed",
     });
   }, [pc]);
@@ -70,7 +86,10 @@ export function useBots() {
   }, [refresh, canAsk]));
   const shown: typeof read = read.pc === pc ? read : { pc, status: "loading" };
   const reading = pc !== "demo" && pc !== "" && kept?.pc !== pc && readFor !== pc;
-  return { bots: shown.bots, status: shown.status, savedAt: shown.savedAt, reading, refresh, places: shown.places, executors: shown.executors };
+  return {
+    bots: shown.bots, status: shown.status, savedAt: shown.savedAt, reading, refresh, places: shown.places, executors: shown.executors,
+    feed: shown.feed, templates: shown.templates,
+  };
 }
 
 /**
@@ -82,6 +101,7 @@ export function useBotActions(refresh: () => Promise<void>) {
   const [busy, setBusy] = useState<string>();
   const [note, setNote] = useState<{ id: string; text: string; retry?: () => void }>();
   const timer = useRef<ReturnType<typeof setTimeout>>(undefined);
+  const opening = useRef(false);
   const act = async (id: string, button: string, ask: () => Promise<{ status: number; body?: unknown }>, done: string) => {
     setBusy(`${id}:${button}`);
     // A request the PC did not answer in time (20 s) rejects, and comes here as "failed" too.
@@ -102,19 +122,67 @@ export function useBotActions(refresh: () => Promise<void>) {
     note,
     /** Every button here asks the PC: shown, but off while it cannot be reached. */
     off: !c.canAsk,
-    run: (bot: PhoneBot) => act(bot.id, "run", () => c.request("POST", "/api/bots/run", { body: { id: bot.id } }), t.botStarted),
+    run: (bot: PhoneBot, jobId?: string) => act(bot.id, "run", () => c.request("POST", "/api/bots/run", { body: { id: bot.id, ...(jobId === undefined ? {} : { jobId }) } }), t.botStarted),
     pause: (bot: PhoneBot) => act(bot.id, "pause", () => c.request("POST", "/api/bots/pause", { body: { id: bot.id, paused: !bot.paused } }), bot.paused ? t.botResumedNote : t.botPausedNote),
     missed: (bot: PhoneBot, run: boolean) => act(bot.id, run ? "missedRun" : "missedSkip", () => c.request("POST", "/api/bots/missed", { body: { id: bot.id, run } }), run ? t.botStarted : t.botSkippedNote),
-    /** 대화 열기: the PC opens the bot's session if it is not running, and the chat shows as it starts. */
-    open: async (bot: PhoneBot) => {
+    /**
+     * 대화 열기: the PC opens the bot's session if it is not running, and the chat shows as it starts. `sheet`: asked from
+     * a sheet (its navigation's isFocused): the chat takes the sheet's place while it is still up; one swiped away
+     * meanwhile is gone, and the chat goes on top of what is there.
+     */
+    open: async (bot: PhoneBot, sheet?: () => boolean) => {
+      if (opening.current) return; // a second tap while the first waits would push the chat twice
+      opening.current = true;
       setBusy(`${bot.id}:open`);
-      const reply = await c.request("POST", "/api/bots/open", { body: { id: bot.id } }).catch(() => undefined);
+      const id = await openBotChat(c.request, bot.id);
+      opening.current = false;
       setBusy(undefined);
-      const id = reply?.status === 200 && typeof reply.body === "object" && reply.body !== null ? (reply.body as { sessionId?: unknown }).sessionId : undefined;
-      if (typeof id === "string") router.push({ pathname: "/session/[id]", params: { id, opening: "1" } });
-      else setNote({ id: bot.id, text: botReply(reply) === "gone" ? t.botGone : t.openFolderFailed });
+      if (id) {
+        const chat = { pathname: "/session/[id]", params: { id, opening: "1" } } as const;
+        if (sheet?.()) router.replace(chat);
+        else router.push(chat);
+      } else {
+        // A bot deleted on the PC answers 404, which openBotChat does not tell apart: the list read again does.
+        await refresh();
+        setNote({ id: bot.id, text: knownBots(pcOf(c)).some((one) => one.id === bot.id) ? t.openFolderFailed : t.botGone });
+      }
     },
   };
+}
+
+/** A bot's role and memory lines (POST /api/bots/memory), asked on coming into view; "loading" until the first answer. `ask` asks again (pull to refresh). */
+export function useBotMemory(id: string): (ReturnType<typeof memoryReply> | { status: "loading" }) & { ask: () => Promise<void> } {
+  const c = useConnection();
+  const now = useRef(c);
+  now.current = c;
+  const [read, setRead] = useState<{ id: string; got: ReturnType<typeof memoryReply> }>();
+  const ask = useCallback(async () => {
+    const reply = await now.current.request("POST", "/api/bots/memory", { body: { id } }).catch(() => undefined);
+    setRead({ id, got: memoryReply(reply) });
+  }, [id]);
+  // Again when the link comes back, never as it drops: that ask fails and would hide what was read.
+  useFocusEffect(useCallback(() => {
+    if (c.canAsk) void ask();
+  }, [ask, c.canAsk]));
+  return { ...(read?.id === id ? read.got : { status: "loading" as const }), ask };
+}
+
+/** A bot's colour (botColor) for text on the page; `onInk`: on the person's bubble, whose ground is the other way round. */
+export function useBotColor() {
+  const dark = useColorScheme() === "dark";
+  return (picture: string | undefined, onInk = false) => botColor(picture, dark !== onInk);
+}
+
+/** A bot's picture (a transparent cutout, no background); a plain robot symbol when it has none or an unknown one. */
+export function BotPicture({ picture, size }: { picture?: string; size: number }) {
+  const { c: p } = useTheme();
+  const n = pictureNumber(picture);
+  if (n !== undefined) return <Image source={botPictures[n - 1]} style={{ width: size, height: size }} accessibilityIgnoresInvertColors />;
+  return (
+    <View style={{ width: size, height: size, alignItems: "center", justifyContent: "center" }}>
+      <SymbolView name={{ ios: "cpu", android: "smart_toy" }} tintColor={p.muted} size={size * 0.6} />
+    </View>
+  );
 }
 
 /** A small grey pill on a bot card: its next time, how its last run went. */
@@ -124,20 +192,6 @@ export function Chip({ text, color }: { text: string; color: string }) {
     <View style={{ paddingHorizontal: space.sm, paddingVertical: space.xxs + 1, borderRadius: radius.sm, borderCurve: "continuous", backgroundColor: p.raise }}>
       <Text style={{ ...font.regular, fontSize: size.footnote, color }} numberOfLines={1}>{text}</Text>
     </View>
-  );
-}
-
-/** A small button of the missed box: amber for running it, plain for letting it go. */
-function MissedButton({ title, strong, busy, off, onPress }: { title: string; strong?: boolean; busy: boolean; off?: boolean; onPress: () => void }) {
-  const { c: p } = useTheme();
-  return (
-    <Pressable accessibilityRole="button" accessibilityState={{ busy, disabled: busy || !!off }} disabled={busy || off} onPress={onPress}
-      style={({ pressed }) => ({
-        minHeight: 44, paddingHorizontal: space.md + 2, borderRadius: radius.md - 2, borderCurve: "continuous", justifyContent: "center",
-        ...(strong ? { backgroundColor: p.live } : { borderWidth: 1, borderColor: p.line }), opacity: off ? 0.4 : pressed || busy ? 0.55 : 1,
-      })}>
-      <Text style={{ ...(strong ? font.semibold : font.regular), fontSize: size.sub, color: strong ? p.onLive : p.text }}>{title}</Text>
-    </Pressable>
   );
 }
 
@@ -151,8 +205,8 @@ export function MissedBox({ bot, row, busy, off, onRun, onSkip }: { bot: PhoneBo
   const text = fmt(row ? t.botMissedShort : t.botMissedCard, { count: bot.missed.count, when: when(bot.missed.at) });
   const buttons = (
     <>
-      {bot.paused ? null : <MissedButton title={row ? t.botMissedRunShort : t.botMissedRun} strong busy={busy === `${bot.id}:missedRun`} off={off} onPress={onRun} />}
-      <MissedButton title={t.botMissedSkip} busy={busy === `${bot.id}:missedSkip`} off={off} onPress={onSkip} />
+      {bot.paused ? null : <FormButton title={row ? t.botMissedRunShort : t.botMissedRun} strong busy={busy === `${bot.id}:missedRun`} off={off} onPress={onRun} />}
+      <FormButton title={t.botMissedSkip} busy={busy === `${bot.id}:missedSkip`} off={off} onPress={onSkip} />
     </>
   );
   return (
@@ -179,7 +233,7 @@ export function BotNote({ note, off }: { note: { text: string; retry?: () => voi
   );
 }
 
-const reasons = ["busy", "unreachable", "timeout", "open_failed", "paused", "interrupted", "no_folder", "edited", "error"] as const;
+const reasons = ["busy", "unreachable", "timeout", "open_failed", "paused", "interrupted", "no_folder", "edited", "error", "no_login"] as const;
 
 /** A bot's recent runs, newest first: when, its job, how it ended and why it was skipped (the PC sends no answers). */
 export function BotRuns({ runs }: { runs: PhoneBot["runs"] }) {
@@ -223,18 +277,21 @@ export function Choices<K extends string>({ items, value, onChange, label }: { i
   );
 }
 
-/** A full-width button of a form or the request card: amber for the main answer, red words for 거절. */
-export function FormButton({ title, onPress, busy, off, strong, danger }: { title: string; onPress: () => void; busy?: boolean; off?: boolean; strong?: boolean; danger?: boolean }) {
+/**
+ * The bot screens' one button, as the session chat's (its question card's 보내기): ink for the main answer, a plain card
+ * for the rest, red words for 거절. `label`: what a screen reader says, when the title alone is not enough.
+ */
+export function FormButton({ title, label, onPress, busy, off, strong, danger }: { title: string; label?: string; onPress: () => void; busy?: boolean; off?: boolean; strong?: boolean; danger?: boolean }) {
   const { c: p } = useTheme();
   return (
-    <Pressable accessibilityRole="button" accessibilityLabel={title} accessibilityState={{ busy: !!busy, disabled: !!busy || !!off }} disabled={busy || off} onPress={onPress}
+    <Pressable accessibilityRole="button" accessibilityLabel={label ?? title} accessibilityState={{ busy: !!busy, disabled: !!busy || !!off }} disabled={busy || off} onPress={onPress}
       style={({ pressed }) => ({
-        minHeight: 48, paddingHorizontal: space.lg, borderRadius: radius.md, borderCurve: "continuous", alignItems: "center", justifyContent: "center",
-        ...(strong ? { backgroundColor: p.live } : { backgroundColor: p.card, borderWidth: 1, borderColor: p.line }),
-        opacity: off ? 0.4 : pressed || busy ? 0.55 : 1,
+        minHeight: 44, paddingHorizontal: space.lg, borderRadius: radius.lg, borderCurve: "continuous", alignItems: "center", justifyContent: "center",
+        ...(strong ? { backgroundColor: p.ink } : { backgroundColor: p.card, borderWidth: 1, borderColor: p.line }),
+        opacity: off ? 0.4 : pressed || busy ? 0.7 : 1,
       })}>
-      {busy ? <ActivityIndicator size="small" color={strong ? p.onLive : p.muted} />
-        : <Text style={{ ...(strong ? font.semibold : font.regular), fontSize: size.callout, color: strong ? p.onLive : danger ? p.stop : p.text }}>{title}</Text>}
+      {busy ? <ActivityIndicator size="small" color={strong ? p.onInk : p.muted} />
+        : <Text style={{ ...(strong ? font.semibold : font.regular), fontSize: size.callout, color: strong ? p.onInk : danger ? p.stop : p.text }}>{title}</Text>}
     </Pressable>
   );
 }
@@ -382,6 +439,7 @@ function ApprovalCard({ approval: a, onDone }: { approval: PhoneApproval; onDone
         {a.editing ? <Text style={s.text}>{draft.name}</Text> : (
           <TextInput style={s.input} value={draft.name} onChangeText={(name) => edit({ name })} maxLength={100} accessibilityLabel={t.botName} placeholderTextColor={p.muted} />
         )}
+        {a.handle ? <Text style={{ ...font.regular, fontSize: size.footnote, color: p.muted }}>{`@${a.handle}`}</Text> : null}
       </Section>
       {executors.length > 1 ? (
         <Section title={t.botAi}>
@@ -398,13 +456,13 @@ function ApprovalCard({ approval: a, onDone }: { approval: PhoneApproval; onDone
         <JobEditor key={job.id ?? i} job={job} n={i + 1} onChange={(next) => edit({ jobs: draft.jobs.map((one, j) => (j === i ? next : one)) })} />
       ))}
       {a.notes.map((line, i) => <Text key={i} style={s.dim}>{line}</Text>)}
-      <Text style={{ ...font.regular, fontSize: size.sub, lineHeight: 20, color: p.live }}>{t.approvalWarn}</Text>
+      <Text style={{ ...font.regular, fontSize: size.sub, lineHeight: 20, color: p.live }}>{draft.jobs.length > 0 ? t.approvalWarn : t.approvalWarnChat}</Text>
       {problem ? <Text style={s.error} accessibilityLiveRegion="polite">{problem}</Text> : null}
       <View style={{ gap: space.sm }}>
         {a.kind === "bot" ? (
           <>
             <FormButton title={a.editing ? t.approvalFixBot : t.approvalMakeBot} strong busy={busy === "bot"} off={off || !botOk} onPress={() => allow("bot", a.editing ? t.approvalDoneFix : t.approvalDoneBot)} />
-            {a.canSchedule ? <FormButton title={t.approvalAsSchedules} busy={busy === "schedules"} off={off || !jobsOk} onPress={() => allow("schedules", t.approvalDoneSchedule)} /> : null}
+            {a.canSchedule && a.jobs.length > 0 ? <FormButton title={t.approvalAsSchedules} busy={busy === "schedules"} off={off || !jobsOk} onPress={() => allow("schedules", t.approvalDoneSchedule)} /> : null}
           </>
         ) : (
           <>
@@ -418,12 +476,23 @@ function ApprovalCard({ approval: a, onDone }: { approval: PhoneApproval; onDone
   );
 }
 
-/** On a session's chat: an AI's request waits on the 봇 tab. */
+/** On a session's chat and the all-bots chat: an AI's request waits in the 봇 tab's list sheet. */
 export function ApprovalBanner({ approval }: { approval: PhoneApproval }) {
+  return <WaitBanner text={t[`approvalBanner_${approval.kind}`]} onPress={() => router.push("/bot/list")} />;
+}
+
+/** One line over a chat, only while something waits on the person, and 보기 to go to it. */
+export function WaitBanner({ text, onPress }: { text: string; onPress: () => void }) {
   const { c: p } = useTheme();
-  const text = t[`approvalBanner_${approval.kind}`];
+  const tapped = useRef(0);
   return (
-    <Pressable accessibilityRole="button" accessibilityLabel={`${text}, ${t.approvalOpen}`} onPress={() => router.navigate("/bots")}
+    <Pressable accessibilityRole="button" accessibilityLabel={`${text}, ${t.approvalOpen}`}
+      onPress={() => {
+        // A second tap while the sheet or chat is coming up would open it twice (as ListButton).
+        if (Date.now() - tapped.current < 1000) return;
+        tapped.current = Date.now();
+        onPress();
+      }}
       style={({ pressed }) => ({
         flexDirection: "row", alignItems: "center", gap: space.md, minHeight: 44, borderWidth: 1, borderColor: p.liveDim, backgroundColor: `${p.live}14`,
         borderRadius: radius.md, borderCurve: "continuous", paddingHorizontal: space.md, paddingVertical: space.sm, opacity: pressed ? 0.6 : 1,

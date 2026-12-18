@@ -351,6 +351,7 @@ test("a restored tree keeps its ids free: the next pane does not take one", () =
 
 const room = () => true;
 type Split = Extract<PaneNode, { kind: "split" }>;
+type Leaf = Extract<PaneNode, { kind: "leaf" }>;
 
 test("a zoomed layout takes no pane drag, until the zoom lets go", () => {
   const { ws, ids } = sideBySide("a", "b");
@@ -656,4 +657,137 @@ test("a changes tab counts toward MAX_TABS", () => {
   assert.equal(ws.leaf(first)!.tabs.length, MAX_TABS);
   assert.notEqual(ws.ownerOf(changes)?.id, first);
   assert.equal(ws.ownerOf(changes)?.id, ws.focused);
+});
+
+// Grids (grid.ts): a layout the operator picked with applyGrid, where a closed pane stays, empty. A split made any
+// other way closes as it always has, even one shaped like a grid.
+
+test("applyGrid keeps the panes (same objects) in reading order, pads with empty ones, keeps focus", () => {
+  const { ws, ids } = sideBySide("a", "b");
+  const [a, b] = [ws.leaf(ids[0]!)!, ws.leaf(ids[1]!)!];
+  ws.focus(b.id);
+  assert.ok(ws.applyGrid(3, 2));
+  const cells = ws.leaves();
+  assert.equal(cells.length, 6);
+  assert.equal(cells[0], a);
+  assert.equal(cells[1], b);
+  assert.ok(cells.slice(2).every((cell) => cell.tabs.length === 0 && cell.project === null));
+  assert.equal(new Set(cells.map((cell) => cell.id)).size, 6);
+  assert.equal(ws.focused, b.id);
+  assert.ok(ws.isGrid());
+});
+
+test("applyGrid refuses a grid smaller than the open panes, and drops empty ones to fit", () => {
+  const four = sideBySide("a", "b", "c", "d");
+  four.ws.removeTab(four.ws.leaf(four.ids[1]!)!, 0);
+  const tree = four.ws.tree;
+  assert.equal(four.ws.applyGrid(2, 1), false);
+  assert.equal(four.ws.tree, tree);
+  const three = sideBySide("a", "b", "c");
+  three.ws.removeTab(three.ws.leaf(three.ids[1]!)!, 0);
+  assert.ok(three.ws.applyGrid(2, 1));
+  assert.deepEqual(three.ws.leaves().map((leaf) => leaf.id), [three.ids[0], three.ids[2]]);
+});
+
+test("applyGrid keeps a zoom on a pane that stays and lets go of one on a pane it drops", () => {
+  const kept = sideBySide("a", "b", "c");
+  kept.ws.removeTab(kept.ws.leaf(kept.ids[1]!)!, 0);
+  kept.ws.toggleZoom(kept.ids[0]!);
+  assert.ok(kept.ws.applyGrid(2, 1));
+  assert.equal(kept.ws.zoomed, kept.ids[0]);
+  const dropped = sideBySide("a", "b", "c");
+  dropped.ws.removeTab(dropped.ws.leaf(dropped.ids[1]!)!, 0);
+  dropped.ws.toggleZoom(dropped.ids[1]!);
+  assert.ok(dropped.ws.applyGrid(2, 1));
+  assert.equal(dropped.ws.zoomed, null);
+  assert.ok(dropped.ws.leaf(dropped.ws.focused));
+});
+
+test("a picked grid keeps a closed pane, empty, and its shape; a split shaped like one closes as before", () => {
+  const plain = sideBySide("a", "b");
+  assert.equal(plain.ws.isGrid(), false);
+  plain.ws.closePane(plain.ids[1]!);
+  assert.equal(plain.ws.tree.kind, "leaf");
+
+  const { ws, ids } = sideBySide("a", "b");
+  assert.ok(ws.applyGrid(2, 1));
+  const b = ws.leaf(ids[1]!)!;
+  assert.deepEqual(ws.closePane(b.id), { tabs: [session("b")] });
+  assert.deepEqual(shape(ws.tree), ids);
+  assert.equal(b.project, null);
+  assert.equal(b.tabs.length, 0);
+  assert.equal(ws.emptied(b), false);
+});
+
+test("closing a grid's focused pane hands back that pane, empty, so what it showed is let go", () => {
+  const { ws, ids } = sideBySide("a", "b");
+  assert.ok(ws.applyGrid(2, 1));
+  ws.focus(ids[1]!);
+  assert.equal(ws.closePane(ids[0]!)?.refocused, undefined);
+  const closed = ws.closePane(ids[1]!);
+  assert.equal(closed?.refocused, ws.leaf(ids[1]!));
+  assert.equal(shownKey(closed!.refocused!), null);
+  assert.equal(ws.focused, ids[1]);
+});
+
+test("a picked 1×1 stays a grid: its lone pane still refuses to close, and growing moves the mark to the new root", () => {
+  const { ws } = sideBySide("a", "b");
+  ws.removeTab(ws.leaves()[1]!, 0);
+  assert.ok(ws.applyGrid(1, 1));
+  const lone = ws.tree;
+  assert.equal(lone.kind, "leaf");
+  assert.ok(ws.isGrid());
+  assert.equal(ws.closePane(ws.focused), undefined);
+  assert.equal(ws.emptied(lone as Leaf), false);
+  assert.ok(ws.applyGrid(2, 1));
+  assert.ok(ws.isGrid());
+  assert.equal(ws.tree.kind === "split" && ws.tree.grid, true);
+  assert.equal(ws.leaves()[0], lone);
+  assert.equal("grid" in lone, false);
+});
+
+test("a lone pane never picked is no grid", () => {
+  assert.equal(new Workspace().isGrid(), false);
+  const { ws, ids } = sideBySide("a", "b");
+  ws.closePane(ids[1]!);
+  assert.equal(ws.tree.kind, "leaf");
+  assert.equal(ws.isGrid(), false);
+});
+
+test("a picked 1×1's mark comes back with a restore and the saved layout", () => {
+  const { ws } = sideBySide("a");
+  assert.ok(ws.applyGrid(1, 1));
+  const read = readLayout(JSON.stringify(layoutOf(ws.tree, {})), () => "pc")!;
+  const plan = restorable(read, () => true, () => true);
+  const reloaded = new Workspace();
+  reloaded.restore(plan.tree as PaneNode);
+  assert.ok(reloaded.isGrid());
+});
+
+test("the grid mark stays with dragged sizes, a restore and the saved layout; a shape no longer even is no grid", () => {
+  const { ws, ids } = sideBySide("a", "b", "c");
+  assert.ok(ws.applyGrid(3, 1));
+  (ws.tree as Split).sizes[0] = 2; // as main.ts's drag handle does, in place
+  assert.ok(ws.isGrid());
+  const again = new Workspace();
+  again.restore(ws.tree);
+  assert.ok(again.isGrid());
+  const read = readLayout(JSON.stringify(layoutOf(ws.tree, {})), () => "pc")!;
+  const reloaded = new Workspace();
+  reloaded.restore(read.tree as PaneNode);
+  assert.ok(reloaded.isGrid());
+  ws.split(ids[0]!, "column");
+  assert.equal(ws.isGrid(), false);
+});
+
+test("an irregular layout closes a pane as before", () => {
+  const ws = new Workspace();
+  const pane = (id: string): PaneNode => ({ kind: "leaf", id, project: id, tabs: [session(id)], active: 0 });
+  ws.restore({ kind: "split", id: "s1", direction: "column", sizes: [1, 1], children: [
+    { kind: "split", id: "s2", direction: "row", sizes: [1, 1], children: [pane("a"), pane("b")] }, pane("c")] });
+  assert.equal(ws.isGrid(), false);
+  ws.removeTab(ws.leaf("c")!, 0);
+  assert.ok(ws.emptied(ws.leaf("c")!));
+  ws.closePane("c");
+  assert.deepEqual(shape(ws.tree), ["a", "b"]);
 });

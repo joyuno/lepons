@@ -1,5 +1,5 @@
 import { posixQuote } from "../session/state.ts";
-import { pickScript } from "./owner.ts";
+import { pickScript, type BotNames } from "./owner.ts";
 
 /** What heldRecord gives: whole lines from the record's end back, and whether they go back to its start. */
 export interface HeldText { text: string; whole: boolean }
@@ -27,7 +27,7 @@ type Run = (script: string) => Promise<string | undefined>;
  * `run` gives a command's output, or undefined when the machine cannot be asked. `own`: the session's own record, read
  * wherever it is instead of the newest; while it is missing the session has not written yet, so it reads as empty.
  */
-export function heldRecord(dir: string, bot?: string): (bytes: number, run: Run, own?: string) => Promise<HeldText | HeldMiss | undefined> {
+export function heldRecord(dir: string, bot?: BotNames): (bytes: number, run: Run, own?: string) => Promise<HeldText | HeldMiss | undefined> {
   /** `asked`: the furthest back a read asked from. `start` is the first line start after it, so asking from there again brings nothing. */
   let held: { file: string; start: number; asked: number; end: number; text: string } | undefined;
   /** Bytes [from, to) of the file, starting at the first line that begins after `from` (unless from is 0): that start, then the text. */

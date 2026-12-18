@@ -1,10 +1,12 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, renameSync, rmdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { scratchDir } from "../scratch-dir.ts";
+import { upgradeBots } from "../agent/bots.ts";
+import { wireRepoId } from "../mcp/catalog.ts";
 
-import { BotStore, GrantStore, IdSetStore, JobCacheStore, SaltStore, TextMapStore, TokenStore, openSecret, preferredSharePort, sealSecret, writeJson, type SecretBox } from "./stores.ts";
+import { BotFeedStore, BotStore, GrantStore, IdSetStore, JobCacheStore, RoomStore, SaltStore, TextMapStore, TokenStore, openSecret, preferredSharePort, sealSecret, writeJson, type SecretBox } from "./stores.ts";
 
 const scratch = () => join(scratchDir("lepons-store-"), "store.json");
 
@@ -89,6 +91,21 @@ test("grants to a PC that is gone, or of something no longer offered, are droppe
   assert.equal(reread.for("pc-gone").size, 0);
 });
 
+// What start does now that ~/.claude and ~/.codex are no longer offered (index.ts candidateRepos, then grants.prune):
+// their grants go, a PC with only those has none left (so no share is opened for it), and folder grants stay.
+test("grants on the old Claude/Codex data roots are dropped at start, folder grants kept", () => {
+  const path = scratch();
+  const store = new GrantStore(path);
+  const folder = wireRepoId("mac", "/Users/u/proj");
+  store.set("pc-a", folder, true);
+  store.set("pc-a", wireRepoId("mac", "/Users/u/.claude"), true);
+  store.set("pc-b", wireRepoId("mac", "/Users/u/.codex"), true);
+  store.prune(new Set(["pc-a", "pc-b", "mac"]), new Set([folder]));
+  const reread = new GrantStore(path);
+  assert.deepEqual([...reread.for("pc-a")], [folder]);
+  assert.equal(reread.for("pc-b").size, 0);
+});
+
 test("a relay key is sealed by the OS where it can be, and opens only there", () => {
   const raw = Buffer.alloc(32, 7);
   const box = (available: boolean, mask = 0x5a): SecretBox => ({
@@ -115,7 +132,7 @@ test("a saved or removed bot tells its listeners, a run does not", () => {
   const store = new BotStore(scratch());
   let told = 0;
   store.onChange(() => told++);
-  store.set({ id: "b1", name: "bot", nodeId: "n", repoId: "r", folder: "/f", executor: "claude", role: "", fresh: false, jobs: [] });
+  store.set({ id: "b1", name: "bot", slug: "bot", handle: "bot", picture: "pic:01", permit: { chat: "ask", scheduled: "auto" }, nodeId: "n", repoId: "r", folder: "/f", executor: "claude", role: "", fresh: false, jobs: [] });
   store.addRun("b1", { jobId: "j", startedAt: "t", status: "done" });
   store.remove("b1");
   assert.equal(told, 2);
@@ -125,9 +142,9 @@ test("a saved or removed bot tells its listeners, a run does not", () => {
 test("a write that fails part way leaves the old file whole", () => {
   const path = scratch();
   const store = new BotStore(path);
-  store.set({ id: "b1", name: "bot", nodeId: "n", repoId: "r", folder: "/f", executor: "claude", role: "", fresh: false, jobs: [] });
+  store.set({ id: "b1", name: "bot", slug: "bot", handle: "bot", picture: "pic:01", permit: { chat: "ask", scheduled: "auto" }, nodeId: "n", repoId: "r", folder: "/f", executor: "claude", role: "", fresh: false, jobs: [] });
   mkdirSync(`${path}.tmp`);
-  assert.throws(() => store.set({ id: "b2", name: "two", nodeId: "n", repoId: "r", folder: "/f", executor: "claude", role: "", fresh: false, jobs: [] }));
+  assert.throws(() => store.set({ id: "b2", name: "two", slug: "two", handle: "two", picture: "pic:01", permit: { chat: "ask", scheduled: "auto" }, nodeId: "n", repoId: "r", folder: "/f", executor: "claude", role: "", fresh: false, jobs: [] }));
   assert.deepEqual(new BotStore(path).list().map((bot) => bot.id), ["b1"]);
   store.beat(5);
   assert.equal(new BotStore(path).heartbeat(), 5, "the heartbeat is a file of its own");
@@ -181,4 +198,162 @@ test("the same job list again is not written within the hour, and PCs no longer 
   // Known ids given: "pc" is not configured any more and goes.
   store.set("mac", "2026-11-25T02:10:00.000Z", [job], ["mac"]);
   assert.deepEqual(Object.keys(new JobCacheStore(path).all()), ["mac"]);
+});
+
+test("an old bots.json is upgraded once, backed up byte for byte, and read the same next time", () => {
+  const dir = scratchDir("lepons-upgrade-");
+  const path = join(dir, "bots.json");
+  const original = JSON.stringify({ bots: [{ id: "b1", name: "아침 브리핑", nodeId: "n1", repoId: "r1", folder: "/a", executor: "claude", role: "r", fresh: true, jobs: [] }], runs: { b1: [] } });
+  writeFileSync(path, original);
+  const first = new BotStore(path).list()[0]!;
+  assert.equal(first.slug, "아침-브리핑");
+  assert.equal(first.handle, "아침브리핑");
+  assert.equal(readFileSync(join(dir, "bots.json.pre-multibot"), "utf8"), original);
+  const upgraded = readFileSync(path, "utf8");
+  assert.deepEqual(new BotStore(path).list()[0], first);
+  assert.equal(readFileSync(path, "utf8"), upgraded, "nothing written the second time");
+  assert.equal(readFileSync(join(dir, "bots.json.pre-multibot"), "utf8"), original, "the backup is never overwritten");
+});
+
+const OLD_BOTS = JSON.stringify({ bots: [{ id: "b1", name: "리뷰어", nodeId: "n1", repoId: "r1", folder: "/a", executor: "claude", role: "r", fresh: true, jobs: [] }] });
+
+test("a backup left from before is kept as it is while the file is upgraded", () => {
+  const dir = scratchDir("lepons-upgrade-");
+  const path = join(dir, "bots.json");
+  writeFileSync(join(dir, "bots.json.pre-multibot"), "older backup");
+  writeFileSync(path, OLD_BOTS);
+  new BotStore(path);
+  assert.equal(JSON.parse(readFileSync(path, "utf8")).bots[0].handle, "리뷰어");
+  assert.equal(readFileSync(join(dir, "bots.json.pre-multibot"), "utf8"), "older backup");
+});
+
+test("an upgrade that cannot be written at start keeps Lepons starting, upgraded in memory", () => {
+  const dir = scratchDir("lepons-upgrade-");
+  const path = join(dir, "bots.json");
+  writeFileSync(path, OLD_BOTS);
+  mkdirSync(`${path}.tmp`);
+  const store = new BotStore(path);
+  assert.equal(store.list()[0]!.handle, "리뷰어");
+  assert.equal(readFileSync(path, "utf8"), OLD_BOTS);
+});
+
+// A directory at the backup path refuses the copy with EPERM on Windows; elsewhere it reads as EEXIST.
+test("a backup that cannot be made leaves the original at start, and the first later write tries it again", { skip: process.platform !== "win32" && "the planted directory fails the copy only on Windows" }, () => {
+  const dir = scratchDir("lepons-upgrade-");
+  const path = join(dir, "bots.json");
+  const backup = join(dir, "bots.json.pre-multibot");
+  writeFileSync(path, OLD_BOTS);
+  mkdirSync(backup);
+  const store = new BotStore(path);
+  assert.equal(store.list()[0]!.handle, "리뷰어");
+  assert.equal(readFileSync(path, "utf8"), OLD_BOTS, "not written over without its backup");
+  rmdirSync(backup);
+  store.addRun("b1", { jobId: "j", startedAt: "t", status: "done" });
+  assert.equal(readFileSync(backup, "utf8"), OLD_BOTS);
+  assert.equal(JSON.parse(readFileSync(path, "utf8")).bots[0].handle, "리뷰어");
+});
+
+test("a bots.json that is null, a number or has no list of bots opens empty and is left on disk as it was", () => {
+  for (const text of ["null", "5", JSON.stringify({ bots: "x" }), JSON.stringify({ bots: { b1: {} } })]) {
+    const path = join(scratchDir("lepons-upgrade-"), "bots.json");
+    writeFileSync(path, text);
+    assert.deepEqual(new BotStore(path).list(), [], text);
+    assert.equal(readFileSync(path, "utf8"), text, text);
+  }
+});
+
+test("a bots.json that cannot be read is copied aside before the first write, even with an upgrade backup there", () => {
+  for (const text of ["{ cut off", JSON.stringify({ bots: "x" })]) {
+    const dir = scratchDir("lepons-upgrade-");
+    const path = join(dir, "bots.json");
+    writeFileSync(join(dir, "bots.json.pre-multibot"), "older backup");
+    writeFileSync(path, text);
+    const store = new BotStore(path);
+    assert.equal(readFileSync(path, "utf8"), text, "not written at start");
+    store.set({ ...upgradeBots(JSON.parse(OLD_BOTS).bots).bots[0]! });
+    assert.equal(readFileSync(`${path}.unreadable`, "utf8"), text, text);
+    assert.equal(readFileSync(join(dir, "bots.json.pre-multibot"), "utf8"), "older backup");
+  }
+});
+
+test("a row in bots.json that is not an object stays in the file, out of list(), while bots are set, read and removed", () => {
+  const path = join(scratchDir("lepons-upgrade-"), "bots.json");
+  writeFileSync(path, JSON.stringify({ bots: [null, JSON.parse(OLD_BOTS).bots[0]] }));
+  const store = new BotStore(path);
+  const two = { ...store.get("b1")!, id: "b2", slug: "two", handle: "two" };
+  store.set(two);
+  store.set({ ...two, name: "둘" });
+  assert.equal(store.get("b2")!.name, "둘");
+  store.remove("b1");
+  assert.deepEqual(store.list().map((bot) => bot.id), ["b2"], "list() hands out object rows only");
+  assert.deepEqual(JSON.parse(readFileSync(path, "utf8")).bots.map((bot: { id: string } | null) => bot?.id ?? null), [null, "b2"], "the file keeps the odd row");
+});
+
+test("the feed keeps 200 items a bot, settles once, and drops a removed bot's", () => {
+  const feed = new BotFeedStore(join(scratchDir("lepons-feed-"), "bot-feed.json"));
+  let told = 0;
+  feed.onChange(() => told++);
+  for (let i = 0; i < 205; i++) feed.add("b1", { kind: "failed", jobId: "j1", reason: `r${i}` });
+  const other = feed.add("b2", { kind: "suggestion", title: "t", why: "w" });
+  assert.equal(feed.list().filter((i) => i.botId === "b1").length, 200);
+  assert.equal(feed.settle(other.id, "dismiss")?.done?.choice, "dismiss");
+  assert.equal(feed.settle(other.id), undefined, "once");
+  assert.equal(feed.reopen(other.id, "unreachable")?.failed, "unreachable");
+  assert.equal(feed.open().find((i) => i.id === other.id)?.failed, "unreachable", "an answer that could not be typed is open again");
+  assert.equal(feed.settle(other.id, "dismiss")?.failed, undefined, "settling clears failed");
+  feed.dropBot("b1");
+  assert.deepEqual(feed.open(), []);
+  assert.ok(told >= 207);
+});
+
+test("over a bot's 200 the answered go before the open, and a damaged file's odd rows are left out", () => {
+  const path = join(scratchDir("lepons-feed-"), "bot-feed.json");
+  const feed = new BotFeedStore(path);
+  const open = feed.add("b1", { kind: "missed", jobId: "j1", due: "d" });
+  for (let i = 0; i < 199; i++) feed.settle(feed.add("b1", { kind: "failed", jobId: "j1", reason: `r${i}` }).id, "dismiss");
+  feed.add("b1", { kind: "failed", jobId: "j1", reason: "new" });
+  assert.equal(feed.list().length, 200);
+  assert.ok(feed.list().some((i) => i.id === open.id), "the oldest is open: an answered one went instead");
+  const good = { id: "f-1", botId: "b1", at: "t", kind: "failed", jobId: "j", reason: "r" };
+  writeFileSync(path, JSON.stringify([null, 5, good, { ...good, id: 7 }, { ...good, botId: undefined }, { ...good, kind: "party" }]));
+  assert.deepEqual(new BotFeedStore(path).list(), [good]);
+});
+
+test("the room keeps the newest 500 items across a reload", () => {
+  const path = join(scratchDir("lepons-room-"), "bot-room.json");
+  const room = new RoomStore(path);
+  let told = 0;
+  room.onChange(() => told++);
+  for (let i = 0; i < 502; i++) room.add({ kind: "user", text: String(i), mode: "auto", to: [] });
+  const items = room.list();
+  assert.equal(items.length, 500);
+  assert.equal(items[0]!.kind === "user" && items[0]!.text, "2");
+  assert.match(items[0]!.id, /^r-[0-9a-f]{8}$/);
+  assert.deepEqual(new RoomStore(path).list(), items);
+  assert.equal(told, 502);
+});
+
+test("a damaged room file does not stop startup and its odd rows are left out", () => {
+  const path = join(scratchDir("lepons-room-"), "bot-room.json");
+  const good = { id: "r-1", at: 1, kind: "reply", bot: "b1", text: "hi" };
+  writeFileSync(path, JSON.stringify([null, 5, good, { ...good, id: 7 }, { ...good, at: "x" }, { ...good, kind: "party" }, { ...good, bot: undefined }]));
+  assert.deepEqual(new RoomStore(path).list(), [good]);
+  writeFileSync(path, "{not json");
+  assert.deepEqual(new RoomStore(path).list(), []);
+});
+
+test("a text map drops a folder's keys by prefix, and a file that is null or not an object reads as empty", () => {
+  const path = scratch();
+  const store = new TextMapStore(path);
+  store.set("n::a|claude", "=");
+  store.set("n::a::terminal|claude", "=x");
+  store.set("n::b|claude", "=y");
+  store.dropPrefix("n::a|");
+  assert.deepEqual(new TextMapStore(path).all(), { "n::a::terminal|claude": "=x", "n::b|claude": "=y" });
+  store.dropPrefix("n::");
+  assert.deepEqual(new TextMapStore(path).all(), {});
+  for (const body of ["null", "[1]", "7"]) {
+    writeFileSync(path, body);
+    assert.deepEqual(new TextMapStore(path).all(), {});
+  }
 });

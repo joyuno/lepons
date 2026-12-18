@@ -8,9 +8,10 @@ import { sessionId } from "../phone/server.ts";
 import { stepOf, totpAt } from "../phone/totp.ts";
 import { machineFor, type MachineReach } from "../machine/machine.ts";
 import type { ConnectOptions } from "../ssh/connect.ts";
-import { channels, type NodeConfig, type PhoneSession, type PhoneSettingsView } from "../shared/ipc.ts";
+import { channels, type FeedItem, type NodeConfig, type PhoneSession, type PhoneSettingsView } from "../shared/ipc.ts";
 import { create } from "qrcode";
-import { approvalRaw, phoneApproval, QR_OPTIONS, startPhoneHost, type PhoneHostDeps } from "./phone-host.ts";
+import { approvalRaw, PHONE_ACK_MS, PHONE_GIVE_UP_MS, phoneApproval, QR_OPTIONS, startPhoneHost, type PhoneHostDeps } from "./phone-host.ts";
+import { hookHolds } from "./hook-holds.ts";
 import { agents } from "../agent/agents.ts";
 import type { Bot } from "../agent/bots.ts";
 import type { Session } from "../session/state.ts";
@@ -41,6 +42,8 @@ function setup(t: TestContext, options: { kind?: "local" | "ssh"; saved?: object
     : { id: "pc", kind: "local", label: "pc", home: dir, repos }) as unknown as NodeConfig;
 
   const on = new Map<string, (...args: unknown[]) => void>();
+  /** The window's own events (did-finish-load …). */
+  const web = new Map<string, () => void>();
   const handlers = new Map<string, (...args: unknown[]) => Promise<unknown>>();
   const sent: unknown[][] = [];
   const scripts: string[] = [];
@@ -56,7 +59,7 @@ function setup(t: TestContext, options: { kind?: "local" | "ssh"; saved?: object
   };
   const host = startPhoneHost({
     userData: dir,
-    window: { isDestroyed: () => false, webContents: { send: (...args: unknown[]) => void sent.push(args) } },
+    window: { isDestroyed: () => false, webContents: { send: (...args: unknown[]) => void sent.push(args), on: ((event: string, listener: () => void) => void web.set(event, listener)) as never } },
     ipcMain: {
       on: (channel: string, listener: never) => on.set(channel, listener),
       handle: (channel: string, listener: never) => handlers.set(channel, listener),
@@ -65,6 +68,7 @@ function setup(t: TestContext, options: { kind?: "local" | "ssh"; saved?: object
     nodes: { list: () => [node] },
     sessions: new Map(),
     lastInputAt: new Map(),
+    lineSentAt: new Map(),
     screens: new Map(),
     sessionExecutor: new Map(),
     shareOutages: new Map(),
@@ -73,8 +77,12 @@ function setup(t: TestContext, options: { kind?: "local" | "ssh"; saved?: object
     accountsOf: async () => [],
     machineOf: (machine) => machineFor(machine, reach),
     stopSessionKey: async () => true,
-    bots: { list: () => [], busy: () => undefined, run: async () => {}, pause: () => {}, settleMissed: async () => {}, open: async () => undefined, create: async () => ({ ok: true }) },
+    bots: { list: () => [], busy: () => undefined, run: async () => {}, pause: () => {}, settleMissed: async () => {}, open: async () => undefined, create: async () => ({ ok: true }), feed: () => [], templates: () => [], memory: async () => undefined, helper: async () => undefined },
+    room: { items: () => undefined, send: async () => ({ ok: true }) },
     approvals: { current: () => undefined, reply: () => false, seen: () => false },
+    decisions: () => [],
+    feedAnswer: async () => ({ ok: true }),
+    hooks: { cards: () => [], answer: () => false, answered: () => false },
     ...options.overrides,
   });
   t.after(() => host.stop());
@@ -89,7 +97,7 @@ function setup(t: TestContext, options: { kind?: "local" | "ssh"; saved?: object
     reply("go");
     return written;
   };
-  return { host, deps: host.deps, dir, root, other, outside, snapshot, on, handlers, sent, scripts, settings, action, reply, typeIn };
+  return { host, deps: host.deps, dir, root, other, outside, snapshot, on, web, handlers, sent, scripts, settings, action, reply, typeIn };
 }
 
 // ---- what a phone may read ----------------------------------------------
@@ -301,7 +309,7 @@ test("a plain terminal is never an agent, and a session not ready takes no typin
   // Kept past the window's wait: the phone hears so at once, and it is typed as they stop.
   const kept = deps.write("pc::ready", ["later"]);
   reply("queued");
-  assert.equal(await kept, "queued");
+  assert.deepEqual(await kept, { queued: sent.findLast(([channel]) => channel === channels.phoneInputWait)![1] });
   assert.equal(toldNow(), 1);
   reply("go");
   assert.equal(toldNow(), 2);
@@ -318,6 +326,110 @@ test("a plain terminal is never an agent, and a session not ready takes no typin
   await until(() => existsSync(audit) && readFileSync(audit, "utf8").split("\n").length > 3);
   // When, where, how many bytes; never the text.
   assert.match(readFileSync(audit, "utf8"), /pc::ready\t3\n/);
+});
+
+test("the phone hears within PHONE_ACK_MS that its line is kept, the same line sent again follows the first, and one dropped later is named on its session", async (t) => {
+  const { deps, sent, on, snapshot } = setup(t, {
+    overrides: { sessions: new Map([[KEY, { state: { kind: "ready" }, write: () => {} }]]) as never, sessionExecutor: new Map([[KEY, "claude"]]) as never },
+  });
+  snapshot([session("working")]);
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const waits = () => sent.filter(([channel]) => channel === channels.phoneInputWait);
+  const toldNow = () => sent.filter(([channel]) => channel === channels.phoneInput).length;
+  const answer = (id: unknown, step: "go" | "queued" | "gone") => on.get(channels.phoneInputReply)!({}, id, step);
+  const kept = deps.write(KEY, ["later", "\r"]);
+  const id = waits().at(-1)![1];
+  t.mock.timers.tick(PHONE_ACK_MS);
+  assert.deepEqual(await kept, { queued: id }, "the window said nothing yet (busy, throttled, or it threw): main answers for it");
+  // The phone lost that answer and sent it again: not a second line, and it follows the first one's fate.
+  assert.deepEqual(await deps.write(KEY, ["later", "\r"]), { queued: id });
+  assert.equal(waits().length, 1);
+  answer(id, "queued");
+  answer(id, "go");
+  assert.equal(toldNow(), 1, "typed later: told on the desktop as ever");
+  assert.equal(deps.sessions().find((one) => one.key === KEY)?.dropped, undefined, "typed, not dropped");
+  const never = deps.write(KEY, ["never", "\r"]);
+  const dropped = waits().at(-1)![1];
+  t.mock.timers.tick(PHONE_ACK_MS);
+  assert.deepEqual(await never, { queued: dropped });
+  answer(dropped, "gone");
+  assert.equal(toldNow(), 1);
+  assert.deepEqual(deps.sessions().find((one) => one.key === KEY)?.dropped, [dropped], "the phone learns its kept line was dropped, and gives the words back");
+  // A text the phone heard no answer for and sends again with its mark: typed once, kept or typed already.
+  const marked = deps.write(KEY, ["once", "\r"], "m1");
+  const once = waits().at(-1)![1];
+  assert.deepEqual(await deps.write(KEY, ["once", "\r"], "m1"), { queued: once }, "still kept: it follows the first");
+  answer(once, "go");
+  assert.equal(await marked, true);
+  assert.equal(deps.write(KEY, ["once", "\r"], "m1"), true, "typed already: answered as typed, nothing typed again");
+  assert.equal(waits().length, 3);
+  assert.equal(toldNow(), 2);
+  // Dropped before the phone was told it is kept: the phone hears it in the answer itself, as ever.
+  const quick = deps.write(KEY, ["quick", "\r"]);
+  answer(waits().at(-1)![1], "gone");
+  assert.equal(await quick, false);
+  assert.deepEqual(deps.sessions().find((one) => one.key === KEY)?.dropped, [dropped]);
+});
+
+test("keys are never joined, however alike: a menu's down, down, enter goes in whole", async (t) => {
+  const { deps, sent, snapshot } = setup(t, {
+    overrides: { sessions: new Map([[KEY, { state: { kind: "ready" }, write: () => {} }]]) as never, sessionExecutor: new Map([[KEY, "claude"]]) as never },
+  });
+  snapshot([session("waiting")]);
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  for (const press of [["\x1b[B"], ["\x1b[B"], ["\r"]]) {
+    const written = deps.write(KEY, press);
+    t.mock.timers.tick(PHONE_ACK_MS);
+    await written;
+  }
+  assert.deepEqual(sent.filter(([channel]) => channel === channels.phoneInputWait).map(([, , , pieces]) => JSON.stringify(pieces)), ['["\\u001b[B"]', '["\\u001b[B"]', '["\\r"]']);
+});
+
+test("a window that loads again drops the lines it held, said to the phone; nothing stale swallows a later send", async (t) => {
+  const { deps, sent, on, web, snapshot } = setup(t, {
+    overrides: { sessions: new Map([[KEY, { state: { kind: "ready" }, write: () => {} }]]) as never, sessionExecutor: new Map([[KEY, "claude"]]) as never },
+  });
+  snapshot([session("working")]);
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const waits = () => sent.filter(([channel]) => channel === channels.phoneInputWait);
+  const kept = deps.write(KEY, ["계속", "\r"]);
+  const lost = waits().at(-1)![1];
+  t.mock.timers.tick(PHONE_ACK_MS);
+  assert.deepEqual(await kept, { queued: lost });
+  web.get("did-finish-load")!();
+  assert.deepEqual(deps.sessions().find((one) => one.key === KEY)?.dropped, [lost], "the phone gives the words back");
+  const again = deps.write(KEY, ["계속", "\r"]);
+  assert.equal(waits().length, 2, "a new line, not the dead one's twin");
+  on.get(channels.phoneInputReply)!({}, waits().at(-1)![1], "go");
+  assert.equal(await again, true);
+  // A line the window never answers for (it failed without loading again): dropped all the same, past the window's own end.
+  const silent = deps.write(KEY, ["조용히", "\r"]);
+  const id = waits().at(-1)![1];
+  t.mock.timers.tick(PHONE_ACK_MS);
+  await silent;
+  t.mock.timers.tick(PHONE_GIVE_UP_MS);
+  assert.deepEqual(deps.sessions().find((one) => one.key === KEY)?.dropped, [lost, id]);
+  assert.ok(sent.some(([channel, requestId]) => channel === channels.phoneInputCancel && requestId === id), "the window is told to drop it too: never typed after the phone got its words back");
+  on.get(channels.phoneInputReply)!({}, id, "go");
+  assert.equal(sent.filter(([channel]) => channel === channels.phoneInput).length, 1, "a late go from the window is not told as typed");
+});
+
+test("a phone line or Enter into a bot's session counts as a whole line; Esc, arrows or a digit leave the PC's draft a keystroke", (t) => {
+  const key = "pc::repo::bot:tidy";
+  const lastInputAt = new Map<string, number>([[key, 1]]);
+  const lineSentAt = new Map<string, number>();
+  const { deps } = setup(t, { overrides: { lastInputAt, lineSentAt, sessions: new Map([[key, { state: { kind: "ready" }, write: () => {} }]]) as never } });
+  /** The bot scheduler's word: a whole line went in last, so a message may follow in seconds. */
+  const lineLast = () => (lineSentAt.get(key) ?? -Infinity) >= lastInputAt.get(key)!;
+  for (const press of [["\x1b"], ["\x1b[A"], ["1"]]) {
+    assert.equal(deps.write(key, press), true);
+    assert.equal(lineLast(), false, JSON.stringify(press));
+  }
+  assert.equal(deps.write(key, ["hi", "\r"]), true);
+  assert.equal(lineLast(), true, "text and its Enter");
+  lastInputAt.set(key, lastInputAt.get(key)! + 1);
+  assert.equal(deps.write(key, ["\r"]), true);
+  assert.equal(lineLast(), true, "a bare Enter sends whatever was there");
 });
 
 // ---- closing from the phone ----------------------------------------------
@@ -774,12 +886,12 @@ test("a token Expo calls gone is forgotten; pushToken() keeps it with the paired
   assert.equal(settings().relay.phone.pushToken, undefined);
   assert.equal(settings().relay.phone.key, "a2V5");
 
-  deps.pushToken(TOKEN, false);
+  deps.pushToken(TOKEN, false, false);
   assert.equal(settings().relay.phone.pushToken, TOKEN);
   assert.equal(settings().relay.phone.pushDone, false);
 
   const unpaired = setup(t);
-  unpaired.deps.pushToken(TOKEN, true);
+  unpaired.deps.pushToken(TOKEN, true, true);
   assert.throws(() => unpaired.settings());
 });
 
@@ -921,12 +1033,16 @@ test("a key an earlier build kept in the clear is sealed on start, and stays the
 });
 
 test("the 봇 tab's bots go by names, the profile only where the phone's viewer opens it", async (t) => {
-  const bot: Bot = { id: "b1", name: "정리봇", nodeId: "pc", repoId: "repo", folder: "/x/repo", executor: "claude", role: "", fresh: true,
+  const bot: Bot = { id: "b1", name: "정리봇", slug: "정리봇", handle: "정리봇", picture: "pic:01", permit: { chat: "ask", scheduled: "auto" }, nodeId: "pc", repoId: "repo", folder: "/x/repo", executor: "claude", role: "", fresh: true,
     jobs: [{ id: "j1", when: { minute: 0, hour: 9 }, cron: "0 9 * * *", instructions: "a" }] };
   const { deps, handlers } = setup(t, { overrides: { bots: {
     list: () => [bot], busy: () => "waiting", run: async () => {}, pause: () => {}, settleMissed: async () => {}, open: async () => undefined,
-    create: async () => ({ ok: true as const }),
+    create: async () => ({ ok: true as const }), feed: () => [], templates: () => [],
+    memory: async (id) => ({ role: "r", memory: [id] }), helper: async () => undefined,
   } } });
+  // Only a listed bot's memory: index.ts lists no 만들기 도우미, so its id reads nothing.
+  assert.deepEqual(await deps.botMemory("b1"), { role: "r", memory: ["b1"] });
+  assert.equal(await deps.botMemory("helper-1"), undefined);
   const [first] = deps.bots();
   assert.equal(first!.folder, "repo");
   assert.equal(first!.executor, agents.claude.label);
@@ -938,13 +1054,14 @@ test("the 봇 tab's bots go by names, the profile only where the phone's viewer 
 });
 
 test("대화 열기 opens a bot's session unless it is up or connecting", async (t) => {
-  const bot: Bot = { id: "b1", name: "정리봇", nodeId: "pc", repoId: "repo", folder: "/x/repo", executor: "claude", role: "", fresh: true, jobs: [] };
+  const bot: Bot = { id: "b1", name: "정리봇", slug: "정리봇", handle: "정리봇", picture: "pic:01", permit: { chat: "ask", scheduled: "auto" }, nodeId: "pc", repoId: "repo", folder: "/x/repo", executor: "claude", role: "", fresh: true, jobs: [] };
   const key = "pc::repo::bot:정리봇";
   const opened: string[] = [];
   const sessions = new Map<string, Session>();
   const { deps } = setup(t, { overrides: { sessions, bots: {
     list: () => [bot], busy: () => undefined, run: async () => {}, pause: () => {}, settleMissed: async () => {},
-    open: async (one) => void opened.push(one.id), create: async () => ({ ok: true as const }),
+    open: async (one) => void opened.push(one.id), create: async () => ({ ok: true as const }), feed: () => [], templates: () => [],
+    memory: async () => undefined, helper: async () => undefined,
   } } });
   deps.openBot("nope");
   deps.openBot("b1");
@@ -985,6 +1102,11 @@ test("an AI's request reaches the phone by names, its times read; the phone's an
     requestId: "r2", until, waitMs: 120_000,
   });
   assert.deepEqual([bot.editing, bot.role, bot.jobs[0]!.id, bot.notes], [true, "PR을 본다", "j1", ["파일이 있어요"]]);
+  assert.equal("handle" in bot, false, "a request with no 부르는 이름 sends none");
+  assert.equal(phoneApproval({
+    kind: "bot", source: "Codex", machine: "mac", folder: "/home/me/app", editing: false, name: "리뷰어", handle: "리뷰", executor: "codex",
+    role: "r", jobs: [], notes: [], canSchedule: false, requestId: "r3", until, waitMs: 120_000,
+  }).handle, "리뷰");
 
   assert.deepEqual(approvalRaw({ id: "r1", answer: "refused" }), { answer: "refused" });
   assert.deepEqual(approvalRaw({ id: "r1", answer: "allowed", as: "schedule", name: "n", executor: "claude", role: "", jobs: [{ when: "daily 10:00", instructions: "i" }] }),
@@ -992,4 +1114,233 @@ test("an AI's request reaches the phone by names, its times read; the phone's an
   assert.deepEqual(approvalRaw({ id: "r1", answer: "allowed", as: "bot", name: "n", executor: "codex", role: "r", jobs: [] }),
     { answer: "allowed", as: "bot", name: "n", executor: "codex", role: "r", jobs: [] });
   assert.deepEqual(approvalRaw({ id: "r1", answer: "maybe" } as never), { answer: "refused" }, "anything else is a no");
+});
+
+test("a bot session's open decision is its ask form, ★ kept; the phone's pick goes to the feed answer", async (t) => {
+  const key = "pc::repo::bot:정리봇";
+  const typed: string[] = [];
+  const answered: Array<[string, string]> = [];
+  const bot = (id: string, handle: string): Bot => ({ id, name: handle, slug: handle, handle, picture: "pic:01", permit: { chat: "ask", scheduled: "auto" }, nodeId: "pc", repoId: "repo", folder: "/x/repo", executor: "claude", role: "", fresh: true, jobs: [] });
+  const decision = { id: "f-0a1b2c3d", botId: "b1", at: "2026-12-15T09:00:00Z", kind: "decision" as const, question: "어느 쪽으로 고칠까요?", options: [{ label: "A" }, { label: "B", detail: "느리지만 안전" }], recommended: 1 };
+  let open: Array<{ key: string; name: string; item: FeedItem }> = [{ key, name: "정리봇", item: decision }];
+  let reply: { ok: true } | { ok: false; error: string } = { ok: true };
+  const { deps, snapshot } = setup(t, { overrides: {
+    sessions: new Map([[key, { state: { kind: "ready" }, write: (text: string) => typed.push(text) }]]) as never,
+    sessionExecutor: new Map([[key, "claude"]]) as never,
+    decisions: () => open,
+    feedAnswer: async (id, choice) => (answered.push([id, choice]), reply),
+    bots: {
+      list: () => [{ ...bot("b1", "정리봇") }, { ...bot("b2", "검토봇") }], busy: () => undefined, run: async () => {}, pause: () => {}, settleMissed: async () => {}, open: async () => undefined,
+      create: async () => ({ ok: true as const }), feed: () => [], templates: () => [], memory: async () => undefined, helper: async () => undefined,
+    },
+  } });
+  snapshot([{ key, nodeId: "pc", repoId: "repo", terminal: false, pc: "pc", folder: "repo", mood: "done", bot: "정리봇" }]);
+  const form = { id: "decision-f-0a1b2c3d", questions: [{ header: "정리봇", question: "어느 쪽으로 고칠까요?", multiSelect: false, options: [{ label: "A" }, { label: "B", description: "느리지만 안전" }], recommended: 1 }] };
+  const view = deps.sessions().find((one) => one.key === key)!;
+  assert.equal(view.mood, "waiting", "a turn waits on the person");
+  // Only a turn that ended waits: one at work goes on, a failed one stays failed; the card is there either way.
+  for (const mood of ["idle", "working", "failed"] as const) {
+    snapshot([{ key, nodeId: "pc", repoId: "repo", terminal: false, pc: "pc", folder: "repo", mood, bot: "정리봇" }]);
+    assert.equal(deps.sessions()[0]!.mood, mood === "idle" ? "waiting" : mood, mood);
+    assert.equal(deps.sessions()[0]!.ask!.form!.id, "decision-f-0a1b2c3d", mood);
+  }
+  snapshot([{ key, nodeId: "pc", repoId: "repo", terminal: false, pc: "pc", folder: "repo", mood: "done", bot: "정리봇" }]);
+  assert.deepEqual(view.ask, { id: Buffer.from("f-0a1b2c3d").toString("hex"), question: "어느 쪽으로 고칠까요?", options: [{ n: 1, label: "A" }, { n: 2, label: "B", detail: "느리지만 안전" }], form });
+
+  assert.deepEqual(await deps.answer(key, form.id, [{ picks: [1] }]), { ok: true });
+  assert.deepEqual(await deps.answer(key, form.id, [{ text: "둘 다 아니고 C" }]), { ok: true });
+  assert.deepEqual(answered, [["f-0a1b2c3d", "pick:1"], ["f-0a1b2c3d", "text:둘 다 아니고 C"]]);
+  // Checked here before the engine hears of it: a pick out of range, two picks, another bot's card, one gone.
+  assert.equal(await deps.answer(key, form.id, [{ picks: [2] }]), "bad");
+  assert.equal(await deps.answer(key, form.id, [{ picks: [0, 1] }]), "bad");
+  assert.equal(await deps.answer("pc::repo::bot:검토봇", form.id, [{ picks: [0] }]), "stale");
+  assert.equal(await deps.answer(key, "decision-f-ffffffff", [{ picks: [0] }]), "stale");
+  assert.equal(answered.length, 2, "none of those reached the feed");
+  // Settled meanwhile (already/gone): the form moved.
+  reply = { ok: false, error: "already: pick:0" };
+  assert.equal(await deps.answer(key, form.id, [{ picks: [0] }]), "stale");
+  // Any other refusal says why, for the phone to word.
+  for (const [error, said] of [["gone", "stale"], ["unknown_feed: f-0a1b2c3d", "stale"], ["paused: @정리봇 is paused", "paused"], ["empty", "empty"], ["bad_pick", "bad"], ["not_ready: Lepons is still starting", "failed"]] as const) {
+    reply = { ok: false, error };
+    assert.equal(await deps.answer(key, form.id, [{ picks: [0] }]), said, error);
+  }
+  assert.deepEqual(typed, [], "a decision is answered through the feed, never typed as keys");
+
+  // The menu on screen comes first; with no card left, the session is as it was.
+  snapshot([{ key, nodeId: "pc", repoId: "repo", terminal: false, pc: "pc", folder: "repo", mood: "waiting", bot: "정리봇", ask: { id: "a1", options: [{ n: 1, label: "Yes" }] } }]);
+  assert.equal(deps.sessions()[0]!.ask!.id, "a1");
+  open = [];
+  snapshot([{ key, nodeId: "pc", repoId: "repo", terminal: false, pc: "pc", folder: "repo", mood: "done", bot: "정리봇" }]);
+  assert.equal(deps.sessions()[0]!.mood, "done");
+  assert.equal(deps.sessions()[0]!.ask, undefined);
+
+  // The helper's proposal: each bot it would make in the question, its options as given.
+  open = [{ key, name: "정리봇", item: { ...decision, question: "이렇게 만들까요?", options: [{ label: "모두 만들기" }, { label: "그만두기" }], recommended: 0,
+    proposal: [{ name: "검토", handle: "검토봇", intro: "PR을 읽어요", role: "r", executor: "claude" }] } }];
+  const asked = deps.sessions()[0]!.ask!.form!.questions[0]!;
+  assert.equal(asked.question, `이렇게 만들까요?\n@검토봇 — PR을 읽어요 (${agents.claude.label})`);
+  assert.deepEqual(asked.options, [{ label: "모두 만들기" }, { label: "그만두기" }]);
+
+  // A line typed into a bot's chat that @-names another bot carries the note the PC's composer adds.
+  assert.equal(deps.write(key, ["@검토봇 봐 줘", "\r"]), true);
+  assert.equal(typed[0], '@검토봇 봐 줘 (@검토봇 is the bot "검토봇"; reach it with message_bot.)');
+});
+
+// ---- Claude's hook cards held on the PC ----------------------------------
+
+/** A real hookHolds, its chat on screen, wired to the host as index.ts wires it. */
+function heldSetup(t: TestContext, saved: object) {
+  let host: ReturnType<typeof setup> | undefined;
+  let n = 0;
+  const holds = hookHolds({ changed: () => host?.host.heldChanged(), idleSeconds: () => 0, every: () => {}, newId: () => `hold${++n}` });
+  holds.views([KEY]);
+  host = setup(t, { saved, overrides: { hooks: holds, sessions: new Map([[KEY, { state: { kind: "ready" }, write: () => assert.fail("never typed") }]]) as never, sessionExecutor: new Map([[KEY, "claude"]]) as never } });
+  return { ...host, holds };
+}
+const askHook = { hook_event_name: "PreToolUse", tool_name: "AskUserQuestion", tool_input: { questions: [{ header: "Fruit", question: "Which fruit?", multiSelect: false, options: [{ label: "Apple" }, { label: "Pear" }] }] } };
+const permHook = { hook_event_name: "PermissionRequest", tool_name: "Bash", tool_input: { command: "npm test" } };
+const live = new AbortController().signal;
+
+test("an older app (no holds) sees held cards as before: not at all, the screen's ask only", async (t) => {
+  const { deps, snapshot, holds, host } = heldSetup(t, pairedWithPush);
+  snapshot([{ ...session("working"), terminal: false }]);
+  void holds.hold(KEY, askHook, live);
+  assert.equal(deps.sessions()[0]!.ask, undefined);
+  assert.equal(deps.sessions()[0]!.mood, "working");
+  assert.equal(host.phoneHolds(), false);
+});
+
+test("an app that answers held cards gets each as its session's one ask, a push, and its answer resolves the hook", async (t) => {
+  const bodies = fakeFetch(t);
+  const { deps, snapshot, holds, host, settings } = heldSetup(t, pairedWithPush);
+  deps.pushToken(TOKEN, true, true);
+  assert.equal(settings().relay.phone.holds, true);
+  assert.equal(host.phoneHolds(), true);
+  snapshot([{ ...session("working"), terminal: false }]);
+  const reply = holds.hold(KEY, askHook, live);
+  const view = deps.sessions()[0]!;
+  assert.equal(view.mood, "waiting");
+  assert.equal(view.ask?.form?.id, "hook-hold1");
+  await until(() => bodies.length > 0);
+  assert.equal(bodies.length, 1, "the same push a screen question gets");
+  assert.deepEqual(bodies[0]!.data, { session: sessionId(KEY) }, "it opens that session");
+
+  assert.equal(await deps.answer(KEY, "hook-hold1", [{ picks: [3] }]), "bad");
+  assert.deepEqual(await deps.answer(KEY, "hook-hold1", [{ picks: [1] }]), { ok: true });
+  assert.deepEqual(JSON.parse(await reply).hookSpecificOutput.updatedInput.answers, { "Which fruit?": "Pear" });
+  assert.equal(deps.sessions()[0]!.ask, undefined, "gone with its answer");
+  assert.equal(await deps.answer(KEY, "hook-hold1", [{ picks: [0] }]), "answered", "a second answer is told the first won");
+  // One let go meanwhile (the chat left the screen): the terminal asks it now, the phone's answer is stale.
+  void holds.hold(KEY, askHook, live);
+  holds.views([]);
+  assert.equal(await deps.answer(KEY, "hook-hold2", [{ picks: [0] }]), "stale");
+  // Unpaired of the app's word (an older app signed in): back to the screen's.
+  holds.views([KEY]);
+  void holds.hold(KEY, permHook, live);
+  assert.equal(deps.sessions()[0]!.ask?.form?.permission, true);
+  deps.pushToken(TOKEN, true, false);
+  assert.equal(deps.sessions()[0]!.ask, undefined);
+});
+
+test("a held permission is drawn in the terminal too: the phone shows only the held card, and not the dialog after its answer", async (t) => {
+  fakeFetch(t);
+  const { deps, snapshot, holds } = heldSetup(t, { ...pairedWithPush, relay: { phone: { ...pairedWithPush.relay.phone, holds: true } } });
+  const dialog = { id: "d1a1", question: "Do you want to proceed?", options: [{ n: 1, label: "Yes" }, { n: 2, label: "No" }] };
+  void holds.hold(KEY, permHook, live);
+  snapshot([{ ...session("waiting"), terminal: false, ask: dialog }]);
+  assert.equal(deps.sessions()[0]!.ask?.form?.id, "hook-hold1", "one card: the held one");
+  assert.deepEqual(await deps.answer(KEY, "hook-hold1", [{ picks: [0] }]), { ok: true });
+  assert.equal(deps.sessions()[0]!.ask, undefined, "the dialog still drawn is not a second question");
+  snapshot([{ ...session("waiting"), terminal: false, ask: dialog }]);
+  assert.equal(deps.sessions()[0]!.ask, undefined, "nor at the next read of it");
+  snapshot([{ ...session("working"), terminal: false }]);
+  const next = { ...dialog, id: "e2b2" };
+  snapshot([{ ...session("waiting"), terminal: false, ask: next }]);
+  assert.equal(deps.sessions()[0]!.ask, next, "the screen moved on: its questions show again");
+});
+
+const holdsSaved = { ...pairedWithPush, relay: { phone: { ...pairedWithPush.relay.phone, holds: true } } };
+
+test("a held question let go to the terminal is not pushed again when the terminal draws it; a new one after the quiet time is", async (t) => {
+  const bodies = fakeFetch(t);
+  let now = 1;
+  t.mock.method(Date, "now", () => now);
+  const { snapshot, holds } = heldSetup(t, holdsSaved);
+  snapshot([{ ...session("working"), terminal: false }]);
+  void holds.hold(KEY, askHook, live);
+  await until(() => bodies.length === 1);
+  now = 70_000;
+  holds.views([]);
+  now = 70_600;
+  const drawn = { id: "c0ffee", question: "Which fruit?", options: [{ n: 1, label: "Apple" }, { n: 2, label: "Pear" }, { n: 3, label: "Type something.", freeText: true as const }] };
+  snapshot([{ ...session("waiting"), terminal: false, ask: drawn }]);
+  await new Promise((done) => setImmediate(done));
+  assert.equal(bodies.length, 1, "the same question, read off the terminal now");
+  now = 80_000;
+  snapshot([{ ...session("waiting"), terminal: false, ask: { ...drawn, id: "beef", question: "Another?" } }]);
+  await until(() => bodies.length === 2);
+  assert.equal(bodies.length, 2, "a question asked after it rings");
+});
+
+test("a permission dialog drawn before its hook is not pushed again when the held card comes over it", async (t) => {
+  const bodies = fakeFetch(t);
+  let now = 1;
+  t.mock.method(Date, "now", () => now);
+  const { snapshot, holds, deps } = heldSetup(t, holdsSaved);
+  snapshot([{ ...session("waiting"), terminal: false, asks: "approve", ask: { id: "d1a1", question: "Do you want to proceed?", options: [{ n: 1, label: "Yes" }, { n: 2, label: "No" }] } }]);
+  await until(() => bodies.length === 1);
+  now = 70_000;
+  void holds.hold(KEY, permHook, live);
+  await new Promise((done) => setImmediate(done));
+  assert.equal(deps.sessions()[0]!.ask?.form?.permission, true);
+  assert.equal(bodies.length, 1);
+});
+
+test("held cards show to an app that answers them, but questions are kept from the terminal only while it takes pushes", (t) => {
+  const { host, deps, snapshot, holds } = heldSetup(t, { allowed: true, relay: { phone: { key: "a2V5", label: "폰", holds: true } } });
+  snapshot([{ ...session("working"), terminal: false }]);
+  void holds.hold(KEY, askHook, live);
+  assert.equal(deps.sessions()[0]!.ask?.form?.id, "hook-hold1", "shown");
+  assert.equal(host.phoneHolds(), false, "no push token: nobody would hear of one kept out of sight");
+  deps.pushToken(TOKEN, true, true);
+  assert.equal(host.phoneHolds(), true);
+});
+
+test("an older app (no holds) keeps its pushes: a question let go to the terminal rings when drawn there, as before", async (t) => {
+  const bodies = fakeFetch(t);
+  let now = 1;
+  t.mock.method(Date, "now", () => now);
+  const { snapshot, holds } = heldSetup(t, pairedWithPush);
+  // Waiting with no menu read (the held question shows nothing in the terminal): rung once.
+  snapshot([{ ...session("waiting"), terminal: false, preview: "Claude is waiting" }]);
+  void holds.hold(KEY, askHook, live);
+  await until(() => bodies.length === 1);
+  now = 70_000;
+  holds.views([]);
+  now = 70_600;
+  snapshot([{ ...session("waiting"), terminal: false, ask: { id: "c0ffee", question: "Which fruit?", options: [{ n: 1, label: "Apple" }, { n: 2, label: "Pear" }] } }]);
+  await until(() => bodies.length === 2);
+  assert.equal(bodies.length, 2, "the question drawn in the terminal rings, as it did before held cards reached phones");
+});
+
+test("a push still held back (60 s since the last) is not swallowed when a held card comes over its dialog", async (t) => {
+  const bodies = fakeFetch(t);
+  t.mock.timers.enable({ apis: ["setTimeout", "Date"], now: 1 });
+  const flush = () => new Promise((done) => setImmediate(done));
+  const { snapshot, holds } = heldSetup(t, holdsSaved);
+  const other: PhoneSession = { ...session("waiting"), key: "pc::other", repoId: "other", terminal: false, ask: { id: "aa", question: "Other?", options: [{ n: 1, label: "Yes" }] } };
+  snapshot([other]);
+  await flush();
+  assert.equal(bodies.length, 1);
+  t.mock.timers.tick(10_000);
+  const dialog = { ...session("waiting"), terminal: false, asks: "approve" as const, ask: { id: "d1a1", question: "Do you want to proceed?", options: [{ n: 1, label: "Yes" }, { n: 2, label: "No" }] } };
+  snapshot([other, dialog]);
+  await flush();
+  assert.equal(bodies.length, 1, "held back: within 60 s of the last push");
+  t.mock.timers.tick(500);
+  void holds.hold(KEY, permHook, live);
+  t.mock.timers.tick(60_000);
+  await flush();
+  assert.equal(bodies.length, 2, "the held-back push goes, now for the held card");
+  assert.deepEqual(bodies[1]!.data, { session: sessionId(KEY) });
 });

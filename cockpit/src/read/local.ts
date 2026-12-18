@@ -9,6 +9,8 @@ export interface LocalReadRequest {
   root: string;
   path: string;
   salt: string;
+  /** Above maxReadBytes, for a read cut down after masking (a session record, read/sessions.ts). */
+  maxBytes?: number;
 }
 
 /**

@@ -7,7 +7,7 @@ import { PhoneAuth } from "../../../cockpit/src/phone/auth.ts";
 import { createPhoneApi, usageSummary, type PhoneDeps } from "../../../cockpit/src/phone/server.ts";
 import { folderLister } from "./folder-list.ts";
 import { tokenStatsOf } from "./token-stats.ts";
-import { accountsOf, botPlacesOf, botsOf, commandsOf, filesOf, screenOf, stateOf, workflowOf } from "./validate.ts";
+import { accountsOf, botPlacesOf, botsOf, commandsOf, filesOf, memoryOf, roomOf, screenOf, stateOf, workflowOf } from "./validate.ts";
 
 const path =(relative: string) => fileURLToPath(new URL(relative, import.meta.url)).replaceAll("\\", "/");
 const contract = path("../../../cockpit/src/phone/contract.ts");
@@ -77,9 +77,11 @@ test("what the real server sends, every optional field filled, the phone's reade
     subagents: [{ label: "l", running: false, since: 1, doneAt: 2, result: "r" }],
     agentName: "Claude Code", mainFree: true, worktreeOf: "lepons", worktree: "로그인 수정", bot: "라피드",
     auto: { at: 1_800_000_000_000, n: 2, option: "SQLite (Recommended)" },
+    dropped: ["held-1"],
     ask: {
       id: "0a1b2c3d", question: "Which?", tabs: [{ label: "A", done: true }, { label: "Submit", done: false }], tab: 1,
       options: [{ n: 1, label: "x", detail: "d", checked: false }, { n: 2, label: "Type something", freeText: true as const }, { n: 3, label: "y", key: "enter" as const }, { n: 4, label: "z", keys: ["down", "enter"] }],
+      form: { id: "f1", questions: [{ header: "h", question: "q", multiSelect: false, options: [{ label: "a" }, { label: "b", description: "d" }], recommended: 1 }] },
     },
   };
   const workflow = {
@@ -89,6 +91,7 @@ test("what the real server sends, every optional field filled, the phone's reade
       { kind: "note" as const, at: 2, text: "n", cancelled: true as const },
       { kind: "action" as const, at: 3, text: "a", labels: ["Read"], cancelled: true as const },
       { kind: "subagent" as const, at: 4, description: "d", instructions: "i", agentType: "x", result: "r", resultAt: 5, cancelled: true as const },
+      { kind: "prompt" as const, at: 6, text: "[레폰스:@a 넘김] t" },
     ],
   };
   const screen = { data: "text", cols: 80, rows: 24 };
@@ -100,8 +103,17 @@ test("what the real server sends, every optional field filled, the phone's reade
     id: "0b7e2c1a-5f2d-4c1e-9a3b-1d2e3f4a5b6c", kind: "bot" as const, editing: true, source: "Claude Code", pc: "이 PC", folder: "a", name: "정리봇",
     executor: "claude", executors: [{ kind: "claude", label: "Claude Code" }], role: "r",
     jobs: [{ id: "j-1", when: "0 9 * * 1,3", at: { minute: 0, hour: 9, days: [1, 3] }, instructions: "i" }],
-    canBot: false, canSchedule: true, notes: ["n"], until: 1_800_000_000_000,
+    canBot: false, canSchedule: true, notes: ["n"], until: 1_800_000_000_000, handle: "정리",
   };
+  // 내가 볼 것, 봇 만들기's starting points, and a 지휘실 line of each kind (only the last reaches /api/bots).
+  const feed = [{ id: "f-1", bot: "b-1", kind: "failed" as const, text: "글감 모으기", reason: "timeout", at: 5 }];
+  const templates = [{ id: "review", name: "코드 리뷰어", handle: "리뷰어", picture: "pic:02", line: "PR을 읽어요", role: "r" }];
+  const memory = { role: "r", memory: ["main에 바로 올리지 않는다", "테스트 먼저"] };
+  const room = [
+    { kind: "bot" as const, at: 7, from: "정리", text: "", reason: "no_answer" },
+    { kind: "you" as const, at: 8, text: "y" },
+    { kind: "handoff" as const, at: 9, from: "정리", to: "리뷰어", text: "봐 줘" },
+  ];
 
   const auth = new PhoneAuth();
   const token = auth.open(Date.now(), 0);
@@ -122,10 +134,15 @@ test("what the real server sends, every optional field filled, the phone's reade
     signedIn: () => {},
     approval: () => approval,
     executors: () => approval.executors,
+    feed: () => feed,
+    templates: () => templates,
+    room: () => room,
+    botMemory: async () => memory,
     // Every optional field of a bot filled, its session open.
     bots: () => [{
       bot: {
-        id: "b-1", name: "정리봇", fresh: true, paused: false, jobs: [{ id: "j-1", when: { minute: 0, hour: 9, days: [1, 3] }, cron: "0 9 * * 1,3", instructions: "글감 모으기" }],
+        id: "b-1", name: "정리봇", handle: "정리", picture: "pic:07:h300", role: "r", chief: true, fresh: true, paused: false,
+        jobs: [{ id: "j-1", when: { minute: 0, hour: 9, days: [1, 3] }, cron: "0 9 * * 1,3", instructions: "글감 모으기", paused: true }],
         nextRun: "2026-11-26T00:00:00.000Z", last: { jobId: "j-1", startedAt: "2026-11-25T00:00:00.000Z", state: "missed" },
         runs: [{ jobId: "j-1", startedAt: "2026-11-25T00:00:00.000Z", state: "missed" }, { jobId: "j-1", startedAt: "2026-11-24T00:00:00.000Z", endedAt: "2026-11-24T00:30:00.000Z", state: "skipped", reason: "busy" }],
         missed: { count: 2, at: "2026-11-25T00:00:00.000Z", jobId: "j-1" },
@@ -157,11 +174,14 @@ test("what the real server sends, every optional field filled, the phone's reade
     assert.deepEqual(tokenStatsOf(await body("/api/token-stats")), stats);
     assert.deepEqual(await folderLister(ask as never, id)(""), entries);
     const bots = await body("/api/bots");
-    const [bot] = bots.bots as Array<{ sessionId: unknown; profilePath?: unknown; last: unknown; missed: unknown }>;
-    assert.ok(bot?.sessionId === id && bot.profilePath && bot.last && bot.missed, "the bot's optional fields are all there");
+    const [bot] = bots.bots as Array<{ sessionId: unknown; profilePath?: unknown; last: unknown; missed: unknown; handle?: unknown; picture?: unknown; role?: unknown; chief?: unknown; jobs: Array<{ paused?: unknown }> }>;
+    assert.ok(bot?.sessionId === id && bot.profilePath && bot.last && bot.missed && bot.handle && bot.picture && bot.role && bot.chief && bot.jobs[0]?.paused, "the bot's optional fields are all there");
     assert.deepEqual(botsOf(bots), bots.bots);
     assert.ok(Array.isArray(bots.places) && bots.places.length > 0 && Array.isArray(bots.executors), "where a bot may go and which AIs");
-    assert.deepEqual(botPlacesOf(bots), { places: bots.places, executors: bots.executors });
+    assert.deepEqual(bots.room, { preview: "봐 줘", at: 9 });
+    assert.deepEqual(botPlacesOf(bots), { places: bots.places, executors: bots.executors, feed, templates, room: bots.room });
+    assert.deepEqual(memoryOf((await api.call({ method: "POST", path: "/api/bots/memory", token, body: { id: "b-1" } })).body), memory);
+    assert.deepEqual(roomOf(await body("/api/bots/room")), room);
 
     const first = api.watch(token, id, { send() {}, end() {} })!.first;
     assert.deepEqual(screenOf(first.find(([name]) => name === "screen")?.[1]), screen);

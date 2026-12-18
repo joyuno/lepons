@@ -2,7 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 
 import { setLocale } from "../i18n/i18n.ts";
-import { bytesText, resourceLine } from "./footer-format.ts";
+import { bytesText, lidMemo, lidMemoOf, lidRow, resourceLine } from "./footer-format.ts";
 
 const GB = 1024 ** 3;
 
@@ -24,4 +24,23 @@ test("resourceLine leaves out what could not be read, and shows a dash for nothi
     resourceLine({ memory: { used: 6.1 * GB, total: 15.6 * GB }, cpu: 23.4, diskFree: 112 * GB, gpu: { used: 3.2 * GB, total: 24 * GB } }),
     "메모리 6.1/15.6 GB · CPU 23% · 디스크 남음 112 GB · GPU 3.2/24 GB",
   );
+});
+
+test("lid memo: only the three stored words are kept; a read of undefined means no lid", () => {
+  assert.equal(lidMemo("on"), "on");
+  assert.equal(lidMemo("none"), "none");
+  assert.equal(lidMemo(null), undefined);
+  assert.equal(lidMemo("true"), undefined);
+  assert.equal(lidMemoOf(undefined), "none");
+  assert.equal(lidMemoOf(true), "on");
+  assert.equal(lidMemoOf(false), "off");
+});
+
+test("lid row: what is remembered shows at once; only a PC never read spins, and only while reading", () => {
+  assert.equal(lidRow("none", true), "hidden", "a remembered desktop never sees the row or a spinner");
+  assert.equal(lidRow("none", false), "hidden");
+  assert.equal(lidRow("on", true), "on", "a remembered laptop shows its switch while the quiet read runs");
+  assert.equal(lidRow("off", false), "off");
+  assert.equal(lidRow(undefined, true), "loading");
+  assert.equal(lidRow(undefined, false), "hidden", "a failed first read: no row, asked again next time");
 });

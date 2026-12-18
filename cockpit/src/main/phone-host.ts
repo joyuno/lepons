@@ -10,14 +10,18 @@ import { toDataURL } from "qrcode";
 export const QR_OPTIONS = { errorCorrectionLevel: "H", margin: 2 } as const;
 
 import { agents, delegateAgents, isAgentKind, type Executor } from "../agent/agents.ts";
+import { decisionChoice, mentionsIn, withMentionNote } from "../agent/bot-collab.ts";
 import { parseWhen } from "../agent/schedule.ts";
 import { botProfilePath, type Bot } from "../agent/bots.ts";
+import { keyAiLabel } from "../agent/local-llm.ts";
+import type { BotNames } from "../workflow/owner.ts";
 import { t } from "../i18n/i18n.ts";
 import { hashPassword, PhoneAuth } from "../phone/auth.ts";
 import type { Machine } from "../machine/machine.ts";
 import { maskForEgress } from "../mask/mask.ts";
 import { answersFit } from "../phone/answer.ts";
 import { askForm, formAsked, formFits, hookForm } from "../phone/ask.ts";
+import { HELD, hookAnswerOf, withHeld, type PermissionWords } from "../phone/held.ts";
 import { PHONE_EVENTS } from "../phone/contract.ts";
 import { phoneMayOpen, viewable } from "../phone/docs.ts";
 import { outsidePlaces, outsideSecret, printedIn, readOutside } from "../phone/outside.ts";
@@ -28,20 +32,21 @@ import { sessionCommands } from "../phone/suggest.ts";
 import { matchTotp, newTotpSecret, otpauthUri } from "../phone/totp.ts";
 import { readTurnOver } from "../workflow/turn.ts";
 import { relayBridge } from "../relay/bridge.ts";
-import { RelayClient, type RelaySocket, type RelayStatus } from "../relay/client.ts";
+import { appendRelayLog, RelayClient, type RelaySocket, type RelayStatus } from "../relay/client.ts";
 import { DEFAULT_SERVER, encodeQr, generateKeyPair, keyPairFromPrivate, newPairingSecret, newRoomId, validServer, type KeyPair } from "../relay/protocol.ts";
 import type { Session } from "../session/state.ts";
 import type { ApprovalAsk } from "../shared/approval.ts";
-import type { PhoneApproval, PhoneApprovalAnswer } from "../phone/contract.ts";
-import { botOfKey, channels, machineLabel, sessionKey, type BotRow, type ScheduleDone, type NodeConfig, type PhoneAnswerResult, type PhoneAskForm, type PhoneSession, type PhoneSettingsView, type SessionWorkflowResult } from "../shared/ipc.ts";
+import type { PhoneApproval, PhoneApprovalAnswer, PhoneFeedItem, PhoneRoomItem, PhoneTemplate } from "../phone/contract.ts";
+import { botKey, botOfKey, channels, machineLabel, type BotRow, type FeedItem, type ScheduleDone, type NodeConfig, type PhoneAnswerResult, type PhoneAsk, type PhoneAskForm, type PhoneSession, type PhoneSettingsView, type SessionWorkflowResult } from "../shared/ipc.ts";
 import { pcState } from "../shared/status.ts";
+import type { HookHolds } from "./hook-holds.ts";
 import type { agentAccounts } from "./setup-info.ts";
 import { openSecret, PhoneStore, sealSecret, type NodeStore, type SecretBox } from "./stores.ts";
 
 /** What the phone host needs from the app: its state, its window, and the way to a PC's disk. */
 export interface PhoneHostDeps {
   userData: string;
-  window: Pick<BrowserWindow, "isDestroyed"> & { webContents: Pick<WebContents, "send"> };
+  window: Pick<BrowserWindow, "isDestroyed"> & { webContents: Pick<WebContents, "send"> & Partial<Pick<WebContents, "on">> };
   ipcMain: Pick<IpcMain, "on" | "handle">;
   safeStorage: SecretBox;
   nodes: Pick<NodeStore, "list">;
@@ -51,10 +56,14 @@ export interface PhoneHostDeps {
   shareOutages: ReadonlyMap<string, unknown>;
   /** When this PC was last typed on, by session key (the bots' scheduler waits for quiet). */
   lastInputAt: Map<string, number>;
+  /** When a whole line (or one named key) last went in: a phone input leaves no draft on the prompt line. */
+  lineSentAt: Map<string, number>;
   readTokenStats: PhoneDeps["tokenStats"];
   workflowOf(nodeId: string, repoId: string, full?: boolean, before?: number, bot?: string): Promise<SessionWorkflowResult>;
   accountsOf(node: NodeConfig): ReturnType<typeof agentAccounts>;
   machineOf(node: NodeConfig): Machine;
+  /** A folder of `node` by id, the default 총괄's own too (index.ts repoOf); absent: node.repos only. */
+  repoOf?(node: NodeConfig | undefined, repoId: string | null | undefined): NodeConfig["repos"][number] | undefined;
   /** Ends a session here and on its PC; throws when the PC cannot be told. */
   stopSessionKey(nodeId: string, key: string, anyway: true): Promise<boolean>;
   /** A bot's name from the slug in its session key. */
@@ -63,14 +72,29 @@ export interface PhoneHostDeps {
   bots: {
     /** As the 자동화 view lists them (index.ts botRow). */
     list(): BotRow[];
+    /** A 내 API 키 key's name, for a bot on an Anthropic key (never named as the subscription). */
+    keyName?(id: string): string | undefined;
     busy(id: string): "running" | "waiting" | undefined;
     run(id: string, jobId?: string): Promise<void>;
     pause(id: string, paused: boolean): void;
     settleMissed(id: string, run: boolean): Promise<void>;
     /** Opens the bot's session (one open per session at a time: index.ts openOrRestart). */
     open(bot: Bot): Promise<unknown>;
-    /** A bot made on the phone, the phone having asked: as the 자동화 form saves one, with no question on this PC. */
-    create(form: { nodeId: string; repoId: string; name: string; role: string; executor: string; jobs: Array<{ when: string; instructions: string }> }): Promise<ScheduleDone>;
+    /** A bot made on the phone, the phone having asked: as the 자동화 form saves one, with no question on this PC. `template`: a TEMPLATES id. */
+    create(form: { nodeId: string; repoId: string; name: string; role: string; executor: string; jobs: Array<{ when: string; instructions: string }>; handle?: string; template?: string }): Promise<ScheduleDone>;
+    /** A listed bot's role and memory lines, read from its profile on its PC; undefined when that could not be read. */
+    memory(id: string): Promise<{ role: string; memory: string[] } | undefined>;
+    /** The folder's 만들기 도우미, made if need be, its session opened: that session's key, or undefined; never a question on the PC (PhoneDeps botHelper). */
+    helper(nodeId: string, repoId: string): Promise<string | { error: "helper_file" } | undefined>;
+    /** 내가 볼 것's open items, as the phone shows them. */
+    feed(): PhoneFeedItem[];
+    /** 봇 만들기's starting points, each with the picture a bot made from it would wear. */
+    templates(): PhoneTemplate[];
+  };
+  /** The 지휘실: its record (undefined before it is up), and a line typed into it from the phone, 총괄 or @ as the PC routes it. */
+  room: {
+    items(): PhoneRoomItem[] | undefined;
+    send(text: string): Promise<ScheduleDone>;
   };
   /** The AI requests waiting for a yes (main/approval.ts's line): the one on screen, and the phone's answer or look at it. */
   approvals: {
@@ -78,9 +102,46 @@ export interface PhoneHostDeps {
     reply(requestId: string, raw: unknown): boolean;
     seen(requestId: string): boolean;
   };
+  /** The open ask_you cards, oldest first (botCollab.openDecisions), each with its bot's session key and name. */
+  decisions(): Array<{ key: string; name: string; item: FeedItem }>;
+  /** A card answered as the window's bot:feed-answer answers it (bots.ts answerFeed): `pick:<n>` or `text:<words>`. */
+  feedAnswer(id: string, choice: string): Promise<{ ok: true } | { ok: false; error: string }>;
+  /** Claude's hook requests main holds (index.ts hookCards): shown to a phone whose app answers them (phoneHolds), and answered from it. */
+  hooks: Pick<HookHolds, "cards" | "answer" | "answered">;
   /** Takes folders off the list, unasked: the asking was done where this was called from. */
 }
 
+/** A bot's card as the phone's ask form's id: feed ids are `f-<8 hex>`, which the form id's `[\w-]` takes. */
+const DECISION = "decision-";
+/** How soon the phone hears its input is kept when the window has not said "go" (phone-host write). */
+export const PHONE_ACK_MS = 3000;
+/**
+ * When main drops a phone input the window never answered for, and tells the window to drop it too: past the window's
+ * own end (auto-type.ts AUTO_WAIT_MS + PHONE_HOLD_MAX), and three minutes more (a hidden window's timers run late).
+ */
+export const PHONE_GIVE_UP_MS = 13 * 60_000 + 15_000;
+
+/**
+ * A bot's open ask_you card as the session's ask: a one-question set the phone answers whole, its ★ kept; the helper's
+ * proposal lists the bots it would make. Undefined past the form's four options: that card is answered on the PC.
+ */
+export function decisionAsk(name: string, item: FeedItem): PhoneAsk & { form: PhoneAskForm } | undefined {
+  if (item.kind !== "decision" || item.options.length > 4) return undefined;
+  const asked = [item.question, ...(item.proposal ?? []).map((p) => `@${p.handle} — ${p.intro} (${p.llm ?? agents[p.executor]?.label ?? p.executor})`)].join("\n").slice(0, 2000);
+  const options = item.options.map((o) => ({ label: o.label.slice(0, 120), ...(o.detail ? { description: o.detail.slice(0, 200) } : {}) }));
+  const form: PhoneAskForm = { id: DECISION + item.id, questions: [{
+    header: name.slice(0, 40), question: asked.slice(0, 500), ...(asked.length > 500 ? { questionFull: asked } : {}), multiSelect: false, options,
+    ...(item.recommended !== undefined ? { recommended: item.recommended } : {}),
+  }] };
+  // The phone takes a menu's id in hex only (validate.ts askOf); the form keeps the card's own, which POST /api/answer takes.
+  return {
+    id: Buffer.from(item.id).toString("hex").slice(0, 64), question: asked.slice(0, 300), ...(asked.length > 300 ? { questionFull: asked } : {}),
+    options: options.map((o, i) => ({ n: i + 1, label: o.label, ...(o.description ? { detail: o.description } : {}) })), form,
+  };
+}
+
+/** A held card gone to the terminal is drawn there ~0.6 s later; a permission's dialog may come a moment before its hook. */
+const HELD_QUIET_MS = 5000;
 /** How long a session can show the stop button after only background work is left. */
 const MAIN_FREE_MS = 10_000;
 /** A record read this soon after the phone told a session something may not show it yet: the prompt takes about 0.5 s to get there. */
@@ -101,8 +162,14 @@ export interface PhoneHost {
   approvalChanged(): void;
   /** A phone is paired and let in, so it may answer a request too (from its 봇 tab, pushed or not). */
   phonePaired(): boolean;
+  /** Paired, let in, and its app answers held hook cards (push-token prefs.holds): main need not hand them back to the terminal for it. */
+  phoneHolds(): boolean;
+  /** The held hook cards changed: the phone's state again, and a push for a new one. */
+  heldChanged(): void;
   /** 숨김 폴더 보기: dot-named files and folders listed too, all but the secret ones (docs.ts hiddenAllowed). */
   showHidden(): boolean;
+  /** This PC woke, was unlocked, or its network came back after `awayMs`: the relay link dials now rather than after its backoff (RelayClient.wake). */
+  relayWake(why: "resume" | "unlock" | "online", awayMs?: number): void;
   /**
    * The PC's one Authenticator key -- the phone's login -- as a second check
    * for anything else: set up from either side, it is done for both.
@@ -134,6 +201,7 @@ export function phoneApproval(ask: ApprovalAsk): PhoneApproval {
     canBot: ask.kind === "schedule" && ask.canBot, canSchedule: ask.kind === "bot" && ask.canSchedule,
     notes: ask.kind === "bot" ? ask.notes : ask.precheck ? [t("schedule.askPrecheck", { command: ask.precheck }).trim()] : [],
     until: ask.until,
+    ...(ask.kind === "bot" && ask.handle ? { handle: ask.handle } : {}),
   };
 }
 
@@ -150,7 +218,7 @@ export function approvalRaw(answer: PhoneApprovalAnswer): unknown {
 
 /** The phone side of the app: pushes, what a phone may read, pairing and the relay link, and their IPC handlers. */
 export function startPhoneHost(deps: PhoneHostDeps): PhoneHost {
-  const { userData, window, ipcMain, safeStorage, nodes, sessions, screens, sessionExecutor, shareOutages, lastInputAt, readTokenStats, workflowOf, accountsOf, machineOf, stopSessionKey } = deps;
+  const { userData, window, ipcMain, safeStorage, nodes, sessions, screens, sessionExecutor, shareOutages, lastInputAt, lineSentAt, readTokenStats, workflowOf, accountsOf, machineOf, stopSessionKey } = deps;
 
   // The sessions as the window sees them (see PhoneSession). A session that
   // turns to "waiting" here is the same turn the desktop notification fires
@@ -182,11 +250,13 @@ export function startPhoneHost(deps: PhoneHostDeps): PhoneHost {
   let phoneSessions: PhoneSession[] = [];
   let phoneProblem: PhoneSettingsView["problem"];
   let phoneCount = 0;
+  const repoOf = (node: NodeConfig | undefined, repoId: string | null | undefined) =>
+    deps.repoOf ? deps.repoOf(node, repoId) : node?.repos.find((candidate) => candidate.id === repoId);
   /** The node and folder behind a phone session, from the window's snapshot. */
   const phoneSessionPlace = (key: string) => {
     const session = phoneSessions.find((candidate) => candidate.key === key);
     const node = nodes.list().find((candidate) => candidate.id === session?.nodeId);
-    const repo = node?.repos.find((candidate) => candidate.id === session?.repoId);
+    const repo = repoOf(node, session?.repoId);
     return node && repo ? { node, repo } : undefined;
   };
   const phoneCache = new Map<string, { at: number; value: Promise<unknown> }>();
@@ -207,10 +277,10 @@ export function startPhoneHost(deps: PhoneHostDeps): PhoneHost {
     const executor = sessionExecutor.get(key) ?? node.agent;
     return isAgentKind(executor) ? agents[executor].can.transcript : null;
   };
-  /** Whose record a session reads: its bot's, by name, or with none a person's. */
-  const recordOwner = (key: string, place: { node: NodeConfig; repo: { id: string } }) => {
+  /** Whose record a session reads: its bot's, by slug or, for those from before slug, by name (owner.ts); none, a person's. */
+  const recordOwner = (key: string, place: { node: NodeConfig; repo: { id: string } }): BotNames | undefined => {
     const slug = botOfKey(key);
-    return slug === undefined ? undefined : deps.botName?.(place.node.id, place.repo.id, slug) ?? slug;
+    return slug === undefined ? undefined : [slug, deps.botName?.(place.node.id, place.repo.id, slug) ?? slug];
   };
   /** Each session's last read workflow and its record's stamp: an unchanged record is not read or parsed again. */
   const phoneFlows = new Map<string, { stamp: string; result: SessionWorkflowResult }>();
@@ -282,9 +352,17 @@ export function startPhoneHost(deps: PhoneHostDeps): PhoneHost {
   /** Each question set's typing the window was asked for (POST /api/answer), by request id: told how it went. */
   const pendingAnswers = new Map<string, (result: PhoneAnswerResult) => void>();
   ipcMain.on(channels.phoneAnswerReply, (_event, requestId: string, result: PhoneAnswerResult) => pendingAnswers.get(requestId)?.(result));
-  /** Each phone input waiting on the person at the window (onPhoneInputWait), by request id. */
-  const pendingInputs = new Map<string, (step: "go" | "queued" | "gone") => void>();
-  ipcMain.on(channels.phoneInputReply, (_event, requestId: string, step: "go" | "queued" | "gone") => pendingInputs.get(requestId)?.(step));
+  /** Each phone input waiting on the person at the window (onPhoneInputWait), by request id: where, what, and the phone's mark. */
+  const pendingInputs = new Map<string, { key: string; pieces: string[]; n?: string; answer: (step: "go" | "queued" | "gone") => void }>();
+  ipcMain.on(channels.phoneInputReply, (_event, requestId: string, step: "go" | "queued" | "gone") => pendingInputs.get(requestId)?.answer(step));
+  // A window that loads again, or whose page died, has lost the lines it held: each dropped, and the phone told.
+  const dropWaits = () => [...pendingInputs.values()].forEach((one) => one.answer("gone"));
+  window.webContents.on?.("did-finish-load", dropWaits);
+  window.webContents.on?.("render-process-gone", dropWaits);
+  /** The phone's marks of texts typed lately: one sent again after its answer was lost is not typed twice. ponytail: the last 50. */
+  const typedMarks: string[] = [];
+  /** Per session, the phone's lines told kept and then dropped by the window, newest last (PhoneSession dropped). ponytail: the last 20 each. */
+  const phoneDropped = new Map<string, string[]>();
   /** Working sessions whose main AI's turn is over (turnOver), as last read. */
   let mainFree = new Set<string>();
   /** When the phone last told each session something (MAIN_TOLD_MS). */
@@ -398,15 +476,84 @@ export function startPhoneHost(deps: PhoneHostDeps): PhoneHost {
     }),
   });
 
-  ipcMain.on(channels.phoneSnapshot, (_event, list: PhoneSession[]) => {
-    if (!Array.isArray(list)) return;
+  /** The paired phone's app answers held hook cards, and the phone switch is on: it is shown them (held.ts withHeld). */
+  const phoneShows = (): boolean => phone.get().allowed === true && phone.get().relay?.phone?.holds === true;
+  /**
+   * And it takes pushes, so a question kept for it is heard of: only then does main keep held questions from the
+   * terminal (hook-holds.ts keepAsks). With no push token, nobody would hear of one held out of sight.
+   */
+  const phoneHolds = (): boolean => phoneShows() && pushTo() !== undefined;
+  /**
+   * Per session: when its held card went without an answer (to the terminal, which asks the same again a moment later),
+   * or came over a question already waiting (a permission drawn before its hook): the same question in another
+   * reading, so no second push within HELD_QUIET_MS -- its state is taken as the one pushed -- but only if the reading
+   * it replaces (`state`, as notified keeps it) was pushed or is on its way: one still held back (pushGate) goes.
+   * Marked only while the phone is shown held cards: an older app never saw one, and its pushes stay as they were.
+   */
+  const heldMoved = new Map<string, { at: number; state: string }>();
+  const noticeState = (session: PhoneSession) => JSON.stringify([titleOf(session), waitingState(session)]);
+  const markMoved = (key: string, at: number) => {
+    const was = waitingSessions.find((session) => session.key === key);
+    if (was) heldMoved.set(key, { at, state: noticeState(was) });
+  };
+  const permissionWords = (): PermissionWords => ({ ask: (tool) => t("bots.perm.ask", { tool }), allow: t("bots.perm.allow"), always: t("bots.perm.always"), deny: t("bots.perm.deny") });
+  /** Per session: the screen's ask a held card was answered over, hidden until the screen reads another one. */
+  const answeredOver = new Map<string, string>();
+  let heldBefore: ReturnType<PhoneHostDeps["hooks"]["cards"]> = [];
+  /** The sessions as a phone that answers held cards sees them; as they are for any other. */
+  const heldView = <T extends PhoneSession>(list: T[]): T[] => {
+    if (!phoneShows()) return list;
+    const cards = deps.hooks.cards();
+    const words = permissionWords();
+    return list.map((session) => withHeld(session, cards, words, answeredOver.get(session.key)));
+  };
+  /** The sessions waiting now, held cards counted: whether one began waiting or asks something new (a push). */
+  const sawWaiting = (list: PhoneSession[]): boolean => {
     const previous = new Map(waitingSessions.map((session) => [session.key, session]));
-    const waiting = list.filter((session) => session.mood === "waiting").map((session) => {
+    const waiting = heldView(list).filter((session) => session.mood === "waiting").map((session) => {
       const last = previous.get(session.key);
       return !session.ask && last?.ask ? { ...session, asks: last.asks, ask: last.ask } : session;
     });
-    const turned = newlyWaiting(waitingSessions, waiting).length > 0;
+    const now = Date.now();
+    const to = pushTo();
+    const fresh = newlyWaiting(waitingSessions, waiting).filter((session) => {
+      const moved = heldMoved.get(session.key);
+      if (to === undefined || moved === undefined || now - moved.at >= HELD_QUIET_MS) return true;
+      const key = JSON.stringify([to, `wait:${session.key}`]);
+      if (notified.get(key)?.state !== moved.state && !sending.has(JSON.stringify([to, `wait:${session.key}`, moved.state]))) return true;
+      notified.set(key, { at: now, state: noticeState(session), order: pushOrder });
+      return false;
+    });
     waitingSessions = waiting;
+    return fresh.length > 0;
+  };
+  const heldChanged = (): void => {
+    const cards = deps.hooks.cards();
+    const now = Date.now();
+    for (const card of heldBefore) {
+      if (cards.some((one) => one.id === card.id)) continue;
+      if (!deps.hooks.answered(card.id)) {
+        if (phoneShows()) markMoved(card.session, now);
+        continue;
+      }
+      const ask = phoneSessions.find((session) => session.key === card.session)?.ask;
+      if (ask) answeredOver.set(card.session, ask.id);
+    }
+    for (const card of cards) {
+      if (heldBefore.some((one) => one.id === card.id)) continue;
+      const was = waitingSessions.find((session) => session.key === card.session);
+      if (phoneShows() && was?.ask && !was.ask.form?.id.startsWith(HELD)) markMoved(card.session, now);
+    }
+    heldBefore = cards;
+    const turned = sawWaiting(phoneSessions);
+    api.changed();
+    if (turned) waitingTurned();
+  };
+
+  ipcMain.on(channels.phoneSnapshot, (_event, list: PhoneSession[]) => {
+    if (!Array.isArray(list)) return;
+    for (const [key, id] of answeredOver) if (list.find((session) => session.key === key)?.ask?.id !== id) answeredOver.delete(key);
+    const turned = sawWaiting(list);
     const stopped = newlyStopped(phoneSessions, list);
     phoneSessions = list;
     readAskForms(list);
@@ -454,11 +601,28 @@ export function startPhoneHost(deps: PhoneHostDeps): PhoneHost {
     if (session?.state.kind !== "ready") return false;
     const [first, ...rest] = pieces;
     session.write(first!);
-    lastInputAt.set(key, Date.now());
+    const at = Date.now();
+    lastInputAt.set(key, at);
+    // Text and its Enter, or a bare Enter, leave no draft; Esc, an arrow or a digit may sit on top of one typed at the PC.
+    if (rest.length > 0 || first === "\r") lineSentAt.set(key, at);
     // After the text has landed, or the agent reads the Enter as part of it.
     if (rest.length > 0) setTimeout(() => sessions.get(key)?.write(rest.join("")), 300);
     told(key, pieces);
     return true;
+  };
+  /** A bot session's oldest open card the phone's form can carry, with that form. */
+  const openCard = (key: string): { item: FeedItem; ask: PhoneAsk & { form: PhoneAskForm } } | undefined => {
+    for (const { key: of, name, item } of deps.decisions()) {
+      const ask = of === key ? decisionAsk(name, item) : undefined;
+      if (ask) return { item, ask };
+    }
+    return undefined;
+  };
+  /** A line typed into a bot's chat that @-names other bots carries the note the PC's composer adds (renderer botChatDeps); a "/" command none. */
+  const mentionNoted = (key: string, pieces: string[]): string[] => {
+    const [text, enter] = pieces;
+    if (pieces.length !== 2 || enter !== "\r" || text!.startsWith("/")) return pieces;
+    return [withMentionNote(text!, mentionsIn(text!, deps.bots.list().filter((bot) => botKey(bot) !== key))), enter];
   };
   /** The phone's input once typed: told on the desktop and logged -- when, where, how many bytes, never the text. */
   const told = (key: string, pieces: string[]): void => {
@@ -472,17 +636,22 @@ export function startPhoneHost(deps: PhoneHostDeps): PhoneHost {
   const phoneDeps: PhoneDeps = {
     tokenStats: readTokenStats,
     credentials: () => ({ passwordHash: phone.get().passwordHash, totpSecret: totpSecret() }),
-    sessions: () => phoneSessions.map((session) => {
+    sessions: () => heldView(phoneSessions.map((session) => {
       const kind = sessionExecutor.get(session.key);
       const form = askForms.get(session.key)?.form;
+      // A bot that asked with ask_you has ended its turn: with no menu on screen, its oldest open card is its question.
+      const card = !session.ask && botOfKey(session.key) !== undefined ? openCard(session.key) : undefined;
       return {
         ...session,
         ...(session.bot ? { bot: deps.botName?.(session.nodeId, session.repoId, session.bot) ?? session.bot } : {}),
         ...(session.ask && form ? { ask: { ...session.ask, form } } : {}),
+        // Only a turn that ended waits on the person; one at work, or failed, says so still.
+        ...(card ? { ...(session.mood === "done" || session.mood === "idle" ? { mood: "waiting" as const } : {}), ask: card.ask } : {}),
         ...(phoneDeps.isAgent(session.key) && isAgentKind(kind) ? { agentName: agents[kind].label } : {}),
         ...(session.mood === "working" && mainFree.has(session.key) && sessions.get(session.key)?.state.kind === "ready" ? { mainFree: true } : {}),
+        ...(phoneDropped.has(session.key) ? { dropped: phoneDropped.get(session.key) } : {}),
       };
-    }),
+    })),
     // An agent's session, not a plain terminal's: the phone's chat and its
     // agent-only refusals go to agents; shell lines go to terminals (input.ts).
     isAgent: (key) => !key.endsWith("::terminal") && isAgentKind(sessionExecutor.get(key)),
@@ -497,27 +666,81 @@ export function startPhoneHost(deps: PhoneHostDeps): PhoneHost {
       state: pcState([...sessions].filter(([key]) => key === node.id || key.startsWith(`${node.id}::`)).map(([, s]) => s.state), shareOutages.has(node.id)),
     })),
     // Never over what the person at the PC is typing in that pane, nor onto a question come up since: the window types
-    // it beside the screen it reads (onPhoneInputWait) and says so ("go"), or, past its wait, that it is kept ("queued",
-    // typed later), or that its session closed for good ("gone"). A bot's session keeps its own rules.
-    write: (key, pieces) => {
+    // it beside the screen it reads (onPhoneInputWait) and says so ("go"), or that it is kept ("queued", typed later), or
+    // that it was dropped ("gone"). Kept is said here too, PHONE_ACK_MS on, whatever the window is doing (busy, throttled
+    // behind other windows, or failed): the phone hears well within its 20 s, and is not left to fail and send again. A
+    // line kept and then dropped is named on its session (phoneDropped), so the phone gives its words back. The same words
+    // sent again while kept, or a text the phone marks as one already typed (`n`), are not typed twice. A bot's session
+    // keeps its own rules.
+    write: (key, pieces, n) => {
       if (sessions.get(key)?.state.kind !== "ready") return false;
-      if (botOfKey(key) !== undefined || window.isDestroyed()) return typeNow(key, pieces);
+      if (botOfKey(key) !== undefined) return typeNow(key, mentionNoted(key, pieces));
+      if (window.isDestroyed()) return typeNow(key, pieces);
+      if (n !== undefined && typedMarks.includes(n)) return true;
+      // Words only (a key is one piece): a menu's down, down is two presses.
+      const twin = pieces.length > 1 ? [...pendingInputs].find(([, one]) => one.key === key && one.pieces.length > 1 && ((n !== undefined && one.n === n) || one.pieces.join("\0") === pieces.join("\0")))?.[0] : undefined;
+      if (twin !== undefined) return Promise.resolve({ queued: twin });
       const requestId = randomUUID();
       return new Promise((resolve) => {
         let answered = false;
-        pendingInputs.set(requestId, (step) => {
+        const answer = (step: "go" | "queued" | "gone") => {
           if (step !== "queued") {
+            clearTimeout(ack);
+            clearTimeout(giveUp);
             pendingInputs.delete(requestId);
-            if (step === "go") told(key, pieces);
+            if (step === "go") {
+              told(key, pieces);
+              if (n !== undefined) typedMarks.splice(0, typedMarks.push(n) - 50);
+            } else if (answered) {
+              phoneDropped.set(key, [...phoneDropped.get(key) ?? [], requestId].slice(-20));
+              api.changed();
+            }
             if (!answered) resolve(step === "go");
-          } else if (!answered) resolve("queued");
+          } else if (!answered) resolve({ queued: requestId });
           answered = true;
-        });
+        };
+        const ack = setTimeout(() => answer("queued"), PHONE_ACK_MS);
+        const giveUp = setTimeout(() => {
+          // The phone hears it was dropped and gets its words back: the window must never type it after that.
+          if (!window.isDestroyed()) window.webContents.send(channels.phoneInputCancel, requestId);
+          answer("gone");
+        }, PHONE_GIVE_UP_MS);
+        pendingInputs.set(requestId, { key, pieces, ...(n === undefined ? {} : { n }), answer });
         window.webContents.send(channels.phoneInputWait, requestId, key, pieces);
       });
     },
     // The window types it, beside the terminal it reads (renderer phoneAnswer): logged and told on the desktop as write is.
     answer: (key, formId, answers) => {
+      // A bot's card: checked against that bot's open card here, then answered through the feed as the window's is.
+      if (formId.startsWith(DECISION)) {
+        const card = openCard(key);
+        if (card?.ask.form.id !== formId) return Promise.resolve("stale");
+        if (!answersFit(card.ask.form, answers)) return Promise.resolve("bad");
+        const answer = answers[0]!;
+        return deps.feedAnswer(card.item.id, decisionChoice("text" in answer ? { text: answer.text } : { pick: answer.picks[0]! }))
+          .catch(() => ({ ok: false as const, error: "failed" }))
+          .then((done): Awaited<ReturnType<PhoneDeps["answer"]>> => {
+            if (done.ok) {
+              told(key, [JSON.stringify(answers)]);
+              return { ok: true };
+            }
+            // "stale" only when the card was answered or went meanwhile; any other refusal says why.
+            const code = done.error.split(":")[0]!;
+            return code === "paused" || code === "empty" ? code : code === "bad_pick" ? "bad" : ["gone", "already", "unknown_feed"].includes(code) ? "stale" : "failed";
+          });
+      }
+      // A held card: answered as its chat card is (hook-holds.ts), nothing typed. The first answer wins, the PC's or this.
+      if (formId.startsWith(HELD)) {
+        const id = formId.slice(HELD.length);
+        const late = () => Promise.resolve(deps.hooks.answered(id) ? "answered" as const : "stale" as const);
+        const card = deps.hooks.cards().find((one) => one.id === id && one.session === key);
+        if (!card) return late();
+        const answer = hookAnswerOf(card, answers);
+        if (!answer) return Promise.resolve("bad");
+        if (!deps.hooks.answer(id, answer)) return late();
+        told(key, [JSON.stringify(answers)]);
+        return Promise.resolve({ ok: true });
+      }
       const form = askForms.get(key)?.form;
       if (form?.id !== formId) return Promise.resolve("stale");
       if (!answersFit(form, answers)) return Promise.resolve("bad");
@@ -559,7 +782,7 @@ export function startPhoneHost(deps: PhoneHostDeps): PhoneHost {
     docs: async (key) => {
       const session = phoneSessions.find((candidate) => candidate.key === key);
       const node = nodes.list().find((candidate) => candidate.id === session?.nodeId);
-      const repo = node?.repos.find((candidate) => candidate.id === session?.repoId);
+      const repo = repoOf(node, session?.repoId);
       if (!node || !repo) return [];
       const list = (await machineOf(node).viewableFiles(repo.path, showHidden())).sort().slice(0, 500);
       const previous = phoneDocs.get(key);
@@ -641,9 +864,16 @@ export function startPhoneHost(deps: PhoneHostDeps): PhoneHost {
       sendPhoneView();
     },
     // Kept with the paired phone, so unpairing (dropPairing) forgets it too.
-    pushToken: (token, done) => {
+    pushToken: (token, done, holds) => {
+      const showed = phoneShows();
       const paired = phone.get().relay?.phone;
-      if (paired) phone.set({ relay: { ...phone.get().relay, phone: { ...paired, pushToken: token, pushDone: done ? undefined : false } } });
+      if (paired) phone.set({ relay: { ...phone.get().relay, phone: { ...paired, pushToken: token, pushDone: done ? undefined : false, holds: holds ? true : undefined } } });
+      // Held cards show, or go back to the screen's, as the app says it answers them: the same questions, not new ones.
+      if (phoneShows() !== showed) {
+        for (const card of deps.hooks.cards()) markMoved(card.session, Date.now());
+        sawWaiting(phoneSessions);
+      }
+      api.changed();
     },
     // The rail's "다시 연결" lives in the window: asked there, as phoneInput tells it of typing.
     reconnectPc: (nodeId) => {
@@ -676,14 +906,22 @@ export function startPhoneHost(deps: PhoneHostDeps): PhoneHost {
       const node = nodes.list().find((one) => one.id === bot.nodeId);
       const busy = deps.bots.busy(bot.id);
       return {
-        bot, key: sessionKey(bot.nodeId, bot.repoId, false, bot.name), nodeId: bot.nodeId, pc: node ? machineLabel(node) : "",
+        bot, key: botKey(bot), nodeId: bot.nodeId, pc: node ? machineLabel(node) : "",
         folder: node?.repos.find((repo) => repo.id === bot.repoId)?.label ?? bot.folder.split(/[\\/]/).pop() ?? "",
-        executor: agents[bot.executor]?.label ?? bot.executor,
+        // A key bot by its key and model, cut to what the phone takes (validate.ts: 100), a long model name and all.
+        executor: keyAiLabel(bot, bot.account === undefined ? [] : [{ id: bot.account, label: deps.bots.keyName?.(bot.account) ?? "" }], [])?.slice(0, 100) ?? agents[bot.executor]?.label ?? bot.executor,
         ...(busy ? { busy } : {}),
-        ...(showHidden() ? { profile: botProfilePath(bot.folder, bot.name).slice(bot.folder.length + 1) } : {}),
+        ...(showHidden() ? { profile: botProfilePath(bot.folder, bot.slug).slice(bot.folder.length + 1) } : {}),
       };
     }),
     executors: () => delegateAgents.map((kind) => ({ kind, label: agents[kind].label })),
+    feed: () => deps.bots.feed(),
+    templates: () => deps.bots.templates(),
+    room: () => deps.room.items(),
+    sendRoom: (text) => deps.room.send(text),
+    // Only a bot the phone may list: never the hidden 만들기 도우미.
+    botMemory: async (id) => (deps.bots.list().some((one) => one.id === id) ? deps.bots.memory(id) : undefined),
+    botHelper: (nodeId, repoId) => deps.bots.helper(nodeId, repoId),
     newBot: async (nodeId, repoId, bot) => {
       const saved = await deps.bots.create({ nodeId, repoId, ...bot });
       return saved.ok ? { ok: true } : { ok: false, error: saved.error };
@@ -702,7 +940,7 @@ export function startPhoneHost(deps: PhoneHostDeps): PhoneHost {
     openBot: (id) => {
       const bot = deps.bots.list().find((one) => one.id === id);
       if (!bot) return;
-      const kind = sessions.get(sessionKey(bot.nodeId, bot.repoId, false, bot.name))?.state.kind;
+      const kind = sessions.get(botKey(bot))?.state.kind;
       if (kind !== "ready" && kind !== "connecting") void deps.bots.open(bot).catch(() => undefined);
     },
     // What the AI accounts tab shows, for every PC; kept a minute like the suggestions.
@@ -808,6 +1046,7 @@ export function startPhoneHost(deps: PhoneHostDeps): PhoneHost {
         sendPhoneView();
       },
       open: relayBridge(api),
+      log: (line) => void appendRelayLog(join(userData, "relay.log"), line).catch(() => undefined),
     });
     relay.start();
   };
@@ -950,6 +1189,8 @@ export function startPhoneHost(deps: PhoneHostDeps): PhoneHost {
     },
     // Paired and let in: it sees the request on its 봇 tab whether or not it takes pushes.
     phonePaired: () => phone.get().allowed === true && phone.get().relay?.phone !== undefined,
+    phoneHolds,
+    heldChanged,
     twoFactor: {
       ready: () => phoneView().totpReady,
       // Five wrong codes and it stops listening for five minutes: six digits are few, and the window asking may not be the owner's.
@@ -972,5 +1213,6 @@ export function startPhoneHost(deps: PhoneHostDeps): PhoneHost {
       relay?.stop();
       relay = undefined;
     },
+    relayWake: (why, awayMs) => relay?.wake(why, awayMs),
   };
 }

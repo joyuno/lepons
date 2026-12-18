@@ -101,6 +101,11 @@ export function sectionsOpen(width: number, worktrees: number): Record<Section, 
   return { branches: wide, worktrees: wide && worktrees > 0, changes: true };
 }
 
+/** Only the first read draws the skeleton: once any read has come back, a refresh keeps what is on screen. */
+export function firstRead(read: GitChanges | undefined, loading: boolean): boolean {
+  return loading && read === undefined;
+}
+
 export type Fix = "pushInTerminal" | "pullInTerminal" | "mergeInTerminal" | "pull" | "openTerminal" | "setEmail" | "retry" | "start" | "installGit" | "githubLogin";
 type BandWords = { key: string; fix?: Fix; output?: true };
 const bands: Record<GitFailure, BandWords | null> = {
@@ -571,6 +576,7 @@ export function createChangesView(changes: PaneChanges, deps: ChangesDeps): Chan
     slots.clear();
     if (read && !read.ok && !last) body.append(paneMessage(read.reason));
     else if (last) drawSections(last);
+    else if (firstRead(read, loading)) drawSkeleton();
     for (const [box, mark] of slots) {
       const parent = mark.parentNode as (ParentNode & { moveBefore?(node: Node, child: Node | null): void }) | null;
       if (parent?.moveBefore && box.isConnected) parent.moveBefore(box, mark);
@@ -609,6 +615,12 @@ export function createChangesView(changes: PaneChanges, deps: ChangesDeps): Chan
         parts.push(ab);
       }
       if (fetchFailed) parts.push(el("span", "", t("changes.fetchFailed")));
+    } else if (firstRead(read, loading)) {
+      // The frame at once, a bar where the name goes; the words are for screen readers only.
+      const bar = el("span", "gitSkel");
+      bar.setAttribute("role", "status");
+      bar.setAttribute("aria-label", t("files.loading"));
+      parts.push(lucideIcon("gitBranch"), bar);
     } else if (loading) {
       const status = el("span", "", t("files.loading"));
       status.setAttribute("role", "status");
@@ -631,7 +643,7 @@ export function createChangesView(changes: PaneChanges, deps: ChangesDeps): Chan
     again.setAttribute("aria-label", t("compare.refresh"));
     attachHover(again, () => t("compare.refresh"));
     const had = head.contains(document.activeElement);
-    head.replaceChildren(...parts, ...(last || !loading ? [again] : []));
+    head.replaceChildren(...parts, ...(last || !loading || !read ? [again] : []));
     if (had) again.focus();
   }
 
@@ -674,13 +686,15 @@ export function createChangesView(changes: PaneChanges, deps: ChangesDeps): Chan
     return box;
   }
 
-  function section(name: Section, title: string, count: number): HTMLDetailsElement {
+  /** `count` null: not read yet, a bar in its place. Before the first read `open` waits for the worktree count, so the skeleton opens as this width would and keeps no toggle. */
+  function section(name: Section, title: string, count: number | null): HTMLDetailsElement {
     const sec = el("details", "gitSec");
-    sec.open = open![name];
-    sec.addEventListener("toggle", () => { open![name] = sec.open; });
+    const o = open;
+    sec.open = (o ?? sectionsOpen(element.clientWidth, 1))[name];
+    if (o) sec.addEventListener("toggle", () => { o[name] = sec.open; });
     const summary = el("summary", "gitSecHead");
     summary.dataset.k = `sec:${name}`;
-    summary.append(lucideIcon("chevronDown"), title, el("span", "gitMeta", String(count)));
+    summary.append(lucideIcon("chevronDown"), title, count === null ? el("span", "gitSkel gitSkelCount") : el("span", "gitMeta", String(count)));
     sec.append(summary);
     return sec;
   }
@@ -694,6 +708,49 @@ export function createChangesView(changes: PaneChanges, deps: ChangesDeps): Chan
     else if (worktrees) refs.append(worktreeSection(worktrees));
     fileBox.append(changeSection(r));
     foot.append(compose(r, own));
+  }
+
+  /** The first read on its way: the section heads and a disabled commit box as they will be, a shimmering bar where each row goes. */
+  function drawSkeleton(): void {
+    const own = deps.repo()?.worktree !== undefined;
+    const widths = ["58%", "42%", "66%"];
+    const skel = (name: Section, title: string, rows: number, box = false) => {
+      const sec = section(name, title, own && name === "worktrees" ? 1 : null);
+      const list = el("ul");
+      list.setAttribute("aria-hidden", "true");
+      for (let i = 0; i < rows; i++) {
+        const row = el("li", "gitRow gitSkelRow");
+        const bar = el("span", "gitSkel");
+        bar.style.width = widths[i % widths.length]!;
+        row.append(el("span", box ? "gitSkel gitSkelBox" : ""), bar, el("span", "gitSkel gitSkelMeta"));
+        list.append(row);
+      }
+      sec.append(list);
+      return sec;
+    };
+    refs.append(skel("branches", t("git.branches"), 3), skel("worktrees", t("git.worktrees"), own ? 1 : 2));
+    fileBox.append(skel("changes", t("git.changes"), 3, true));
+    const off = (cls: string, label: Array<string | Node>) => {
+      const b = el("button", cls);
+      b.type = "button";
+      b.disabled = true;
+      b.append(...label);
+      return b;
+    };
+    const box = el("div", "gitCompose");
+    const field = el("div", "gitMessage");
+    const text = el("textarea");
+    text.rows = 2;
+    text.disabled = true;
+    text.placeholder = t("changes.message");
+    text.setAttribute("aria-label", t("changes.message"));
+    field.append(text);
+    const row = el("div", "row");
+    row.append(off("go commit", [lucideIcon("check"), t("changes.commitAll")]));
+    if (!own) row.append(off("", [lucideIcon("arrowUp"), t("changes.push")]), off("", [lucideIcon("arrowDown"), t("changes.pull")]));
+    box.append(field, row);
+    if (own) box.append(el("div", "gitMeta", t("changes.worktreeHint")));
+    foot.append(box);
   }
 
   function branchSection(b: Listed, r: Read, own: boolean): HTMLElement {

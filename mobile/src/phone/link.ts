@@ -19,6 +19,19 @@ export function linkWord(status: RelayStatus, dialingForMs: number): LinkWord | 
   }
 }
 
+/**
+ * After a 4000 with the app in front, it takes the seat back this long after, once per time in front. What takes it then
+ * is nearly always this phone's own widget (targets/widget: a timeline refresh, open-hello-request-close): the relay's
+ * records show those links gone within 5 s, so by then the widget is done; its own cap is 10 s (WidgetStore.refresh).
+ */
+export const RECLAIM_AFTER_MS = 5000;
+
+/** The app is in front: active, or inactive under Notification or Control Center (where the widget can show and dial). */
+export const inFront = (appState: string | null | undefined): boolean => appState !== "background";
+
+/** Whether a status is a 4000 to take back now: in front (AppState), and not yet this time in front. */
+export const reclaims = (status: RelayStatus, appState: string | null | undefined, used: boolean): boolean => status.kind === "replaced" && inFront(appState) && !used;
+
 /** Whether the phone may ask the PC for anything: signed in on a live link, or the demo. */
 export const canAskOf = (status: RelayStatus, signedIn: boolean, demo: boolean): boolean => demo || (status.kind === "connected" && signedIn);
 

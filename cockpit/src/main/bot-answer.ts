@@ -15,13 +15,15 @@ export const recordsBefore = (machine: Records, format: RecordFormat | null, fol
  * The answer of one run: from the one record file that is new or changed since `before`, and only a final note
  * written after the run started. Two files changed (a person typed in the folder too), none, or no note yet after
  * one retry: no answer. An empty answer is fine; a wrong one is not.
+ * `mine`: whether a record is the bot's own (owner.ts); with it, other bots' and the person's changed records do not count.
  */
-export async function answerOfRun(machine: Records, format: RecordFormat | null, folder: string, before: Files | undefined, startedAt: number, retryMs = 3000): Promise<string | undefined> {
+export async function answerOfRun(machine: Records, format: RecordFormat | null, folder: string, before: Files | undefined, startedAt: number, retryMs = 3000, mine?: (id: string) => Promise<boolean>): Promise<string | undefined> {
   if (format === null || before === undefined) return undefined;
   for (let attempt = 0; attempt < 2; attempt++) {
     if (attempt > 0) await new Promise((resolve) => setTimeout(resolve, retryMs));
     const now = await machine.recordFiles(format, folder).catch(() => undefined);
-    const changed = now?.filter((file) => before.find((old) => old.id === file.id)?.mark !== file.mark) ?? [];
+    let changed = now?.filter((file) => before.find((old) => old.id === file.id)?.mark !== file.mark) ?? [];
+    if (mine) changed = (await Promise.all(changed.map(async (file) => ((await mine(file.id).catch(() => false)) ? [file] : [])))).flat();
     if (changed.length !== 1) continue;
     const text = await machine.recordFile(format, folder, changed[0]!.id).catch(() => undefined);
     if (text === undefined) continue;

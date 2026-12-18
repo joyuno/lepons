@@ -5,7 +5,7 @@ import { hashPassword, PhoneAuth } from "./auth.ts";
 import { auditLine, createPhoneApi, inputFor, MAX_INPUT, MAX_UPLOAD, sessionId, uploadName, usageSummary, type ApiReply, type BotSource, type PhoneApi, type PhoneDeps } from "./server.ts";
 import { base32Encode, stepOf, totpAt } from "./totp.ts";
 import type { PhoneSession } from "../shared/ipc.ts";
-import type { PhoneApproval } from "./contract.ts";
+import type { PhoneApproval, PhoneFeedItem, PhoneRoomItem } from "./contract.ts";
 
 const secret = base32Encode(Buffer.from("12345678901234567890"));
 const password = "subway-password";
@@ -46,11 +46,13 @@ const deps: PhoneDeps = {
   write: (key, pieces) => {
     writes.push([key, pieces]);
     // The person at the PC typing in that pane: the window keeps it (renderer onPhoneInputWait).
-    if (pieces[0] === "kept for later") return Promise.resolve("queued" as const);
+    if (pieces[0] === "kept for later") return Promise.resolve({ queued: "held-1" });
     return key !== "local::C:/work/api";
   },
   answer: async (key, form, answers) => {
     answered.push([key, form, answers]);
+    if (form === "decision-paused" || form === "decision-empty" || form === "decision-failed") return form.slice("decision-".length) as "paused";
+    if (form === "hook-done") return "answered";
     return form === "toolu_old" ? "stale" : form === "toolu_bad" ? "bad" : { ok: true };
   },
   workflow: async (key) =>
@@ -73,9 +75,10 @@ const deps: PhoneDeps = {
     return key === "local::C:/work/api" ? undefined : `/tmp/${name}`;
   },
   signedIn: () => {},
-  pushToken: (token, done) => {
+  pushToken: (token, done, holds) => {
     pushTokens.push(token);
     pushDone.push(done);
+    pushHolds.push(holds);
   },
   bots: () => botSources,
   runBot: async (id, jobId) => {
@@ -86,7 +89,21 @@ const deps: PhoneDeps = {
   settleMissed: async (id, run) => void botCalls.push(["missed", id, run]),
   openBot: (id) => void botCalls.push(["open", id]),
   executors: () => [{ kind: "claude", label: "Claude Code" }],
+  feed: () => feedNow,
+  templates: () => [{ id: "review", name: "코드 리뷰어", handle: "리뷰", picture: "pic:02", line: "PR을 읽고 고칠 점을 알려 줘요", role: "r" }],
+  room: () => roomNow,
+  // An @ reaches its bot; the engine's reasons otherwise (P14).
+  sendRoom: async (text) => {
+    sentToRoom.push(text);
+    return text.startsWith("@") && text !== "@멈춤" ? { ok: true } : { ok: false, error: text === "멈춤" ? "chief_paused" : text === "@멈춤" ? "paused" : text === "아직" ? "not_ready: Lepons is still starting" : "no_target" };
+  },
+  botMemory: async (id) =>
+    id === "b1" ? { role: "r", memory: ["main에 바로 올리지 않는다"] }
+    : id === "b2" ? { role: "가".repeat(4100), memory: Array.from({ length: 250 }, () => "나".repeat(600)) }
+    : undefined,
+  botHelper: async (nodeId, repoId) => (nodeId === "local" && repoId === "C:/work/web" ? helperKey : repoId === "C:/work/api" ? { error: "helper_file" as const } : undefined),
   newBot: async (nodeId, repoId, bot) => {
+    madeBots.push(bot);
     botCalls.push(["new", nodeId, repoId, bot.name, bot.jobs.length]);
     return bot.name === "taken" ? { ok: false, error: "exists: a bot of that name is in this folder" } : { ok: true };
   },
@@ -100,13 +117,21 @@ const deps: PhoneDeps = {
   seeApproval: (id) => id === waitingApproval?.id,
 };
 let waitingApproval: PhoneApproval | undefined;
+const feedItems: PhoneFeedItem[] = [{ id: "f1", bot: "b1", kind: "decision", text: "둘 중 골라 주세요", at: 5 }];
+let feedNow = feedItems;
+const roomItems: PhoneRoomItem[] = [{ kind: "you", at: 8, text: "로그인 고쳐 줘" }, { kind: "bot", at: 9, from: "검토봇", text: "고칠 방법 둘 중 하나를 골라 주세요\n둘째 줄" }];
+let roomNow: PhoneRoomItem[] | undefined = roomItems;
+const sentToRoom: string[] = [];
+const madeBots: unknown[] = [];
+const helperKey = "local::C:/work/web::bot:만들기-도우미";
 const approvalAnswers: unknown[] = [];
 const longJob = "가".repeat(100);
+const longRole = "나".repeat(250);
 // As index.ts botRow gives them: runs newest first, the one still sent left out, answers and ends kept for the PC's own view.
 const missedRun = { jobId: "j1", startedAt: "2026-11-25T00:00:00.000Z", state: "missed" } as const;
 const botSources: BotSource[] = [
   {
-    bot: { id: "b1", name: "정리봇", fresh: true, jobs: [
+    bot: { id: "b1", name: "정리봇", handle: "정리", picture: "pic:03", chief: true, role: longRole, fresh: true, jobs: [
       { id: "j1", when: { minute: 0, hour: 9 }, cron: "0 9 * * *", instructions: "  지난 하루 글감 모으기\n둘째 줄은 안 보여요" },
       { id: "j2", when: { minute: 30, hour: 8, days: [1] }, cron: "30 8 * * 1", instructions: longJob },
     ],
@@ -118,11 +143,11 @@ const botSources: BotSource[] = [
     last: missedRun, missed: { count: 2, at: missedRun.startedAt, jobId: "j1" }, nextRun: "2026-11-26T00:00:00.000Z" },
     key: "local::C:/work/web", nodeId: "local", pc: "이 PC", folder: "web", executor: "Claude Code", profile: ".lepons/bots/정리봇.md",
   },
-  { bot: { id: "b2", name: "리포트", fresh: false, jobs: [{ id: "k1", when: { minute: 5 }, cron: "5 * * * *", instructions: "x" }], runs: [] }, key: "local::C:/work/api::bot:리포트", nodeId: "local", pc: "이 PC", folder: "api", executor: "Codex", busy: "running" },
-  { bot: { id: "b3", name: "멈춘봇", fresh: false, paused: true, jobs: [{ id: "m1", when: { minute: 5 }, cron: "5 * * * *", instructions: "x" }],
+  { bot: { id: "b2", name: "리포트", handle: "리포트", picture: "pic:04", role: "주간 리포트", fresh: false, jobs: [{ id: "k1", when: { minute: 5 }, cron: "5 * * * *", instructions: "x" }], runs: [] }, key: "local::C:/work/api::bot:리포트", nodeId: "local", pc: "이 PC", folder: "api", executor: "Codex", busy: "running" },
+  { bot: { id: "b3", name: "멈춘봇", handle: "멈춘봇", picture: "pic:05", role: "r", fresh: false, paused: true, jobs: [{ id: "m1", when: { minute: 5 }, cron: "5 * * * *", instructions: "x" }],
     runs: [{ jobId: "m1", startedAt: "2026-11-25T00:00:00.000Z", state: "missed" }], last: { jobId: "m1", startedAt: "2026-11-25T00:00:00.000Z", state: "missed" },
     missed: { count: 1, at: "2026-11-25T00:00:00.000Z", jobId: "m1" } }, key: "local::C:/work/api::bot:멈춘봇", nodeId: "local", pc: "이 PC", folder: "api", executor: "Codex" },
-  { bot: { id: "b4", name: "빈봇", fresh: false, jobs: [], missed: { count: 1, at: "2026-11-25T00:00:00.000Z", jobId: "gone" } }, key: "local::C:/work/api::bot:빈봇", nodeId: "local", pc: "이 PC", folder: "api", executor: "Codex" },
+  { bot: { id: "b4", name: "빈봇", handle: "빈봇", picture: "pic:06", role: "r", fresh: false, jobs: [], missed: { count: 1, at: "2026-11-25T00:00:00.000Z", jobId: "gone" } }, key: "local::C:/work/api::bot:빈봇", nodeId: "local", pc: "이 PC", folder: "api", executor: "Codex" },
 ];
 const botCalls: unknown[][] = [];
 const writes: Array<[string, string[]]> = [];
@@ -134,6 +159,7 @@ const terminalsOpened: Array<[string, string]> = [];
 const foldersOpened: Array<[string, string]> = [];
 const closed: string[] = [];
 const pushDone: boolean[] = [];
+const pushHolds: boolean[] = [];
 const pushTokens: Array<string | undefined> = [];
 
 let hash: string;
@@ -314,7 +340,7 @@ test("input reaches agent sessions and plain terminals, length-capped", async ()
   assert.equal((await post("/api/input", { s: sessionId("local::C:/work/api"), key: "enter" }, token)).status, 409, "closed on the PC");
   assert.equal((await post("/api/input", { s: web, key: "1" })).status, 401, "no sign-in");
   const kept = await post("/api/input", { s: web, text: "kept for later" }, token);
-  assert.deepEqual([kept.status, kept.body], [200, { ok: true, queued: true }], "kept on the PC while someone types there: the phone is told");
+  assert.deepEqual([kept.status, kept.body], [200, { ok: true, queued: true, id: "held-1" }], "kept on the PC while someone types there: the phone is told, with the id its session list names it by if it is dropped");
 });
 
 test("an option's digit after its question closed is refused, never typed into the prompt; other keys still go", async () => {
@@ -328,6 +354,22 @@ test("an option's digit after its question closed is refused, never typed into t
   assert.deepEqual(writes.map(([, pieces]) => pieces[0]), ["\r", "\x1b", "\x1b[A", "\x1b[B", "\t", "1"]);
 });
 
+for (const form of ["decision-f-0a1b2c3d", "hook-6f1c"]) test(`an open decision's or held card's ask is answered with its form only: a digit is refused, never typed (${form})`, async () => {
+  const token = await signIn();
+  writes.length = 0;
+  const bot = { key: "local::C:/work/web::bot:정리봇", nodeId: "local", repoId: "C:/work/web", terminal: false, pc: "이 PC", folder: "web", mood: "waiting" as const,
+    ask: { id: "662d3061316232633364", options: [{ n: 1, label: "A" }, { n: 2, label: "B" }],
+      form: { id: form, questions: [{ header: "정리봇", question: "q", multiSelect: false, options: [{ label: "A" }, { label: "B" }] }] } } };
+  sessions.push(bot);
+  try {
+    const pressed = await post("/api/input", { s: sessionId(bot.key), key: "1" }, token);
+    assert.deepEqual([pressed.status, pressed.body], [410, { error: "no question" }]);
+    assert.deepEqual(writes, []);
+  } finally {
+    sessions.pop();
+  }
+});
+
 test("a whole question set's answers: to an agent only, strictly shaped, and refused once that set has gone", async () => {
   const token = await signIn();
   answered.length = 0;
@@ -336,10 +378,18 @@ test("a whole question set's answers: to an agent only, strictly shaped, and ref
   const reply = await post("/api/answer", { s: web, form: "toolu_01", answers }, token);
   assert.deepEqual([reply.status, reply.body], [200, { ok: true }]);
   assert.deepEqual(answered, [["local::C:/work/web", "toolu_01", [{ picks: [1] }, { picks: [0, 2] }, { text: "Gamma" }]]]);
+  // Ticks with words (a held card's multi-select) pass the shape check; the PC holds them to the form.
+  assert.equal((await post("/api/answer", { s: web, form: "hook-h1", answers: [{ picks: [0, 2], text: "XL" }] }, token)).status, 200);
+  answered.length = 0;
   assert.equal((await post("/api/answer", { s: web, form: "toolu_old", answers }, token)).status, 409);
   assert.equal((await post("/api/answer", { s: web, form: "toolu_bad", answers }, token)).status, 400);
+  // A bot card's refusal says why: the phone words each code.
+  for (const [form, status, error] of [["decision-paused", 409, "paused"], ["decision-empty", 400, "empty"], ["decision-failed", 500, "failed"], ["hook-done", 409, "answered"]] as const) {
+    const refused = await post("/api/answer", { s: web, form, answers }, token);
+    assert.deepEqual([refused.status, refused.body], [status, { error }], form);
+  }
   answered.length = 0;
-  for (const bad of [[], [{ picks: [] }], [{ picks: [4] }], [{ picks: [1, 1] }], [{ picks: [1], text: "x" }], [{ text: "\x03" }], [{ text: "x".repeat(MAX_INPUT + 1) }], [{ key: "1" }], Array(5).fill({ picks: [0] }), "1"]) {
+  for (const bad of [[], [{ picks: [] }], [{ picks: [4] }], [{ picks: [1, 1] }], [{ picks: [1], text: " " }], [{ picks: [1], text: "x", key: "1" }], [{ text: "\x03" }], [{ text: "x".repeat(MAX_INPUT + 1) }], [{ key: "1" }], Array(5).fill({ picks: [0] }), "1"]) {
     assert.equal((await post("/api/answer", { s: web, form: "toolu_01", answers: bad }, token)).status, 400, JSON.stringify(bad));
   }
   assert.equal((await post("/api/answer", { s: web, form: "../x", answers }, token)).status, 400);
@@ -579,6 +629,13 @@ test("the push token may carry prefs: done on unless false, anything else refuse
   assert.equal((await post("/api/push-token", { token: good, prefs: {} }, token)).status, 200);
   assert.equal((await post("/api/push-token", { token: good }, token)).status, 200);
   assert.deepEqual(pushDone, [false, true, true]);
+  // holds: an app that answers held cards says so, with a token or none; anything but a boolean is refused.
+  pushHolds.length = 0;
+  assert.equal((await post("/api/push-token", { token: good, prefs: { holds: "yes" } }, token)).status, 400);
+  assert.equal((await post("/api/push-token", { token: good, prefs: { done: true, holds: true } }, token)).status, 200);
+  assert.equal((await post("/api/push-token", { token: null, prefs: { holds: true } }, token)).status, 200);
+  assert.equal((await post("/api/push-token", { token: good, prefs: { done: true } }, token)).status, 200);
+  assert.deepEqual(pushHolds, [true, true, false]);
 });
 
 test("PCs carry an opaque id, not the node id or address", async () => {
@@ -661,6 +718,7 @@ test("the 봇 tab: each bot's state, jobs and runs in words and codes, never a r
   const { bots } = (await get("/api/bots", token)).body as { bots: Array<Record<string, unknown>> };
   assert.deepEqual(bots[0], {
     id: "b1", name: "정리봇", pc: "이 PC", pcId: sessionId("pc\0local"), folder: "web", executor: "Claude Code", fresh: true, paused: false,
+    handle: "정리", picture: "pic:03", chief: true, role: `${"나".repeat(199)}…`,
     state: "missed", next: "2026-11-26T00:00:00.000Z",
     last: { at: "2026-11-25T00:00:00.000Z", status: "missed" },
     missed: { count: 2, at: "2026-11-25T00:00:00.000Z", jobId: "j1" },
@@ -686,6 +744,20 @@ test("the 봇 tab: each bot's state, jobs and runs in words and codes, never a r
   const json = JSON.stringify(bots);
   assert.equal(json.includes("AI가 쓴 답") || json.includes("C:/work") || json.includes("둘째 줄") || json.includes("endedAt") || json.includes("cron"), false);
   assert.equal((await get("/api/bots")).status, 401);
+});
+
+test("the 봇 tab's new parts: picture, @이름, role cut at 200, 총괄; 내가 볼 것, templates and the room's last line", async () => {
+  const token = await signIn();
+  const body = (await get("/api/bots", token)).body as Record<string, any>;
+  assert.equal(body.bots[0].handle, "정리");
+  assert.equal(body.bots[0].picture, "pic:03");
+  assert.equal(body.bots[0].chief, true);
+  assert.equal([...body.bots[0].role].length, 200);
+  assert.ok(body.bots[0].role.endsWith("…"));
+  assert.equal("chief" in body.bots[1], false);
+  assert.deepEqual(body.feed, [{ id: "f1", bot: "b1", kind: "decision", text: "둘 중 골라 주세요", at: 5 }]);
+  assert.deepEqual(body.templates[0], { id: "review", name: "코드 리뷰어", handle: "리뷰", picture: "pic:02", line: "PR을 읽고 고칠 점을 알려 줘요", role: "r" });
+  assert.deepEqual(body.room, { preview: "검토봇: 고칠 방법 둘 중 하나를 골라 주세요", at: 9 });
 });
 
 test("the bot buttons: a known bot and job only, busy and paused told apart, the session's id to open", async () => {
@@ -751,4 +823,77 @@ test("a bot made on the phone goes to the folder it names, with the PC's reason 
   assert.equal((await post("/api/bots/new", { ...bot, jobs: [{ when: 9 }] }, token)).status, 400);
   assert.equal((await post("/api/bots/new", { ...bot, name: "x".repeat(101) }, token)).status, 400);
   assert.equal((await post("/api/bots/new", bot)).status, 401);
+});
+
+test("bot memory, 지휘실 and the helper: known ids only, text checked, the session's id to open", async () => {
+  const token = await signIn();
+  const ask = (path: string, body: unknown) => post(path, body as Record<string, unknown>, token).then((r) => [r.status, r.body]);
+  assert.deepEqual(await ask("/api/bots/memory", { id: "b1" }), [200, { role: "r", memory: ["main에 바로 올리지 않는다"] }]);
+  assert.deepEqual(await ask("/api/bots/memory", { id: "nope" }), [404, { error: "bot" }]);
+  assert.deepEqual((await get("/api/bots/room", token)).body, { items: roomItems });
+  assert.deepEqual(await ask("/api/bots/room", { text: "  " }), [400, { error: "text" }]);
+  assert.deepEqual(await ask("/api/bots/room", { text: "가".repeat(4001) }), [413, { error: "long" }]);
+  assert.deepEqual(await ask("/api/bots/room", { text: "@검토봇 봐 줘" }), [200, { ok: true }]);
+  assert.deepEqual(sentToRoom, ["@검토봇 봐 줘"]);
+  assert.deepEqual(await ask("/api/bots/helper", { f: "nope" }), [404, { error: "folder" }]);
+  assert.deepEqual(await ask("/api/bots/helper", { f: sessionId("local::C:/work/web") }), [200, { sessionId: sessionId(helperKey) }]);
+  assert.deepEqual(await ask("/api/bots/new", { f: sessionId("local::C:/work/web"), name: "n", role: "r", executor: "claude", jobs: [], handle: "n", template: "review" }), [200, { ok: true }]);
+  assert.deepEqual(madeBots.at(-1), { name: "n", role: "r", executor: "claude", jobs: [], handle: "n", template: "review" });
+  assert.deepEqual(await ask("/api/bots/new", { f: sessionId("local::C:/work/web"), name: "n", role: "r", executor: "claude", jobs: [], handle: 5 }), [400, { error: "bad bot" }]);
+  for (const path of ["/api/bots/memory", "/api/bots/room", "/api/bots/helper"]) assert.equal((await post(path, {})).status, 401);
+});
+
+test("the 지휘실, memory and a new bot at their edges: reasons kept, texts cut, an empty room and none told apart", async () => {
+  const token = await signIn();
+  const ask = (path: string, body: unknown) => api.call({ method: "POST", path, token, body: body as Record<string, unknown> | "bad" }).then((r) => [r.status, r.body]);
+  // The engine's reason, so the phone can say "needs an @" (P14); nothing typed when the text is refused here.
+  sentToRoom.length = 0;
+  assert.deepEqual(await ask("/api/bots/room", { text: "봐 줘" }), [400, { error: "no_target" }]);
+  assert.deepEqual(await ask("/api/bots/room", { text: "멈춤" }), [409, { error: "chief_paused" }]);
+  assert.deepEqual(await ask("/api/bots/room", { text: "@멈춤" }), [409, { error: "paused" }]);
+  assert.deepEqual(await ask("/api/bots/room", { text: "아직" }), [500, { error: "send" }]);
+  assert.deepEqual(await ask("/api/bots/room", { text: 5 }), [400, { error: "text" }]);
+  assert.deepEqual(await ask("/api/bots/room", "bad"), [400, { error: "body" }]);
+  assert.deepEqual(sentToRoom, ["봐 줘", "멈춤", "@멈춤", "아직"]);
+  // A role cut at 4000, the first 200 lines each cut at 500; a memory that could not be read is not an empty one.
+  const [status, memory] = (await ask("/api/bots/memory", { id: "b2" })) as [number, { role: string; memory: string[] }];
+  assert.equal(status, 200);
+  assert.equal([...memory.role].length, 4000);
+  assert.equal(memory.memory.length, 200);
+  assert.ok(memory.memory.every((line) => [...line].length === 500));
+  assert.deepEqual(await ask("/api/bots/memory", { id: "b3" }), [500, { error: "memory" }]);
+  assert.deepEqual(await ask("/api/bots/memory", { id: 5 }), [404, { error: "bot" }]);
+  assert.deepEqual(await ask("/api/bots/helper", { f: sessionId("local::C:/work/docs") }), [500, { error: "helper" }]);
+  // An old bot's profile file where the helper's goes: the PC asks about it in its own window, never the phone's tap.
+  assert.deepEqual(await ask("/api/bots/helper", { f: sessionId("local::C:/work/api") }), [409, { error: "helper_file" }]);
+  const made = { f: sessionId("local::C:/work/web"), name: "m", role: "r", executor: "claude", jobs: [] };
+  assert.deepEqual(await ask("/api/bots/new", { ...made, template: 7 }), [400, { error: "bad bot" }]);
+  assert.deepEqual(await ask("/api/bots/new", { ...made, handle: "가".repeat(41) }), [400, { error: "bad bot" }]);
+  assert.deepEqual(await ask("/api/bots/new", { ...made, template: "x".repeat(65) }), [400, { error: "bad bot" }]);
+  assert.deepEqual(madeBots.at(-1), { name: "n", role: "r", executor: "claude", jobs: [], handle: "n", template: "review" }, "none of those reached the PC");
+  assert.equal(await ask("/api/bots/new", made).then(([code]) => code), 200);
+  assert.deepEqual(madeBots.at(-1), { name: "m", role: "r", executor: "claude", jobs: [] }, "no handle or template keys when none was sent");
+  try {
+    // The last 50 lines, each cut: the room route never sends a whole long reply.
+    roomNow = Array.from({ length: 60 }, (_, i): PhoneRoomItem => (i === 59 ? { kind: "bot", at: i, from: "검토봇", text: "가".repeat(3000) } : { kind: "you", at: i, text: `${i}` }));
+    const { items } = (await get("/api/bots/room", token)).body as { items: PhoneRoomItem[] };
+    assert.equal(items.length, 50);
+    assert.equal(items[0]!.at, 10);
+    assert.equal([...items[49]!.text].length, 2000);
+    // An empty room is {} on the 봇 tab and no items here; a PC with no room yet sends no room key and answers 404.
+    roomNow = [];
+    assert.deepEqual((await get("/api/bots/room", token)).body, { items: [] });
+    assert.deepEqual(((await get("/api/bots", token)).body as { room?: unknown }).room, {});
+    roomNow = undefined;
+    assert.deepEqual([(await get("/api/bots/room", token)).status, (await get("/api/bots/room", token)).body], [404, { error: "room" }]);
+    assert.deepEqual(await ask("/api/bots/room", { text: "@검토봇 봐 줘" }), [404, { error: "room" }]);
+    assert.equal("room" in ((await get("/api/bots", token)).body as object), false);
+    // 내가 볼 것 holds at most 50, newest first as main hands them.
+    feedNow = Array.from({ length: 60 }, (_, i) => ({ id: `f${i}`, bot: "b1", kind: "missed" as const, text: "t", at: 100 - i }));
+    const { feed } = (await get("/api/bots", token)).body as { feed: PhoneFeedItem[] };
+    assert.deepEqual([feed.length, feed[0]!.id, feed.at(-1)!.id], [50, "f0", "f49"]);
+  } finally {
+    roomNow = roomItems;
+    feedNow = feedItems;
+  }
 });

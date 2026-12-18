@@ -6,6 +6,7 @@
  * here renders: every change is followed by main.ts's renderPanes().
  */
 import type { EditorView } from "@codemirror/view";
+import { gridOf, gridTree } from "./grid.ts";
 import { MAX_TABS } from "./pane-size.ts";
 import { highestPaneId } from "./restore.ts";
 import { place, type LeafView, type Zone } from "./tabs.ts";
@@ -30,9 +31,10 @@ export interface PaneChanges { nodeId: string; repoId: string; overlay?: HTMLEle
 export interface PaneWeb { nodeId: string; url: string; title?: string; overlay?: HTMLElement }
 export type PaneTab = { kind: "session"; key: string } | { kind: "file"; file: PaneFile } | { kind: "changes"; changes: PaneChanges }
   | { kind: "web"; web: PaneWeb };
-/** One project's pane: `project` is null exactly when it has no tabs. */
-export type PaneLeaf = { kind: "leaf"; id: string; project: string | null; tabs: PaneTab[]; active: number };
-export type PaneSplit = { kind: "split"; id: string; direction: Direction; children: PaneNode[]; sizes: number[] };
+/** One project's pane: `project` is null exactly when it has no tabs. `grid`: the root of a picked 1×1 grid (see PaneSplit). */
+export type PaneLeaf = { kind: "leaf"; id: string; project: string | null; tabs: PaneTab[]; active: number; grid?: true };
+/** `grid`: on the root applyGrid built, so only a grid the operator picked is one (see isGrid); saved with the tree. */
+export type PaneSplit = { kind: "split"; id: string; direction: Direction; children: PaneNode[]; sizes: number[]; grid?: true };
 export type PaneNode = PaneLeaf | PaneSplit;
 
 const leavesOf = (node: PaneNode): PaneLeaf[] => (node.kind === "leaf" ? [node] : node.children.flatMap(leavesOf));
@@ -277,20 +279,61 @@ export class Workspace {
     return removed;
   }
 
-  /** Whether a pane closes now that its tabs are gone: any but the last one. */
+  /**
+   * Whether the panes are a grid the operator picked (applyGrid) and still that shape -- 1×1 too, once picked. A split
+   * shaped like one but made by splitting, and a lone pane never picked, are not: they close as they always have.
+   */
+  isGrid(): boolean {
+    return this.tree.grid === true && gridOf(this.tree) !== null;
+  }
+
+  /**
+   * Lays the panes out as cols × rows, sizes even. The panes with tabs keep their order (reading order) and their
+   * leaf objects, so nothing reopens; empty ones are dropped as needed, fresh empty ones fill the rest. False when
+   * more panes have tabs than there are cells; then nothing has changed.
+   */
+  applyGrid(cols: number, rows: number): boolean {
+    const cells = cols * rows;
+    const panes = gridOf(this.tree)?.cells ?? this.leaves();
+    const open = panes.filter((leaf) => leaf.tabs.length > 0).length;
+    if (open > cells) return false;
+    let spare = cells - open;
+    const kept = panes.filter((leaf) => leaf.tabs.length > 0 || spare-- > 0);
+    while (kept.length < cells) kept.push({ kind: "leaf", id: this.nextId(), project: null, tabs: [], active: 0 });
+    // The mark goes on the new root only: a 1×1's leaf, grown into a cell, lets go of it.
+    for (const leaf of kept) delete leaf.grid;
+    this.tree = gridTree(kept, cols, rows, () => this.nextId());
+    this.tree.grid = true;
+    if (!kept.some((leaf) => leaf.id === this.focused)) this.focus(kept[0]!.id);
+    this.settleZoom();
+    return true;
+  }
+
+  /** Whether a pane closes now that its tabs are gone: any but the last one, and none in a grid. */
   emptied(leaf: PaneLeaf): boolean {
-    return leaf.tabs.length === 0 && this.tree.kind !== "leaf";
+    return leaf.tabs.length === 0 && this.tree.kind !== "leaf" && !this.isGrid();
+  }
+
+  /**
+   * Closes a pane. In a grid it stays, emptied, so the grid keeps its shape; else unlink() takes it out.
+   * Undefined when nothing closed (the one remaining pane cannot be); else the tabs that went with it, and
+   * the pane focus moved to if it had to -- in a grid the focused pane itself, now empty, so what it showed is let go.
+   */
+  closePane(paneId: string): { tabs: PaneTab[]; refocused?: PaneLeaf } | undefined {
+    if (this.tree.kind === "leaf") return undefined;
+    if (!this.isGrid()) return this.unlink(paneId);
+    const leaf = this.leaf(paneId);
+    const tabs = leaf?.tabs ?? [];
+    if (leaf) Object.assign(leaf, { tabs: [], project: null, active: 0 });
+    return leaf && leaf.id === this.focused ? { tabs, refocused: leaf } : { tabs };
   }
 
   /**
    * Removes a leaf. If that leaves its parent split with one child, the split
    * node is replaced by that remaining child -- this is what unwinds a 4-pane
    * layout back down to a single leaf with no special-cased "last pane" path.
-   * Undefined when nothing closed (the one remaining pane cannot be); else the
-   * tabs that went with it, and the pane focus moved to if it had to.
    */
-  closePane(paneId: string): { tabs: PaneTab[]; refocused?: PaneLeaf } | undefined {
-    if (this.tree.kind === "leaf") return undefined;
+  private unlink(paneId: string): { tabs: PaneTab[]; refocused?: PaneLeaf } | undefined {
     const tabs = this.leaf(paneId)?.tabs ?? [];
     const remove = (node: PaneNode): PaneNode | null => {
       if (node.kind === "leaf") return node.id === paneId ? null : node;
@@ -370,7 +413,8 @@ export class Workspace {
         node.kind === "split" ? { ...node, children: node.children.map(swap) } : node === moved ? other : node === other ? moved : node;
       this.tree = swap(this.tree);
     } else {
-      this.closePane(paneId);
+      // unlink, never closePane: in a grid that empties the pane in place, and this one moves tabs and all.
+      this.unlink(paneId);
       this.split(toId, zone === "right" ? "row" : "column", moved);
     }
     this.focus(paneId);

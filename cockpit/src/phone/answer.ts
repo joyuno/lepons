@@ -147,7 +147,8 @@ function shownAt(form: PhoneAskForm, term: AnswerTerm): number | undefined {
 export function answersFit(form: PhoneAskForm, answers: readonly PhoneAnswer[]): boolean {
   return answers.length === form.questions.length && form.questions.every((question, i) => {
     const answer = answers[i]!;
-    if ("text" in answer) return !question.multiSelect;
+    // Ticks with words are a held card's only (held.ts hookAnswerOf): the terminal has no way to take both.
+    if ("text" in answer) return !question.multiSelect && !("picks" in answer);
     const inRange = answer.picks.every((pick) => pick < question.options.length);
     return inRange && (question.multiSelect ? answer.picks.length >= 1 : answer.picks.length === 1);
   });
@@ -156,19 +157,24 @@ export function answersFit(form: PhoneAskForm, answers: readonly PhoneAnswer[]):
 /** Typed words as one line: no newline sends early, no control character reaches the agent. */
 export const typedLine = (text: string) => text.replace(/[\r\n]+/g, " ").replace(/[\x00-\x1f\x7f]/g, "").trim();
 
-/** POST /api/answer's answers as the phone sent them, all or nothing: four at most, each only `picks` (distinct, 0 to 3) or only `text`. */
+/**
+ * POST /api/answer's answers as the phone sent them, all or nothing: four at most, each only `picks` (distinct, 0 to 3),
+ * only `text`, or both (ticks, none or more, with words: a held card's multi-select; answersFit refuses it for any other).
+ */
 export function answersOf(value: unknown): PhoneAnswer[] | undefined {
   if (!Array.isArray(value) || value.length === 0 || value.length > 4) return undefined;
   const answers: PhoneAnswer[] = [];
+  const picked = (picks: unknown, least: number): picks is number[] =>
+    Array.isArray(picks) && picks.length >= least && picks.length <= 4 && picks.every((pick) => Number.isInteger(pick) && pick >= 0 && pick <= 3) && new Set(picks).size === picks.length;
+  const words = (text: unknown): text is string => typeof text === "string" && text.length <= MAX_INPUT && typedLine(text) !== "";
   for (const one of value as unknown[]) {
-    if (typeof one !== "object" || one === null || Array.isArray(one) || Object.keys(one).length !== 1) return undefined;
+    if (typeof one !== "object" || one === null || Array.isArray(one)) return undefined;
+    const keys = Object.keys(one).sort().join(",");
     const { picks, text } = one as { picks?: unknown; text?: unknown };
-    if (typeof text === "string") {
-      if (text.length > MAX_INPUT || typedLine(text) === "") return undefined;
-      answers.push({ text: typedLine(text) });
-    } else if (Array.isArray(picks) && picks.length >= 1 && picks.length <= 4 && picks.every((pick) => Number.isInteger(pick) && pick >= 0 && pick <= 3) && new Set(picks).size === picks.length) {
-      answers.push({ picks: [...(picks as number[])] });
-    } else return undefined;
+    if (keys === "text" && words(text)) answers.push({ text: typedLine(text) });
+    else if (keys === "picks" && picked(picks, 1)) answers.push({ picks: [...picks] });
+    else if (keys === "picks,text" && picked(picks, 0) && words(text)) answers.push({ picks: [...picks], text: typedLine(text) });
+    else return undefined;
   }
   return answers;
 }

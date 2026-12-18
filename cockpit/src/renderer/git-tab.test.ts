@@ -4,7 +4,7 @@ import assert from "node:assert/strict";
 import type { ChangedFile, GitBranch, GitBranches, GitChanges, GitFailure } from "../shared/ipc.ts";
 import { dictionaries, setLocale } from "../i18n/i18n.ts";
 import {
-  actionsBlocked, ago, authorText, canDelete, needsAuthor, commitWords, failureBand, mergeShown, sectionsOpen, switchBlock, switchReason, tabLabel,
+  actionsBlocked, ago, authorText, canDelete, needsAuthor, commitWords, failureBand, firstRead, mergeShown, sectionsOpen, switchBlock, switchReason, tabLabel,
 } from "./git-tab.ts";
 
 setLocale("ko");
@@ -136,4 +136,11 @@ test("커밋 asks for the author first only when git is known to have no email",
   assert.equal(needsAuthor({ name: "", email: "" }), true);
   assert.equal(needsAuthor({ name: "", email: "k@x.io" }), false, "git takes an email without a name");
   assert.equal(needsAuthor(null), false, "not read: the commit goes, and a refusal says why");
+});
+
+test("only the first read draws the skeleton; a refresh or a retry after a failure keeps what is on screen", () => {
+  assert.equal(firstRead(undefined, true), true, "the first read on its way");
+  assert.equal(firstRead(read([file("a")]), true), false, "a refresh after a read");
+  assert.equal(firstRead({ ok: false, reason: "unreachable" }, true), false, "a retry after a failure keeps its message");
+  assert.equal(firstRead(undefined, false), false, "nothing read and nothing on its way");
 });

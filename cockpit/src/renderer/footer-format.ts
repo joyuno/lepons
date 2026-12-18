@@ -37,3 +37,20 @@ export function resourceLine(r: PcResources | null): string {
   if (r.gpu) parts.push(t("footer.gpu", { n: pairText(r.gpu.used, r.gpu.total) }));
   return parts.join(" · ");
 }
+
+/** What this PC's lid was last read as, kept between runs: no lid, or a lid with the switch off or on. */
+export type LidMemo = "none" | "off" | "on";
+
+/** A stored memo, or undefined when nothing valid was ever stored. */
+export const lidMemo = (stored: string | null): LidMemo | undefined =>
+  stored === "none" || stored === "off" || stored === "on" ? stored : undefined;
+
+/** A successful read as a memo: undefined from the OS means no lid. */
+export const lidMemoOf = (read: boolean | undefined): LidMemo => (read === undefined ? "none" : read ? "on" : "off");
+
+/**
+ * The lid row in the keep-awake menu: what is remembered shows at once (a desktop never sees a row or a
+ * spinner), and only a PC never read yet shows the spinner while its first read is out.
+ */
+export const lidRow = (memo: LidMemo | undefined, reading: boolean): "hidden" | "loading" | "off" | "on" =>
+  memo === "none" ? "hidden" : memo ?? (reading ? "loading" : "hidden");

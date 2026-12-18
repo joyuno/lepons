@@ -10,6 +10,7 @@ import { renderAnswer } from "./markdown.ts";
 import { chatLine, chatStop } from "./tmux-bar.ts";
 import { composerAction, cutRows, STOP_WAIT_MS, stopState, stoppedEnd } from "./chat-view.ts";
 import { skillRows, suggestAsk as askOf } from "./chat-view.ts";
+import { interleave, leponsLabel, unnoteFor } from "./chat-view.ts";
 
 test("\"$\" asks for Codex's skills anywhere a word starts with it, and its row puts `$<name> ` in that word's place", () => {
   assert.deepEqual(askOf("$"), { skill: "" });
@@ -63,7 +64,7 @@ test("the keyboard on a card drawn again: its words, else its first row -- on th
 });
 import { pastedFiles, withAttached } from "./chat-view.ts";
 import { settlesOnSend } from "./chat-view.ts";
-import { sameRecord, bottomLine, leaveTakenScreen, promptBack, takesScreen, MODEL_COMMANDS, modelBlock, PICK_WAIT_MS, pickNow, chatAgent, chatRows, chipLabel, composerKey, dropChat, durationWords, fileRows, slashRows, suggestAsk, suggestKey, leaveTerminal, linkAt, liveLine, menuMove, mergeEvents, modelMenu, olderEvents, outputPreview, askedStep, heldOnScreen, promptParts, readAfterSwitch, runningSubs, settlePending, shownModel, subState, typeLine, workSummary, type ChatRow, type ChatView, type WorkRow } from "./chat-view.ts";
+import { sameRecord, bottomLine, closePanelStep, panelClose, PANEL_ESCAPES, PANEL_GIVE_UP_MS, PANEL_LOOK_MS, leaveTakenScreen, promptBack, takesScreen, MODEL_COMMANDS, modelBlock, PICK_WAIT_MS, pickNow, chatAgent, chatRows, chipLabel, composerKey, dropChat, durationWords, fileRows, slashRows, suggestAsk, suggestKey, leaveTerminal, linkAt, liveLine, menuMove, mergeEvents, modelMenu, olderEvents, outputPreview, askedStep, heldOnScreen, promptParts, readAfterSwitch, runningSubs, settlePending, shownModel, subState, typeLine, workSummary, type ChatRow, type ChatView, type WorkRow } from "./chat-view.ts";
 
 test("a press in the pane leaves the keyboard where the chat already has it: an open menu or list is not closed by it", () => {
   let focused = 0;
@@ -679,7 +680,7 @@ test("a screen-taking slash command is one alone, of that AI's: with words after
   assert.equal(takesScreen("grok", "/resume"), false);
 });
 
-import { chatCommand } from "./chat-view.ts";
+import { chatCommand, limitRows, statusRows } from "./chat-view.ts";
 test("/model and /resume alone are the chat's own; with words, a file, or an AI with no list, they go as typed", () => {
   assert.equal(chatCommand("claude", "/model"), "model");
   assert.equal(chatCommand("grok", "  /MODEL "), "model", "any AI the chip has");
@@ -699,6 +700,60 @@ test("/model and /resume alone are the chat's own; with words, a file, or an AI 
   assert.equal(chatCommand("codex", "/rewind"), undefined, "Claude's only");
   assert.equal(chatCommand("claude", "/rewind to the start"), undefined);
   assert.equal(chatCommand("claude", "/rewind", 1), undefined);
+});
+
+test("Claude's /config, /status, /permissions, /agents and /hooks alone are the chat's own; Codex keeps only /status", () => {
+  const claude: Array<[string, string]> = [["/config", "config"], [" /Settings ", "config"], ["/status", "status"], ["/usage", "status"], ["/cost", "status"], ["/permissions", "permissions"], ["/allowed-tools", "permissions"], ["/agents", "agents"], ["/hooks", "hooks"]];
+  for (const [line, own] of claude) assert.equal(chatCommand("claude", line), own, line);
+  assert.equal(chatCommand("codex", "/status"), "status");
+  for (const line of ["/config", "/usage", "/permissions", "/agents", "/hooks"]) assert.equal(chatCommand("codex", line), undefined, line);
+  assert.equal(chatCommand("claude", "/stats"), undefined, "its Stats tab is not ours");
+  assert.equal(chatCommand("claude", "/config theme=dark"), undefined);
+  assert.equal(chatCommand("claude", "/status", 1), undefined);
+  assert.equal(chatCommand("grok", "/status"), undefined);
+});
+
+test("statusRows says what is known, in order, and the conversation by its short id", () => {
+  setLocale("ko");
+  const facts = { account: "회사", version: "2.1.347", pc: "이 PC", folder: "C:/w/app", windows: [] };
+  const rows = statusRows(facts, "opus", "/h/.claude/projects/x/0b9c1d2e-1111-2222-3333-444455556666.jsonl");
+  assert.deepEqual(rows.map((row) => row.name), ["chat.status.account", "chat.status.model", "chat.status.version", "chat.status.where", "chat.status.session"].map((key) => t(key)));
+  assert.equal(rows[3]!.value, "이 PC · C:/w/app");
+  assert.equal(rows[4]!.value, "0b9c1d2e");
+  assert.deepEqual(statusRows({ pc: "맥북", folder: "/a", windows: [] }, undefined, undefined).map((row) => row.name), [t("chat.status.where")]);
+  assert.match(limitRows([{ label: "5h", usedPercent: 91.6, resetsAt: 1797320000 }])[0]!, /^5h 92%/);
+  assert.equal(limitRows([{ label: "7d", usedPercent: 3 }])[0], t("chat.status.windowNoReset", { label: "7d", used: 3 }));
+});
+
+import { agentRows, hookRows } from "./chat-view.ts";
+test("agentRows: each subagent by name, where it applies and its model, its description on hover", () => {
+  setLocale("ko");
+  const rows = agentRows([{ scope: "project", name: "code-reviewer", description: "Reviews code", model: "sonnet" }, { scope: "user", name: "researcher", description: "Finds sources" }]);
+  assert.deepEqual(rows, [
+    { name: "code-reviewer", note: "이 프로젝트 · sonnet", title: "Reviews code" },
+    { name: "researcher", note: "모든 프로젝트", title: "Finds sources" },
+  ]);
+});
+
+test("hookRows: every hook of each file that parses, in file order; one row for a file with a JSON error", () => {
+  setLocale("ko");
+  const rules = { allow: [], ask: [], deny: [] };
+  const view = {
+    files: [
+      { scope: "user" as const, path: "~/.claude/settings.json", state: "ok" as const, rules, hooks: [{ event: "PreToolUse", matcher: "Bash", what: "./lint.sh" }, { event: "Stop", what: "notify-send done" }] },
+      { scope: "project" as const, path: ".claude/settings.json", state: "absent" as const, rules, hooks: [] },
+      { scope: "local" as const, path: ".claude/settings.local.json", state: "unparsable" as const, rules, hooks: [] },
+    ],
+    config: { defaultMode: {}, autoCompact: {}, outputStyle: {}, language: {} },
+    hooksOff: false,
+  };
+  assert.deepEqual(hookRows(view), [
+    { name: "PreToolUse · Bash", note: "내 설정 · 모든 프로젝트 · ./lint.sh" },
+    { name: "Stop", note: "내 설정 · 모든 프로젝트 · notify-send done" },
+    { name: t("chat.rules.unparsable"), note: t("chat.scope.local") },
+  ]);
+  assert.deepEqual(hookRows({ ...view, files: [view.files[1]!] }), [], "an absent file has no rows");
+  assert.deepEqual(hookRows({ ...view, files: [{ ...view.files[1]!, state: "unreadable" as const }] }), [{ name: t("chat.mcpUnread"), note: t("chat.scope.project") }], "a file not read says so, not \"none\"");
 });
 
 import { resumable } from "./chat-view.ts";
@@ -742,7 +797,46 @@ test("leaveTakenScreen: back only once the screen changed and the prompt is ther
   assert.equal(leaveTakenScreen({ ...closed, quietMs: 800 }), false, "a key just now");
   assert.equal(leaveTakenScreen({ ...closed, changed: false }), false, "a picker that keeps the footer: stays, however long");
 });
-import { ESC_CLEAR_MS, escClears, historyCaret, historyKey, historyRows, historyStep, promptHistory, restoredOut, restoredPrompt } from "./chat-view.ts";
+
+test("대화로 돌아가기 over a panel still open: Esc only on two looks at the panel, never over a question, each after the last showed", () => {
+  const footer = bottomLine(["❯ ", "  ⏵⏵ don't ask on (shift+tab to cycle) · ← 7 agents"]);
+  const prompt = ["❯ ", "  ⏵⏵ don't ask on (shift+tab to cycle) · ← 7 agents"];
+  const config = ["Settings", "  ↑/↓ to navigate · Enter to select · Esc to close"];
+  const subMenu = ["Theme", "  Enter to save · Esc to cancel"];
+  // As main's leaveForChat: a look each PANEL_LOOK_MS, `screens` one per look (the last kept after), `asking`: a question on screen at that look.
+  const run = (screens: string[][], asking = (_look: number) => false) => {
+    let state = panelClose(0);
+    const escAt: number[] = [];
+    for (let look = 0, now = 0; look < 1000; look++, now += PANEL_LOOK_MS) {
+      const screen = screens[Math.min(look, screens.length - 1)]!;
+      const { step, next } = closePanelStep(state, { screen: screen.join("\n"), prompt: promptBack(bottomLine(screen), footer), asking: asking(look) }, now);
+      state = next;
+      if (step === "escape") escAt.push(now);
+      if (step === "back" || step === "giveUp") return { step, escapes: escAt.length, escAt, now };
+    }
+    throw new Error("never ended");
+  };
+  assert.deepEqual(run([prompt]), { step: "back", escapes: 0, escAt: [], now: 0 }, "the prompt shows: back at once, no key, as before");
+  assert.equal(run([config, prompt]).escapes, 0, "one look at no prompt (a redraw caught half done) is no panel");
+  assert.deepEqual(run([config, config, prompt]).escAt, [PANEL_LOOK_MS], "its Esc on the 2nd look in a row");
+  assert.deepEqual(run([config], () => true), { step: "back", escapes: 0, escAt: [], now: 0 }, "a question on screen: no Esc ever, the chat's card has it");
+  const asked = run([config, config, subMenu], (look) => look >= 2);
+  assert.deepEqual([asked.step, asked.escapes], ["back", 1], "nor after one, once a question comes up");
+  const slow = run([config, config]);
+  assert.deepEqual([slow.step, slow.escapes], ["giveUp", 1], "the screen never changed after the Esc: no 2nd, waited out");
+  assert.ok(slow.now >= PANEL_GIVE_UP_MS);
+  const sub = run([subMenu, subMenu, config, config, config, config, config, config, config, prompt]);
+  assert.deepEqual([sub.step, sub.escapes], ["back", 2], "/config's sub-menu takes an Esc of its own");
+  assert.ok(sub.escAt[1]! - sub.escAt[0]! > ESC_CLEAR_MS, "never two Escs close enough to be Claude's Esc Esc at a prompt");
+  const stuck = run(Array.from({ length: 60 }, (_, look) => [`Panel ${look}`, "  Esc to close"]));
+  assert.deepEqual([stuck.step, stuck.escapes], ["giveUp", PANEL_ESCAPES], "never a 4th Esc");
+  const codex = bottomLine(["› Ask Codex to do anything", "  ? for shortcuts"]);
+  const picker = { screen: "picker", prompt: promptBack(bottomLine(["› 4. GPT-6.1-Sol", "  enter select · esc back"]), codex), asking: false };
+  assert.equal(closePanelStep(closePanelStep(panelClose(0), picker, 0).next, picker, PANEL_LOOK_MS).step, "escape", "Codex's panel too");
+  assert.equal(PANEL_ESCAPES, 3);
+  assert.ok(PANEL_LOOK_MS >= 150 && PANEL_LOOK_MS <= 300);
+});
+import { ESC_CLEAR_MS, escClears, historyCaret, historyKey, historyRows, historyStep, promptHistory, restoredLine, restoredOut, restoredPrompt } from "./chat-view.ts";
 import { chatKey } from "./tmux-bar.ts";
 
 test("after a stop, a prompt row holding the start of the line sent is that line put back; any other is the person's", () => {
@@ -759,6 +853,15 @@ test("after a stop, a prompt row holding the start of the line sent is that line
   assert.equal(restoredPrompt("", sent), false, "an empty prompt");
   assert.equal(restoredPrompt(undefined, sent), false, "no prompt on screen");
   assert.equal(restoredPrompt("anything", "  "), false, "nothing sent");
+});
+
+test("after a stop, the line put back is found among the chat's and the phone's lines sent lately; the person's own words match none", () => {
+  const lines = ["fix the login bug", "그리고 테스트도 추가해 줘"];
+  assert.equal(restoredLine("그리고 테스트도", lines), "그리고 테스트도 추가해 줘", "a phone line Claude put back after the phone's stop");
+  assert.equal(restoredLine("fix the login", lines), "fix the login bug");
+  assert.equal(restoredLine("fix the logout page", lines), undefined, "the person's own words");
+  assert.equal(restoredLine("", lines), undefined, "an empty prompt");
+  assert.equal(restoredLine("anything", []), undefined, "nothing sent");
 });
 
 test("the ↑ history: the record's prompts newest first, then lines sent from here not in it yet, none twice in a row; a cleared draft in its place", () => {
@@ -839,4 +942,52 @@ test("↑/↓ reach the history from the first or last line; in a text that wrap
   assert.deepEqual(historyCaret(long, 5, 5, true), { first: false, last: false }, "the caret's own move to the row above or below");
   assert.deepEqual(historyCaret(long, 0, 0, true), { first: true, last: false });
   assert.deepEqual(historyCaret(long, long.length, long.length, true), { first: false, last: true });
+});
+
+
+test("a Lepons line in the record is a system row, not the person's words", () => {
+  assert.deepEqual(chatRows([{ kind: "prompt", at: 1, text: "[레폰스:@리뷰어 답] 괜찮아요" }, { kind: "prompt", at: 2, text: "안녕" }]),
+    [{ kind: "lepons", at: 1, line: { kind: "reply", from: "리뷰어", body: "괜찮아요" } }, { kind: "user", at: 2, text: "안녕" }]);
+  setLocale("ko");
+  assert.equal(leponsLabel({ kind: "reply", from: "리뷰어", body: "" }), "@리뷰어에게서 답이 왔어요");
+  assert.equal(leponsLabel({ kind: "answer", body: "" }), "고른 답");
+});
+
+test("a Lepons line that opened the session shows without the receiver's preamble", () => {
+  const pre = '너는 "a" 봇이다. 먼저 x를 읽는다.';
+  const [row] = chatRows([{ kind: "prompt", at: 1, text: `[레폰스:첫 대화] 인사해 ${pre}` }]);
+  assert.deepEqual(row, { kind: "lepons", at: 1, line: { kind: "first", body: "인사해" } });
+  assert.equal(chatRows([{ kind: "prompt", at: 1, text: "[레폰스모] hi" }])[0]!.kind, "user");
+  assert.deepEqual(chatRows([{ kind: "prompt", at: 1, text: '[레폰스:@b 답] 그건 너는 "x"라고 했어요' }])[0], { kind: "lepons", at: 1, line: { kind: "reply", from: "b", body: '그건 너는 "x"라고 했어요' } });
+  const twice = `${pre} 너는 "b" 봇이다. 끝.`;
+  assert.deepEqual(chatRows([{ kind: "prompt", at: 1, text: twice }])[0], { kind: "lepons", at: 1, line: { kind: "preamble", body: twice } }, "a preamble line is never cut");
+  const quoted = '그건 너는 "a" 봇이다. 라고 했어요';
+  assert.deepEqual(chatRows([{ kind: "prompt", at: 1, text: `[레폰스:@b 답] ${quoted} ${pre}` }])[0], { kind: "lepons", at: 1, line: { kind: "reply", from: "b", body: quoted } }, "only the last opener is the receiver's");
+});
+
+test("a turn a Lepons line began still stops an unfinished subagent and still counts for the model pick", () => {
+  const rows = chatRows([
+    { kind: "prompt", at: 1, text: "go" },
+    { kind: "subagent", at: 2, description: "old", instructions: "" },
+    { kind: "prompt", at: 4, text: "[레폰스:@b 답] ok" },
+  ]);
+  assert.equal(subState(rows, 1, false), "stopped");
+  const turn = chatRows([{ kind: "prompt", at: 120, text: "[레폰스:@b 답] ok" }, { kind: "note", at: 130, text: "done" }]);
+  const pick = { kind: "claude" as const, name: "sonnet", at: 100 };
+  assert.notEqual(pickNow(pick, "claude-opus-5-5", turn, 1000), pick, "its answer is noted");
+});
+
+test("extras go between rows by time, after a row of the same time", () => {
+  assert.deepEqual(interleave([{ at: 1, n: "a" }, { at: 3, n: "b" }], [{ at: 3, n: "x" }, { at: 0, n: "y" }]).map((r) => r.n), ["y", "a", "b", "x"]);
+});
+
+test("an extra with no real time is left out, and the rest still go in order", () => {
+  const extras = [{ at: 2, n: "x" }, { at: Number.NaN, n: "bad" }, { at: 0, n: "y" }, { at: Infinity, n: "far" }];
+  assert.deepEqual(interleave([{ at: 1, n: "a" }, { at: 3, n: "b" }], extras).map((r) => r.n), ["y", "a", "x", "b"]);
+});
+
+test("only a bot chat (beforeSend) takes the mention note off; an ordinary chat keeps note-shaped words", () => {
+  const typed = 'see (@a is the bot "A"; reach it with message_bot.)';
+  assert.equal(unnoteFor({})(typed), typed);
+  assert.equal(unnoteFor({ beforeSend: (text) => text })(typed), "see");
 });

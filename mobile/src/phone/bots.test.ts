@@ -1,8 +1,10 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 
-import { botLamp, botReply, botStatus, clockOf, dayTime, inPcOrder, makeReply, movedPc, nextBot, pickOf, runTone, todayPoints, whenText, whenWords, wordsWhen, type TimeWords } from "./bots.ts";
-import { botPlacesOf, botsOf, stateOf, whenOf } from "./validate.ts";
+import { botColor, botLamp, botRows, PICTURE_HUES, handleFrom, madeBot, templateBrowses, pictureNumber, botReply, memoryReply, memoryParts, botStatus, clockOf, dayTime, inPcOrder, makeReply, movedPc, pickOf, runTone, whenText, whenWords, wordsWhen, type TimeWords } from "./bots.ts";
+import { botPlacesOf, botsOf, memoryOf, roomOf, stateOf, whenOf } from "./validate.ts";
+import { TEMPLATES } from "../../../cockpit/src/agent/bot-templates.ts";
+import { PICTURES } from "../../../cockpit/src/agent/bot-pictures.ts";
 
 const words: TimeWords = { today: "오늘", tomorrow: "내일", yesterday: "어제", hourly: "매시 {minute}분", daily: "매일 {time}", weekdays: ["일", "월", "화", "수", "목", "금", "토"] };
 // A Wednesday, 13:30 local time.
@@ -34,23 +36,6 @@ test("a bot's lamp and chip: paused and running first, then how its last run end
   assert.deepEqual(botStatus({ state: "missed", last: { at: "t", status: "missed" } }), { word: "missed", at: "t", tone: "live" });
   assert.equal(runTone("skipped"), "muted");
   assert.equal(runTone("failed"), "stop");
-});
-
-test("today's line: due times of today for bots not paused, in order; the next one is the soonest", () => {
-  const bots = [
-    { name: "정리봇", paused: false, next: local(25, 14), jobs: [{ id: "a", when: { minute: 0, hour: 14 }, text: "" }, { id: "b", when: { minute: 0, hour: 9 }, text: "" }] },
-    { name: "주간", paused: true, next: local(25, 13, 45), jobs: [{ id: "c", when: { minute: 45, hour: 13 }, text: "" }] },
-    // Mondays only: not today.
-    { name: "월요일", paused: false, next: local(30, 8), jobs: [{ id: "d", when: { minute: 0, hour: 8, days: [1] }, text: "" }] },
-    { name: "매시", paused: false, next: local(25, 14, 10), jobs: [{ id: "e", when: { minute: 10, days: [3] }, text: "" }] },
-  ];
-  const points = todayPoints(bots, now);
-  assert.equal(points.length, 2 + 24);
-  assert.deepEqual(points.slice(0, 2), [{ at: 10, name: "매시" }, { at: 70, name: "매시" }]);
-  assert.ok(points.some((point) => point.at === 9 * 60 && point.name === "정리봇"));
-  assert.ok(!points.some((point) => point.name === "주간" || point.name === "월요일"));
-  assert.deepEqual(nextBot(bots), { at: local(25, 14), name: "정리봇" });
-  assert.equal(nextBot([{ name: "x", paused: false, next: null }]), undefined);
 });
 
 test("the PC order saved on the phone: saved first, new PCs after, a move saves only the PCs there now", () => {
@@ -144,7 +129,35 @@ test("how a new bot or an answer went: done, gone, an old PC, a reason the phone
   assert.equal(makeReply({ status: 400, body: { error: "same_name: another bot in this folder has this name" } }), "same_name");
   assert.equal(makeReply({ status: 400, body: { error: "unsupported_schedule: every day -- use ..." } }), "unsupported_schedule");
   assert.equal(makeReply({ status: 400, body: { error: "write_failed: disk" } }), "failed");
+  assert.equal(makeReply({ status: 400, body: { error: "handle_taken: @리뷰어 is taken" } }), "handle_taken");
+  assert.equal(makeReply({ status: 400, body: { error: "handle_chars: …" } }), "handle_bad");
+  assert.equal(makeReply({ status: 400, body: { error: "handle_long: at most 16 characters" } }), "handle_bad");
+  assert.equal(makeReply({ status: 400, body: { error: "handle_reserved: 모두 is reserved" } }), "handle_reserved");
+  assert.equal(makeReply({ status: 400, body: { error: "handle_empty: the handle is empty" } }), "handle_empty");
+  assert.equal(makeReply({ status: 400, body: { error: "needs_login: a 내 LLM bot needs a Claude or Codex login on this PC" } }), "needs_login");
+  assert.equal(makeReply({ status: 409, body: { error: "helper_file" } }), "helper_file");
   assert.equal(makeReply(undefined), "failed");
+});
+
+test("the bot just made, found by its PC, folder and name", () => {
+  const bots = [{ id: "1", pc: "PC", folder: "a", name: "봇" }, { id: "2", pc: "PC", folder: "b", name: "봇" }];
+  assert.equal(madeBot(bots, { pc: "PC", folder: "b" }, "봇")?.id, "2");
+  assert.equal(madeBot(bots, { pc: "Mac", folder: "b" }, "봇"), undefined);
+});
+test("the bot just made: by its handle when one was sent, else by the name as the PC saves it", () => {
+  const bots = [{ id: "1", pc: "PC", folder: "a", name: "검토 봇", handle: "검토봇" }, { id: "2", pc: "PC", folder: "a", name: "my bot", handle: "review" }];
+  assert.equal(madeBot(bots, { pc: "PC", folder: "a" }, "아무 이름", "@Review")?.id, "2");
+  assert.equal(madeBot(bots, { pc: "PC", folder: "a" }, "검토 봇", "없는이름"), undefined);
+  assert.equal(madeBot(bots, { pc: "PC", folder: "a" }, ' "my`$; bot\\\n ')?.id, "2");
+  // The PC's clean() first: a tab, a C1 control, bidi marks and isolates.
+  assert.equal(madeBot(bots, { pc: "PC", folder: "a" }, "\t‮검토‎ ⁦봇⁩\u0085")?.id, "1");
+});
+test("an old PC that still wants a job says so", () => {
+  assert.equal(makeReply({ status: 400, body: { error: "no_jobs: a bot needs at least one job" } }), "no_jobs");
+});
+test("the templates that turn on the browser, as the PC's template list has them", () => {
+  for (const one of TEMPLATES) assert.equal(templateBrowses(one.id), one.browser === true, one.id);
+  assert.equal(templateBrowses(undefined), false);
 });
 
 const approval = {
@@ -181,6 +194,13 @@ test("where a bot may be made and which AIs: a bad one dropped, none from an old
   assert.deepEqual(botPlacesOf({ bots: [] }), {});
 });
 
+test("a bot from a PC before the overhaul is kept; a feed item of a kind the phone does not know is dropped", () => {
+  const old = { id: "b", name: "봇", pc: "PC", pcId: "0123456789abcdef", folder: "f", executor: "Claude Code", fresh: true, paused: false, state: "idle", next: null, last: null, missed: null, jobs: [], runs: [], sessionId: null };
+  assert.deepEqual(botsOf({ bots: [old] }), [old]);
+  assert.deepEqual(botPlacesOf({ feed: [{ id: "1", kind: "decision", text: "t", at: 1 }, { id: "2", kind: "party", text: "t", at: 1 }] }).feed!.map((f) => f.id), ["1"]);
+  assert.equal(botsOf({ bots: [{ ...old, picture: 5 }] })![0]!.picture, undefined, "a bad picture drops only itself");
+});
+
 test("demo: a request waiting from the start, answered once; a bot made by hand, refused as the PC refuses", async () => {
   const { createDemo } = await import("../demo.ts");
   const demo = createDemo(() => undefined);
@@ -189,8 +209,9 @@ test("demo: a request waiting from the start, answered once; a bot made by hand,
     assert.equal(asked.kind, "bot");
     assert.equal((await demo.request("POST", "/api/approval/seen", { body: { id: asked.id } })).status, 200);
     const reply = await demo.request("GET", "/api/bots");
-    const { places, executors } = botPlacesOf(reply.body);
-    assert.deepEqual(botPlacesOf(reply.body), { places, executors }, "nothing the demo sends is dropped");
+    const { places, executors, feed, templates, room } = reply.body as Record<string, unknown>;
+    assert.ok(Array.isArray(feed) && feed.length > 0 && Array.isArray(templates) && templates.length === 3 && room, "the demo shows 내가 볼 것, templates and the room");
+    assert.deepEqual(botPlacesOf(reply.body), { places, executors, feed, templates, room }, "nothing the demo sends is dropped");
     assert.ok(places!.length > 0 && executors!.length > 0);
     const before = botsOf(reply.body)!.length;
     const answer = { id: asked.id, answer: "allowed", as: "bot", name: asked.name, executor: "codex", role: asked.role, jobs: asked.jobs.map(({ when, instructions }) => ({ when, instructions })) };
@@ -210,4 +231,86 @@ test("demo: a request waiting from the start, answered once; a bot made by hand,
   } finally {
     demo.stop();
   }
+});
+
+test("a picture id names one of the 20 bundled pictures; a recoloured one keeps its shape; anything else none", () => {
+  assert.equal(pictureNumber("pic:01"), 1);
+  assert.equal(pictureNumber("pic:20"), 20);
+  assert.equal(pictureNumber("pic:07:h300"), 7);
+  for (const bad of ["pic:00", "pic:21", "pic:1", "pic:07:hx", "x", "", undefined]) assert.equal(pictureNumber(bad), undefined, String(bad));
+});
+
+test("bot rows: your turn first, then working, the rest in the PC's order, paused last; preview from its open session, else its role's first line", () => {
+  const bot = (id: string, over = {}) => ({ id, sessionId: null as string | null, state: "idle" as const, role: `${id} 역할\n둘째 줄`, ...over });
+  const rows = botRows(
+    [bot("e", { state: "paused" }), bot("a"), bot("b", { sessionId: "s-b" }), bot("c", { sessionId: "s-c" }), bot("d", { state: "missed" })],
+    [{ id: "s-b", mood: "working", preview: "검토 중" }, { id: "s-c", mood: "waiting", preview: "골라 주세요" }],
+  );
+  assert.deepEqual(rows.map((r) => [r.bot.id, r.badge, r.preview]), [
+    ["c", "turn", "골라 주세요"], ["b", "working", "검토 중"], ["a", undefined, "a 역할"], ["d", "missed", "d 역할"], ["e", "paused", "e 역할"],
+  ]);
+});
+
+test("a running bot reads as working without a session", () => {
+  const rows = botRows([{ id: "x", sessionId: null, state: "idle" as const }, { id: "r", sessionId: null, state: "running" as const }], []);
+  assert.deepEqual(rows.map((r) => [r.bot.id, r.badge, r.preview]), [["r", "working", ""], ["x", undefined, ""]]);
+});
+
+test("a handle from a name: spaces out, at most 16 characters, no leading @", () => {
+  assert.equal(handleFrom("꼼꼼한 검토봇"), "꼼꼼한검토봇");
+  assert.equal(handleFrom("@review bot"), "reviewbot");
+  assert.equal([...handleFrom("가".repeat(20))].length, 16);
+  assert.equal(handleFrom("Bug-Finder!"), "bugfinder", "as the PC's defaultHandle: lower case, symbols dropped");
+  assert.equal(handleFrom("!!!"), "bot");
+});
+
+test("demo: a bot with no job, its memory, the 지휘실 and the helper", async () => {
+  const { createDemo } = await import("../demo.ts");
+  const demo = createDemo(() => undefined);
+  try {
+    const listed = (await demo.request("GET", "/api/bots")).body as { places: Array<{ id: string }> };
+    const f = listed.places[0]!.id;
+    assert.equal(makeReply(await demo.request("POST", "/api/bots/new", { body: { f, name: "말벗", role: "이야기 상대", executor: "claude", jobs: [], handle: "말벗" } })), "ok");
+    const made = botsOf((await demo.request("GET", "/api/bots")).body)!.at(-1)!;
+    assert.deepEqual([made.name, made.handle, made.jobs], ["말벗", "말벗", []]);
+    assert.deepEqual((await demo.request("POST", "/api/bots/run", { body: { id: made.id } })).status, 404, "nothing to run");
+    const memory = memoryOf((await demo.request("POST", "/api/bots/memory", { body: { id: made.id } })).body)!;
+    assert.deepEqual([memory.role, memory.memory.length], ["이야기 상대", 2]);
+    assert.equal((await demo.request("POST", "/api/bots/memory", { body: { id: "nope" } })).status, 404);
+    const before = roomOf((await demo.request("GET", "/api/bots/room")).body)!;
+    assert.equal((await demo.request("POST", "/api/bots/room", { body: { text: "@정리 봐 줘" } })).status, 200);
+    const after = roomOf((await demo.request("GET", "/api/bots/room")).body)!;
+    assert.deepEqual([after.length, after.at(-1)!.kind, after.at(-1)!.text], [before.length + 1, "you", "@정리 봐 줘"]);
+    const helper = (await demo.request("POST", "/api/bots/helper", { body: { f } })).body as { sessionId: string };
+    assert.ok(stateOf((await demo.request("GET", "/api/state")).body)!.sessions.some((one) => one.id === helper.sessionId), "a session the demo has");
+  } finally {
+    demo.stop();
+  }
+});
+
+test("a bot's memory: read, an old PC, a bot gone, else failed", () => {
+  assert.deepEqual(memoryReply({ status: 200, body: { role: "r", memory: ["a"] } }), { status: "ok", role: "r", memory: ["a"] });
+  assert.deepEqual(memoryReply({ status: 404, body: { error: "not found" } }), { status: "old" });
+  assert.deepEqual(memoryReply({ status: 404, body: { error: "bot" } }), { status: "gone" });
+  assert.deepEqual(memoryReply({ status: 200, body: { role: 1 } }), { status: "failed" });
+  assert.deepEqual(memoryReply(undefined), { status: "failed" });
+});
+
+test("a bot's colour: its picture's hue as the PC has it, or the hue it was recoloured to; lighter on a dark ground", () => {
+  assert.deepEqual(PICTURE_HUES, PICTURES.map((one) => one.hue), "the PC's hue table");
+  assert.equal(botColor("pic:01", false), "hsl(191, 70%, 28%)");
+  assert.equal(botColor("pic:01", true), "hsl(191, 75%, 70%)");
+  assert.equal(botColor("pic:07:h300", false), "hsl(300, 70%, 28%)", "an explicit hue wins");
+  assert.equal(botColor("pic:21", false), undefined);
+  assert.equal(botColor(undefined, true), undefined);
+});
+
+test("memoryParts: dated lines are recent, newest first; undated ones are to keep, in file order", () => {
+  const { recent, lasting } = memoryParts(["한국어로 답한다", "2026-12-01 · 배포는 금요일에 안 한다", "2026-12-15 · 로그는 /var/log/app", "오래된 줄", "2026-12-15 · 같은 날 나중 줄", "2026-12-0 · 날짜 아님"]);
+  assert.deepEqual(recent, [
+    { date: "2026-12-15", text: "같은 날 나중 줄" },
+    { date: "2026-12-15", text: "로그는 /var/log/app" },
+    { date: "2026-12-01", text: "배포는 금요일에 안 한다" },
+  ]);
+  assert.deepEqual(lasting, ["한국어로 답한다", "오래된 줄", "2026-12-0 · 날짜 아님"]);
 });

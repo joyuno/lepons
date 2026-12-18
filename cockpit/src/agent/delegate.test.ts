@@ -3,8 +3,9 @@ import assert from "node:assert/strict";
 import { mkdtempSync, writeFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { checkExecutor, localLaunch, localProbe, remoteDelegateLine, runDelegatedTask } from "./delegate.ts";
+import { checkExecutor, localLaunch, localProbe, remoteDelegateLine, runDelegatedTask, runReadOnly } from "./delegate.ts";
 import { inLoginShell } from "../ssh/capabilities.ts";
+import { lookCommand } from "./bot-collab.ts";
 import { agentPath } from "./install.ts";
 import { posixQuote } from "../session/state.ts";
 
@@ -53,6 +54,12 @@ test("selected executor must be installed; installed CLIs receive literal stdin 
         assert.ok(result.args.some((arg: string) => /^model_reasoning_effort="?high"?$/.test(arg)), JSON.stringify(result.args));
       } else assert.ok(result.args.includes("-p"));
       await assert.rejects(runDelegatedTask(kind, directory, "fail"), /7/);
+      // A look-around run gets the read-only line, not the delegate line.
+      const look = JSON.parse(await runDelegatedTask(kind, directory, prompt, undefined, undefined, lookCommand(kind)));
+      assert.equal(look.input, prompt);
+      const [flag, value] = kind === "claude" ? ["--permission-mode", "plan"] : ["--sandbox", "read-only"];
+      assert.equal(look.args[look.args.indexOf(flag) + 1], value, JSON.stringify(look.args));
+      for (const bad of ["--dangerously-skip-permissions", "--dangerously-bypass-approvals-and-sandbox"]) assert.ok(!look.args.includes(bad), JSON.stringify(look.args));
     }
     await Promise.all([checkExecutor("claude"), checkExecutor("codex")]);
   } finally {
@@ -61,6 +68,14 @@ test("selected executor must be installed; installed CLIs receive literal stdin 
     if (oldHome === undefined) delete process.env.HOME; else process.env.HOME = oldHome;
     rmSync(directory, { recursive: true, force: true });
   }
+});
+
+test("another PC gets the same read-only flags for a look-around", () => {
+  assert.ok(remoteDelegateLine("/w", "x", lookCommand("codex")!).endsWith('| codex exec -c model_reasoning_effort="high" --sandbox read-only -'));
+});
+
+test("a read-only run without a command throws and never runs the delegate line", async () => {
+  for (const missing of [undefined, "", "  "]) await assert.rejects(runReadOnly("claude", ".", "x", missing as unknown as string), /no_read_only_command/);
 });
 
 // A GUI app on macOS starts with launchd's bare PATH, so an agent installed

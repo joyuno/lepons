@@ -246,7 +246,7 @@ export default function Sessions() {
             </View>
           </View>
         }
-        ListEmptyComponent={!c.phone && loading ? <View style={{ paddingVertical: space.md }}><Waiting note={t.loadingList} rows={3} /></View> : <Text style={s.empty}>{c.phone ? t.noSessions : t.noSavedYet}</Text>}
+        ListEmptyComponent={!c.phone && loading ? <View style={{ paddingVertical: space.md }}><Waiting note={t.loadingList} rows={3} /></View> : <Text style={s.empty}>{c.phone ? `${t.noSessions}\n${t.noSessionsHint}` : t.noSavedYet}</Text>}
         renderItem={({ item }) => (
           <Animated.View onLayout={(event) => measured(item.key, event.nativeEvent.layout.height)} style={{ transform: [{ translateY: shift(item.key) }] }}>
             {render(item)}

@@ -61,6 +61,9 @@ const hub: DelegationHub = {
     updateCalls.push(request);
     return { ok: false, error: "refused: the operator said no to this bot" };
   },
+  messageBot: async () => ({ ok: false, error: "unused" }),
+  askYou: async () => ({ ok: false, error: "unused" }),
+  suggest: async () => ({ ok: false, error: "unused" }),
 };
 
 const botCalls: BotRequest[] = [];
@@ -197,7 +200,7 @@ test("the token opens the tool surface", async () => {
 
   const names = tools.map((tool) => tool.name).sort();
   assert.deepEqual(names, [
-    "check_delegation", "create_bot", "delegate_task", "list_bots", "list_repos", "list_schedules", "read_file", "remove_schedule", "schedule_task", "search_repo", "update_bot",
+    "ask_you", "check_delegation", "create_bot", "delegate_task", "list_bots", "list_repos", "list_schedules", "message_bot", "read_file", "remove_schedule", "schedule_task", "search_repo", "suggest", "update_bot",
   ]);
 });
 
@@ -390,6 +393,8 @@ test("update_bot goes to the hub with only the fields given; a bad timetable nev
     assert.equal(result.isError, true);
     assert.match((result.content as Array<{ text: string }>)[0]!.text, /refused/);
     assert.deepEqual(updateCalls.at(-1), { id: "b-1", role: "새 역할" });
+    await client.callTool({ name: "update_bot", arguments: { id: "b-1", name: "새 이름", llm: "" } });
+    assert.deepEqual(updateCalls.at(-1), { id: "b-1", name: "새 이름", llm: "" });
     assert.deepEqual(touched, [], "nothing was written before the yes");
     const before = updateCalls.length;
     const bad = await client.callTool({ name: "update_bot", arguments: { id: "b-1", jobs: [{ when: "*/5 * * * *", instructions: "z" }] } });
@@ -398,4 +403,20 @@ test("update_bot goes to the hub with only the fields given; a bad timetable nev
   } finally {
     await client.close();
   }
+});
+
+test("create_bot carries handle, picture, llm, permit and chief to the hub; a bad picture or handle never reaches it", async () => {
+  const client = await connectClient(endpoint.token);
+  try {
+    await client.callTool({ name: "create_bot", arguments: { repo: repo.wireId, name: "r", role: "r", jobs: [], handle: "리뷰어", picture: "pic:07", llm: "GPU", permit: { chat: "auto", scheduled: "auto" }, chief: true } });
+    assert.deepEqual({ ...botCalls.at(-1), repo: undefined }, { repo: undefined, name: "r", role: "r", jobs: [], fresh: true, handle: "리뷰어", picture: "pic:07", llm: "GPU", permit: { chat: "auto", scheduled: "auto" }, chief: true });
+    const before = botCalls.length;
+    for (const args of [{ picture: "pic:21" }, { picture: "" }, { handle: "a b" }]) {
+      const bad = await client.callTool({ name: "create_bot", arguments: { repo: repo.wireId, name: "r", role: "r", jobs: [], ...args } });
+      assert.equal(bad.isError, true);
+    }
+    const badUpdate = await client.callTool({ name: "update_bot", arguments: { id: "b-1", picture: "pic:00" } });
+    assert.equal(badUpdate.isError, true);
+    assert.equal(botCalls.length, before);
+  } finally { await client.close(); }
 });

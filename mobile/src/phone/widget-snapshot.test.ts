@@ -72,6 +72,11 @@ test("the PC's ask, when it sends one, gives the choices, the question and the f
   const ticks = { id: "ee", options: [{ n: 1, label: "Apple", checked: false }, { n: 2, label: "Pear", checked: true }] };
   const more = widgetSnapshot("PC", [session("p", "waiting", { ask: picker }), session("t", "waiting", { ask: ticks })], words, String, 0);
   assert.ok(more.asks.every((one) => one.choices === undefined && one.sig === undefined), "arrows and ticks stay in the app");
+  const held = { id: "68", question: "Bash?", options: [{ n: 1, label: "승인" }, { n: 2, label: "거절" }],
+    form: { id: "hook-h1", questions: [{ header: "Bash", question: "Bash?", multiSelect: false, options: [{ label: "승인" }, { label: "거절" }] }], permission: true as const } };
+  const kept = widgetSnapshot("PC", [session("h", "waiting", { ask: held })], words, String, 0);
+  assert.equal(kept.asks[0]!.choices, undefined, "a question the PC holds for Claude is answered in the app");
+  assert.equal(kept.asks[0]!.question, "Bash?");
 });
 
 const GO = ["Go?", "1. Yes", "2. No"].join("\n");

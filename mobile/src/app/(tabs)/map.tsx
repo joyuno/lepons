@@ -102,6 +102,22 @@ export default function MapScreen() {
     setOpen(undefined);
     router.push({ pathname: "/session/[id]", params: { id } });
   };
+  // A bot's page is a sheet too, which iOS will not show while this one is still going away: it waits for the dismissal.
+  const pagePending = useRef<string>(undefined);
+  const pageTimer = useRef<ReturnType<typeof setTimeout>>(undefined);
+  useEffect(() => () => clearTimeout(pageTimer.current), []);
+  const showPage = () => {
+    const id = pagePending.current;
+    pagePending.current = undefined;
+    clearTimeout(pageTimer.current);
+    if (id !== undefined) router.push({ pathname: "/bot/[id]", params: { id } });
+  };
+  const openPage = (id: string) => {
+    pagePending.current = id;
+    setOpenBot(undefined);
+    // ponytail: onDismiss is documented for a user's dismissal only; if a closing set here never reports it, the page opens after the sheet's ~0.5 s anyway.
+    pageTimer.current = setTimeout(showPage, 600);
+  };
 
   return (
     <SafeAreaView style={s.safe} edges={["left", "right"]}>
@@ -175,7 +191,7 @@ export default function MapScreen() {
       ) : (
         !c.phone && loading ? <View style={{ padding: space.lg }}><Waiting note={t.loadingList} rows={1} rowHeight={240} /></View> : <Text style={s.empty}>{c.phone ? t.noPcs : t.noSavedYet}</Text>
       )}
-      <BottomSheet isPresented={shown !== undefined || shownBot !== undefined} onDismiss={() => { setOpen(undefined); setOpenBot(undefined); }} snapPoints={["half", "full"]} containerColor={p.card}>
+      <BottomSheet isPresented={shown !== undefined || shownBot !== undefined} onDismiss={() => { setOpen(undefined); setOpenBot(undefined); showPage(); }} snapPoints={["half", "full"]} containerColor={p.card}>
         {/* React Native content in the native sheet: hosted, so it takes the sheet's width instead of its own. */}
         {shown ? (
           <RNHostView>
@@ -183,7 +199,7 @@ export default function MapScreen() {
           </RNHostView>
         ) : shownBot ? (
           <RNHostView>
-            <BotSheet bot={shownBot} onPage={() => { setOpenBot(undefined); router.push({ pathname: "/bot/[id]", params: { id: shownBot.id } }); }} onClose={() => setOpenBot(undefined)} />
+            <BotSheet bot={shownBot} onPage={() => openPage(shownBot.id)} onClose={() => setOpenBot(undefined)} />
           </RNHostView>
         ) : null}
       </BottomSheet>

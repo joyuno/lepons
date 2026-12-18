@@ -208,7 +208,7 @@ function scheduleForm(ask: Extract<ApprovalAsk, { kind: "schedule" }>, field: Fi
 }
 
 /**
- * A bot request: its name (kept when it is being edited), AI, role and jobs, a row each, and main's notes on it; a new
+ * A bot request: its name (an edit may rename it), AI, role and jobs, a row each, and main's notes on it; a new
  * bot with jobs also a switch to make its jobs schedules instead, each with the role in front of its instructions.
  */
 function botForm(ask: Extract<ApprovalAsk, { kind: "bot" }>, field: Field, edited: () => void): Form {
@@ -231,9 +231,8 @@ function botForm(ask: Extract<ApprovalAsk, { kind: "bot" }>, field: Field, edite
   const name = make("input");
   name.type = "text";
   name.value = ask.name;
-  // A bot's name heads a tab and a card, and makes its session and profile file: an edit keeps it.
+  // A bot's name heads a tab and a card; an edit may rename it (its session and profile file follow the slug).
   name.maxLength = MAX_BOT_NAME;
-  name.readOnly = ask.editing;
   name.setAttribute("aria-label", t("approval.field.name"));
   const agent = make("select");
   agent.setAttribute("aria-label", t("approval.field.agent"));

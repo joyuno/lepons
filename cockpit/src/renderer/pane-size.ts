@@ -3,7 +3,9 @@
  * usable terminal, and never past MAX_PANES however large the screen.
  */
 
-export const MAX_PANES = 8;
+export const MAX_PANES = 12;
+/** Panes along one side of a grid (grid.ts). */
+export const MAX_GRID_SIDE = 6;
 /** Tabs in one pane; a full pane of the project splits instead. */
 export const MAX_TABS = 6;
 // 40, not 50: a 1080 px portrait monitor with the folder list open has about 830 px beside it, and two side by side
@@ -16,8 +18,8 @@ export const MIN_ROWS = 15;
 // 22px tab row too down. A split around two panes adds its padding, gaps and handle.
 const LEAF_ACROSS = 28;
 const LEAF_DOWN = 58;
-const SPLIT_ALONG = 30;
-const SPLIT_ACROSS = 12;
+export const SPLIT_ALONG = 30;
+export const SPLIT_ACROSS = 12;
 
 /** Whether a pane of this outer size shows MIN_COLS × MIN_ROWS cells. */
 export function paneFits(widthPx: number, heightPx: number, cellW: number, cellH: number): boolean {

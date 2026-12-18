@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 
-import { connectedFirst, firstFreeSlot, placeClear, lineCrossings, type Occupied } from "./map.ts";
+import { connectedFirst, firstFreeSlot, gridLayout, placeClear, lineCrossings, type Occupied } from "./map.ts";
 
 const CARD_W = 224;
 
@@ -121,4 +121,134 @@ test("a card the operator placed is never covered, and its lines count too", () 
   const heights = new Map([["a", 120], ["b", 120]]);
   const placed = placeClear(["a", "b"], heights, grid, fixed, [["a", "b"]])!;
   for (const at of placed.values()) assert.ok(!overlaps({ ...at, h: 120 }, fixed[0]!), "landed on the placed card");
+});
+
+// The owner's map, as they arranged it by hand: three PCs with lines (this PC
+// and macbook both ways, macbook to 58) and five with none. Linked cards are
+// tall with their folder lists, the rest short.
+const owner = {
+  ids: ["58", "mac", "local", "t114", "t97", "t6", "t28", "t36"],
+  heights: new Map([["58", 274], ["mac", 342], ["local", 274], ["t114", 113], ["t97", 113], ["t6", 113], ["t28", 79], ["t36", 79]]),
+  links: [["mac", "local"], ["mac", "local"], ["local", "mac"], ["mac", "58"], ["mac", "58"]] as Array<[string, string]>,
+};
+const linkedIds = ["58", "mac", "local"];
+const boxesOf = (at: Map<string, { x: number; y: number }>, heights: ReadonlyMap<string, number>) =>
+  [...at].map(([id, pos]) => ({ id, ...pos, h: heights.get(id)! }));
+const assertNoOverlap = (boxes: Array<Occupied & { id: string }>) => {
+  for (let i = 0; i < boxes.length; i++) {
+    for (let j = i + 1; j < boxes.length; j++) {
+      const [a, b] = [boxes[i]!, boxes[j]!];
+      assert.ok(!(a.x < b.x + CARD_W && b.x < a.x + CARD_W && a.y < b.y + b.h && b.y < a.y + a.h), `${a.id} and ${b.id} overlap`);
+    }
+  }
+};
+
+test("PCs with lines go on top, a column apart, with the column between them left for the lines", () => {
+  // 1280x800 at zoom 1: room for three columns.
+  const at = gridLayout({ ...owner, fixed: [], availW: 970, availH: 688 });
+  const boxes = boxesOf(at, owner.heights);
+  assertNoOverlap(boxes);
+  const xs = [...new Set(boxes.map((box) => box.x))].sort((a, b) => a - b);
+  assert.equal(xs.length, 3, "three columns");
+  assert.equal(xs[1]! - xs[0]!, xs[2]! - xs[1]!, "the columns line up on one pitch");
+  const linked = boxes.filter((box) => linkedIds.includes(box.id));
+  const bottom = Math.max(...linked.map((box) => box.y + box.h));
+  for (const box of linked) assert.notEqual(box.x, xs[1], `${box.id} sits in the middle column`);
+  for (const box of boxes.filter((b) => b.y < bottom)) assert.notEqual(box.x, xs[1], `${box.id} takes the channel column`);
+  assert.equal(new Set(linked.map((box) => box.x)).size, 2, "linked PCs use both outer columns");
+  // macbook has lines to both others: it faces them across the channel, not stacked on one of them
+  const mac = at.get("mac")!;
+  for (const id of ["58", "local"]) assert.notEqual(at.get(id)!.x, mac.x, `${id} stacked under macbook`);
+});
+
+test("PCs without lines are packed below the linked ones, on the same columns", () => {
+  for (const availW of [970, 1620, 700]) {
+    const at = gridLayout({ ...owner, fixed: [], availW, availH: 900 });
+    const boxes = boxesOf(at, owner.heights);
+    assertNoOverlap(boxes);
+    const linked = boxes.filter((box) => linkedIds.includes(box.id));
+    const bottom = Math.max(...linked.map((box) => box.y + box.h));
+    const rest = boxes.filter((box) => !linkedIds.includes(box.id));
+    for (const box of rest) assert.ok(box.y >= bottom, `${box.id} sits in the line area at width ${availW}`);
+    const columns = new Set(boxes.map((box) => box.x));
+    for (const box of rest) assert.ok(columns.has(box.x));
+    // packed: consecutive rows of them only the plain row gap apart
+    const rows = [...new Set(rest.map((box) => box.y))].sort((a, b) => a - b);
+    for (let i = 1; i < rows.length; i++) {
+      const above = Math.max(...rest.filter((box) => box.y === rows[i - 1]).map((box) => box.h));
+      assert.equal(rows[i]! - rows[i - 1]! - above, 48, `row gap at width ${availW}`);
+    }
+  }
+});
+
+test("on a wide view the linked PCs share one row, still a column apart", () => {
+  const at = gridLayout({ ...owner, fixed: [], availW: 1620, availH: 968 });
+  const linked = linkedIds.map((id) => at.get(id)!);
+  assert.equal(new Set(linked.map((pos) => pos.y)).size, 1);
+  const xs = linked.map((pos) => pos.x).sort((a, b) => a - b);
+  for (let i = 1; i < xs.length; i++) {
+    const gap = xs[i]! - (xs[i - 1]! + CARD_W);
+    assert.ok(gap >= CARD_W, "a card's width or more between them");
+    assert.ok(gap <= 400, `gap between linked cards is ${gap}, over 400`);
+  }
+});
+
+// Room for four columns: linked PCs at the two outer ones had two empty
+// columns between them, twice the hand layout's distance.
+test("where four columns fit, linked PCs are still one empty column apart", () => {
+  for (const availW of [1100, 1250, 1376]) {
+    const at = gridLayout({ ...owner, fixed: [], availW, availH: 900 });
+    const linked = boxesOf(at, owner.heights).filter((box) => linkedIds.includes(box.id));
+    for (const row of new Set(linked.map((box) => box.y))) {
+      const xs = linked.filter((box) => box.y === row).map((box) => box.x).sort((a, b) => a - b);
+      for (let i = 1; i < xs.length; i++) {
+        const gap = xs[i]! - (xs[i - 1]! + CARD_W);
+        assert.ok(gap <= 400, `gap between linked cards is ${gap} at width ${availW}`);
+      }
+    }
+    assert.ok(linked.some((box) => linked.filter((other) => other.y === box.y).length >= 2), "two linked PCs share a row");
+  }
+});
+
+test("two linked PCs: an empty column between them when it fits, the wide gap when it does not", () => {
+  const two = { ids: ["a", "b"], heights: new Map([["a", 200], ["b", 200]]), links: [["a", "b"]] as Array<[string, string]>, fixed: [] };
+  const wide = gridLayout({ ...two, availW: 1620, availH: 900 });
+  assert.equal(wide.get("a")!.y, wide.get("b")!.y);
+  assert.ok(Math.abs(wide.get("a")!.x - wide.get("b")!.x) >= 2 * CARD_W);
+  // 2 columns only: side by side, the gap at least the 160 the lines need
+  const narrow = gridLayout({ ...two, availW: 700, availH: 900 });
+  assert.ok(Math.abs(narrow.get("a")!.x - narrow.get("b")!.x) >= CARD_W + 160);
+});
+
+test("cards the operator placed stay theirs: never moved, never covered", () => {
+  const fixed = [{ id: "mac", x: 1300, y: 60, h: 342 }];
+  const at = gridLayout({ ...owner, fixed, availW: 1620, availH: 968 });
+  assert.ok(!at.has("mac"));
+  assertNoOverlap([...boxesOf(at, owner.heights), fixed[0]!]);
+  const bottom = Math.max(...linkedIds.filter((id) => id !== "mac").map((id) => at.get(id)!.y + owner.heights.get(id)!));
+  for (const id of owner.ids.filter((id) => !linkedIds.includes(id))) assert.ok(at.get(id)!.y >= bottom, `${id} sits among the linked`);
+});
+
+test("every linked PC placed by hand: the unlinked ones go under them, not among them", () => {
+  // the owner's hand layout for the three linked PCs
+  const fixed = [{ id: "58", x: 67, y: 74, h: 274 }, { id: "mac", x: 672, y: 50, h: 342 }, { id: "local", x: 56, y: 492, h: 274 }];
+  const at = gridLayout({ ...owner, fixed, availW: 1960, availH: 1110 });
+  assertNoOverlap([...boxesOf(at, owner.heights), ...fixed]);
+  for (const id of owner.ids.filter((id) => !linkedIds.includes(id))) assert.ok(at.get(id)!.y >= 492 + 274, `${id} sits among the placed cards`);
+});
+
+test("a linked card placed far down does not drag the unlinked ones down with it", () => {
+  const fixed = [{ id: "mac", x: 100, y: 3000, h: 342 }];
+  const at = gridLayout({ ...owner, fixed, availW: 970, availH: 688 });
+  assertNoOverlap([...boxesOf(at, owner.heights), fixed[0]!]);
+  for (const id of owner.ids.filter((id) => !linkedIds.includes(id))) assert.ok(at.get(id)!.y < 3000, `${id} went below the placed card`);
+});
+
+test("no PC with lines: everything packed in reading order, rows as tall as their cards", () => {
+  const ids = ["a", "b", "c", "d", "e"];
+  const heights = new Map([["a", 80], ["b", 300], ["c", 80], ["d", 120], ["e", 80]]);
+  const at = gridLayout({ ids, heights, links: [], fixed: [], availW: 970, availH: 600 });
+  assertNoOverlap(boxesOf(at, heights));
+  assert.equal(at.get("a")!.y, at.get("c")!.y, "a, b and c share the first row");
+  assert.equal(at.get("d")!.y - at.get("a")!.y, 300 + 48, "the next row starts under the tallest card");
 });

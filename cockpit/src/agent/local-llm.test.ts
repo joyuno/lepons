@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
-import { cleanKey, keyHint, llmBaseUrl, modelsFrom, opencodeLlm, platformHeaders, platformModels, validModel } from "./local-llm.ts";
+import { cleanKey, keyAiLabel, keyHint, llmBaseUrl, modelsFrom, opencodeLlm, platformHeaders, platformModels, validModel, type LocalLlm } from "./local-llm.ts";
 
 test("a typed address becomes the server's OpenAI root", () => {
   assert.equal(llmBaseUrl("192.168.0.5:11434"), "http://192.168.0.5:11434/v1");
@@ -72,4 +72,16 @@ test("a key is shown by its start and last four, and only a plain one is taken",
   assert.equal(cleanKey("sk-abc 12345"), undefined);
   assert.equal(cleanKey("short"), undefined);
   assert.equal(cleanKey("sk-abc12345\n"), "sk-abc12345");
+});
+
+test("a key bot is named by its platform, key and model, never as the subscription; any other bot is not named here", () => {
+  const there = { id: "m1", name: "OpenRouter · a/b", platform: "openrouter", baseUrl: "", model: "a/b", keyId: "or1" } as LocalLlm;
+  const plain = { id: "m2", name: "Mine", baseUrl: "http://x", model: "q" } as LocalLlm;
+  const named = [{ id: "or1", label: "개인" }, { id: "ant1", label: "회사" }];
+  assert.equal(keyAiLabel({ account: "ant1", model: "claude-sonnet-4-5" }, named, []), "Anthropic · 회사 · claude-sonnet-4-5");
+  assert.equal(keyAiLabel({ account: "ant1", model: "claude-sonnet-4-5" }, [], []), "Anthropic · claude-sonnet-4-5", "its key gone or not read yet");
+  assert.equal(keyAiLabel({ model: "claude-sonnet-4-5" }, named, []), "Anthropic · claude-sonnet-4-5", "a model with no key");
+  assert.equal(keyAiLabel({ llmId: "m1" }, named, [there, plain]), "OpenRouter · 개인 · a/b");
+  assert.equal(keyAiLabel({ llmId: "m2" }, named, [there, plain]), undefined, "a plain 내 LLM");
+  assert.equal(keyAiLabel({ account: "login-1" }, named, []), undefined, "the subscription");
 });

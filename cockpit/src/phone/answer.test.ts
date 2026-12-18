@@ -5,7 +5,7 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 
 import type { PhoneAnswer, PhoneAskForm } from "../shared/ipc.ts";
-import { answersFit, askUserMenu, questionOf, screenRows, typeAnswers, typedLine, type AnswerTerm } from "./answer.ts";
+import { answersFit, answersOf, askUserMenu, questionOf, screenRows, typeAnswers, typedLine, type AnswerTerm } from "./answer.ts";
 import { hookForm } from "./ask.ts";
 import { reflow } from "./screen.ts";
 
@@ -170,6 +170,8 @@ test("answers fit the form only as one per question, in range, words for a singl
   assert.equal(answersFit(form, [answers[0]!, { picks: [] }, ...answers.slice(2)]), false, "no tick");
   assert.equal(answersFit(form, [answers[0]!, { text: "x" }, ...answers.slice(2)]), false, "words on a multi-select");
   assert.equal(answersFit(form, [{ picks: [3] }, ...answers.slice(1)]), false, "past the options");
+  assert.equal(answersFit(form, [answers[0]!, { picks: [0], text: "x" }, ...answers.slice(2)]), false, "ticks with words: a held card's only");
+  assert.equal(answersFit(form, [{ picks: [0], text: "x" }, ...answers.slice(1)]), false, "nor on a single-select");
   assert.equal(typedLine(" a\r\nb\x1b[2J "), "a b[2J");
 });
 
@@ -284,5 +286,13 @@ test("Claude 2.1.345's lone single-select answered in words: the typed field is 
     const result = await typeAnswers(term, lone, [{ text: "purple please" }]);
     assert.deepEqual(written, ["3", "purple please", "\r"]);
     assert.deepEqual(result, deaf ? { ok: false, step: 0, reason: "stuck" } : { ok: true }, deaf ? "an Enter not taken is not an answer" : "answered");
+  }
+});
+
+test("answersOf takes picks, words, or ticks with words (a held card's multi-select), strictly", () => {
+  assert.deepEqual(answersOf([{ picks: [1] }, { text: " Mango\n" }, { picks: [0, 2], text: "XL" }, { picks: [], text: "only words" }]),
+    [{ picks: [1] }, { text: "Mango" }, { picks: [0, 2], text: "XL" }, { picks: [], text: "only words" }]);
+  for (const bad of [[{ picks: [] }], [{ picks: [0], text: " " }], [{ picks: [0, 0], text: "x" }], [{ picks: [4], text: "x" }], [{ picks: [0], text: "x", more: 1 }], [{ text: 5 }]]) {
+    assert.equal(answersOf(bad), undefined, JSON.stringify(bad));
   }
 });

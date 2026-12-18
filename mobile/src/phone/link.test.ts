@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { canAskOf, linkButton, linkWord, savedAtWords, saysBack, stillLoading } from "./link.ts";
+import { canAskOf, linkButton, linkWord, reclaims, savedAtWords, saysBack, stillLoading } from "./link.ts";
 
 test("connecting dial under 10s says connecting", () => {
   assert.equal(linkWord({ kind: "connecting", phase: "dial" }, 9_999), "linkConnecting");
@@ -60,4 +60,13 @@ test("loading ends with the dial, never runs on", () => {
   assert.equal(stillLoading(true, 0, 9_999), true);
   assert.equal(stillLoading(true, 0, 10_000), false);
   assert.equal(stillLoading(false, 0, 0), false);
+});
+
+test("a 4000 in front is taken back once per time in front; in the background or a second time, never", () => {
+  assert.equal(reclaims({ kind: "replaced" }, "active", false), true);
+  assert.equal(reclaims({ kind: "replaced" }, "inactive", false), true, "Notification or Control Center over the app: still in front, the widget may show there");
+  assert.equal(reclaims({ kind: "replaced" }, "active", true), false, "once: two apps in front trade the seat at most twice");
+  assert.equal(reclaims({ kind: "replaced" }, "background", false), false, "the app coming back dials anyway");
+  assert.equal(reclaims({ kind: "error" }, "active", false), false);
+  assert.equal(reclaims({ kind: "connecting", phase: "dial" }, "active", false), false);
 });

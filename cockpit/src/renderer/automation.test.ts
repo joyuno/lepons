@@ -1,12 +1,13 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 
-import { fromCache, groupRows, jobActions, linkable, listRows, pageOf, rowKind, sameJobs, todayPoints } from "./automation.ts";
+import * as automation from "./automation.ts";
+import { fromCache, groupRows, jobActions, listRows, pageOf, rowKind, sameJobs, todayPoints } from "./automation.ts";
 import type { BotRow, ScheduleRow } from "../shared/ipc.ts";
 import type { OsJob } from "../agent/os-jobs.ts";
 
 const bot = (name: string, more: Partial<BotRow> = {}): BotRow => ({
-  id: `b-${name}`, name, nodeId: "mac", repoId: "r", folder: "/w", executor: "claude", role: "", fresh: true, jobs: [], ...more,
+  id: `b-${name}`, name, slug: name, handle: name, picture: "pic:01", permit: { chat: "ask", scheduled: "auto" }, nodeId: "mac", repoId: "r", folder: "/w", executor: "claude", role: "", fresh: true, jobs: [], ...more,
 });
 const job = (label: string, more: Partial<OsJob> = {}): OsJob => ({
   id: `launchd:/Users/me/Library/LaunchAgents/${label}.plist`, source: "launchd", label, command: "", enabled: true, ...more,
@@ -47,16 +48,16 @@ test("a job's buttons are only what its kind can do", () => {
   assert.deepEqual(jobActions({ ...job("e"), source: "lepons" }), []);
 });
 
-test("a bot may link its PC's own jobs that no other bot has; Lepons' are not offered", () => {
+test("saved links come back grouped under their bot", () => {
   const collect = job("com.rafeed.collect");
   const backup = job("com.example.backup");
-  const own = { ...job("app.lepons.schedule.s1"), source: "lepons" as const };
   const other = bot("정리", { linked: [backup.id] });
   const me = bot("라피드 마케팅", { linked: [collect.id] });
-  assert.deepEqual(linkable([me, other], [collect, backup, own], me.id)!.map((each) => each.label), ["com.rafeed.collect"]);
-  assert.equal(linkable([me], undefined, me.id), undefined);
-  // Saved links come back grouped under their bot.
   assert.deepEqual(groupRows([me, other], [collect, backup])[1]!.jobs.map((each) => each.label), ["com.example.backup"]);
+});
+
+test("the bot create/edit page lives on the bot page now: automation no longer exports it", () => {
+  for (const gone of ["openBotPage", "linkable"]) assert.equal(gone in automation, false, gone);
 });
 
 test("one PC's list: OS jobs under their bots, then the loose ones, then Lepons' own schedules", () => {

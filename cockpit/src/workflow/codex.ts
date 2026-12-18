@@ -9,7 +9,7 @@ import type { SessionWorkflow, ToolStep, WorkflowItem } from "../shared/ipc.ts";
 import { isConversationId } from "../agent/agents.ts";
 import { posixQuote } from "../session/state.ts";
 import { afterMark, marked } from "./held-record.ts";
-import { owns, ownsScript } from "./owner.ts";
+import { owns, ownsScript, type BotNames } from "./owner.ts";
 
 /**
  * Codex keeps each session as `~/.codex/sessions/YYYY/MM/DD/rollout-*.jsonl`,
@@ -56,7 +56,7 @@ export function cwdPatterns(repoPath: string): string {
 export const onePathALine = "IFS='\n'; ";
 
 /** The same lookup on a node: the newest matching rollout's tail, the bot `bot`'s or with none a person's (owner.ts), or nothing. */
-export function remoteRolloutScript(repoPath: string, bot?: string): string {
+export function remoteRolloutScript(repoPath: string, bot?: BotNames): string {
   return (
     `${onePathALine}for f in $(ls -t "$HOME"/.codex/sessions/*/*/*/rollout-*.jsonl 2>/dev/null | head -${scanLimit}); do ` +
     // LC_ALL=C: the head can end inside a character, and a UTF-8 grep then prints "Binary file matches" instead of the line.
@@ -151,7 +151,7 @@ export async function latestCodexRollout(
   home = homedir(),
   anyFolder = false,
   wanted: (tail: string) => boolean = () => true,
-  bot?: string,
+  bot?: BotNames,
 ): Promise<string | undefined> {
   const files = await recentRollouts(home);
   for (const { path } of files.slice(0, scanLimit)) {

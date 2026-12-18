@@ -46,7 +46,8 @@ const contentPatterns: RegExp[] = [
   /\bAKIA[0-9A-Z]{16}\b/g,
   /\beyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}/g,
   // A JSON value under a key that names a credential, whatever its shape: the
-  // agents' own login files are shared as agent data, and Codex's refresh
+  // agents' session records go with their folder (read/sessions.ts) and can
+  // quote one, and Codex's refresh
   // token ("rt.…") matches no prefix above.
   // Any key spelling ("refresh-token", "x-api-key", "client.secret"), and the
   // whole string value, escapes and spaces included.

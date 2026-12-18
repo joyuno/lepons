@@ -112,7 +112,12 @@ const box = /^\[([ ✔✓×xX√])\]\s*/;
 const rule = /^[\s─━═╌╍┄┅╭╮╰╯┌┐└┘├┤┬┴┼│┃║]*$/;
 /** A rule that is drawn, not a blank line. */
 const solidRule = (text: string) => text !== "" && rule.test(text);
-const option = /^((?:[❯›>▶➜→*]\s*)?)(\d)[.)]\s+(\S.*)$/;
+// "↑"/"↓": Claude's mark on the first or last option a short pane's window shows, when more are past it (2.1.346).
+const option = /^((?:[❯›>▶➜→*↑↓]\s*)?)(\d)[.)]\s+(\S.*)$/;
+/** Claude's rows for the options a short pane's window hides: "↑ 1 more" over the first one shown, "↓ 3 more" under the last (2.1.346). */
+const moreRow = /^[↑↓] (\d+) more$/;
+/** Or its key hint's count of them, above and below: "↑ 6 more lines · +1 more option". */
+const moreHint = /\+(\d+) more options?\b/;
 /** A multi-select's Submit/Next row with the cursor on it: its mark left of the options' text ("  >    Submit" in 2.1.345). */
 const markedGoesOn = /^[❯›>]\s*(?:Submit|Next|Review)$/;
 /** "Esc to cancel · Tab to amend", "Enter to select · ↑/↓ to navigate", "enter confirm · esc skip", "ctrl+g to edit in Notepad · …". */
@@ -189,45 +194,65 @@ export function menuFrom(lines: readonly string[]): MenuOption[] | undefined {
   return menuAt(lines)?.options;
 }
 
-/** menuFrom's reading, with the row its first option is on (in withoutSidebar(lines)). */
-function menuAt(lines: readonly string[]): { options: MenuOption[]; start: number } | undefined {
+/**
+ * How many of the menu's options a short pane's window hides: Claude 2.1.346 scrolls a menu taller than the pane, and
+ * menuFrom reads only the ones shown. 0 when all show.
+ */
+export function menuHidden(lines: readonly string[]): number {
+  return menuAt(lines)?.hidden ?? 0;
+}
+
+/** menuFrom's reading, with the row its first option is on (in withoutSidebar(lines)) and how many it hides (menuHidden). */
+function menuAt(lines: readonly string[]): { options: MenuOption[]; start: number; hidden: number } | undefined {
   const rows = withoutSidebar(lines).map(unboxed);
   const permission = opencodePermission(rows);
-  if (permission) return permission;
+  if (permission) return { ...permission, hidden: 0 };
   // The tail: blank lines, rules, what Lepons' own sessions have below everything, and at most two key-hint lines.
   let end = rows.length;
   let hints = 0;
+  let hinted = 0;
   while (end > 0) {
     const { text } = rows[end - 1]!;
     if (text === "" || rule.test(text) || nameBar.test(text) || tmuxBar.test(text)) end -= 1;
-    else if (!option.test(text) && footer.test(text) && hints < 2) {
+    else if (!option.test(text) && !moreRow.test(text) && footer.test(text) && hints < 2) {
       hints += 1;
+      hinted = Math.max(hinted, Number(moreHint.exec(text)?.[1] ?? 0));
       end -= 1;
     } else break;
   }
-  // The last "1." above that, then everything down to the tail must be the menu.
-  let start = -1;
+  // From the last "1." above that -- or in a window, from the first option it shows, or the "↑ 1 more" over it --
+  // everything down to the tail must be the menu.
+  let found: { options: MenuOption[]; start: number; hidden: number } | undefined;
   for (let i = end - 1; i >= 0; i--) {
-    if (option.exec(rows[i]!.text)?.[2] === "1") {
-      start = i;
-      break;
-    }
+    const { text } = rows[i]!;
+    const n = option.exec(text)?.[2];
+    if (n === undefined && !moreRow.test(text)) continue;
+    const numbered = numberedMenu(rows, i, end, hinted);
+    if (numbered) found = { ...numbered, start: i };
+    else if (found) break;
+    if (n === "1") break;
   }
-  const numbered = start < 0 ? undefined : numberedMenu(rows, start, end);
-  if (numbered) return { options: numbered, start };
-  return hints > 0 ? cursorMenu(rows, end) : undefined;
+  if (found) return found;
+  const picker = hints > 0 ? cursorMenu(rows, end) : undefined;
+  return picker && { ...picker, hidden: 0 };
 }
 
-function numberedMenu(rows: ReadonlyArray<{ text: string; indent: number }>, start: number, end: number): MenuOption[] | undefined {
+function numberedMenu(rows: ReadonlyArray<{ text: string; indent: number }>, start: number, end: number, hinted: number): { options: MenuOption[]; hidden: number } | undefined {
   const options: MenuOption[] = [];
   let indent = 0;
+  let more = 0;
   for (let i = start; i < end; i++) {
     const row = rows[i]!;
     const match = option.exec(row.text);
+    const past = moreRow.exec(row.text);
     if (match) {
-      if (Number(match[2]) !== options.length + 1) return undefined;
-      options.push({ n: Number(match[2]), label: match[3]!.trim() });
+      const n = Number(match[2]);
+      // 1, 2, 3…; a window's first one shown may be any, with what it hides counted above it or in the hint.
+      if (options.length > 0 ? n !== options[options.length - 1]!.n + 1 : n !== 1 && more === 0 && hinted === 0) return undefined;
+      options.push({ n, label: match[3]!.trim() });
       indent = row.indent + match[1]!.length;
+    } else if (past) {
+      more += Number(past[1]);
     } else if (row.text === "" || rule.test(row.text)) {
       // Claude sets its last options apart with a rule; a blank line may sit between options.
       continue;
@@ -238,9 +263,11 @@ function numberedMenu(rows: ReadonlyArray<{ text: string; indent: number }>, sta
       return undefined;
     }
   }
-  if (options.length < 2) return undefined;
+  const hidden = Math.max(more, hinted);
+  // A window may show one option alone.
+  if (options.length < (hidden > 0 ? 1 : 2)) return undefined;
   const multi = options.some(({ label }) => box.test(label));
-  return options.map(({ n, label, detail }) => {
+  return { hidden, options: options.map(({ n, label, detail }) => {
     const ticked = multi ? box.exec(label) : null;
     const name = (ticked ? label.slice(ticked[0].length) : label).trim();
     // Under a multi-select's last row: its button, "Next" (or "Submit" on the last question, "Review"), no description.
@@ -252,7 +279,7 @@ function numberedMenu(rows: ReadonlyArray<{ text: string; indent: number }>, sta
       ...(freeText.test(name) ? { freeText: true } : {}),
       ...(ticked ? { checked: ticked[1] !== " " } : {}),
     };
-  });
+  }) };
 }
 
 /**

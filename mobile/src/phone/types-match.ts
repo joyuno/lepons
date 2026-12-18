@@ -1,7 +1,7 @@
 import type { AccountState as PcAccountState, PhoneEvents, ReplyOf } from "../../../cockpit/src/phone/contract.ts";
 import type { tokenStatsOf } from "./token-stats.ts";
 import type { AccountState, Mood, PcState, StepKind } from "./types.ts";
-import type { accountsOf, botPlacesOf, botsOf, commandsOf, filesOf, screenOf, stateOf, WorkflowChange, workflowOf } from "./validate.ts";
+import type { accountsOf, botPlacesOf, botsOf, commandsOf, filesOf, memoryOf, roomOf, screenOf, stateOf, WorkflowChange, workflowOf } from "./validate.ts";
 
 /*
  * A compile-time test, never imported at run time: what the app needs at run
@@ -34,4 +34,6 @@ export const shapesMatch: [
   Fits<Stats["days"][number], Read<typeof tokenStatsOf>["days"][number]>,
   Same<Read<typeof botsOf>, ReplyOf<"GET /api/bots">["bots"]>,
   Same<ReturnType<typeof botPlacesOf>, Omit<ReplyOf<"GET /api/bots">, "bots">>,
-] = [true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true];
+  Same<Read<typeof memoryOf>, ReplyOf<"POST /api/bots/memory">>,
+  Same<Read<typeof roomOf>, ReplyOf<"GET /api/bots/room">["items"]>,
+] = [true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true];

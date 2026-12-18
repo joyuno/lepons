@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 
 import { heldPictures, parseTranscript, projectSlug, transcriptId } from "./transcript.ts";
 import type { WorkflowItem } from "../shared/ipc.ts";
+import { compactLine } from "../agent/bots.ts";
 
 // The slug rule was read off the real directory Claude Code created for this
 // very repository, not inferred from documentation.
@@ -77,6 +78,12 @@ test("a slash command or a paste kept the last turn's goal: both are the operato
   assert.deepEqual(prompts('<pasted_content id="p1">\nnpm ERR!'), ["옛 지시", '<pasted_content id="p1">\nnpm ERR!']);
   assert.deepEqual(prompts("<command-name>/model</command-name>\n<command-message>model</command-message>"), ["옛 지시"], "a local command stays out");
   assert.deepEqual(prompts("<local-command-stdout>ok</local-command-stdout>"), ["옛 지시"]);
+  // A bot's /compact Lepons typed (bot-scheduler.ts) is nobody's prompt, however Claude keeps it; one a person types is.
+  const auto = compactLine({ slug: "리뷰어", folder: "/work/앱" });
+  const args = auto.slice("/compact ".length);
+  assert.deepEqual(prompts(`<command-message>compact</command-message>\n<command-name>/compact</command-name>\n<command-args>${args}</command-args>`), ["옛 지시"]);
+  assert.deepEqual(prompts(auto), ["옛 지시"]);
+  assert.deepEqual(prompts("<command-message>compact</command-message>\n<command-name>/compact</command-name>\n<command-args>표만 남겨</command-args>"), ["옛 지시", "/compact 표만 남겨"]);
 });
 
 test("a turn longer than the kept story still has its prompt", () => {
@@ -471,4 +478,18 @@ test("/rewind copies the chosen message's ancestors under the new id; lines with
   const prompts = parseTranscript([record, queued].join("\n"), true).events.flatMap((e) => (e.kind === "prompt" ? [[e.text, e.uuid]] : []));
   assert.deepEqual(prompts.find(([text]) => text === "도중에 보낸 말"), ["도중에 보낸 말", undefined]);
   assert.ok(prompts.some(([, uuid]) => uuid === "f"));
+});
+
+test("messages from other Claude sessions are not the operator's chat lines", () => {
+  const teammate = 'Another Claude session sent a message:\n<teammate-message teammate_id="plan-b" color="green" summary="idle">\n{"type":"idle_notification"}\n</teammate-message>\n\nThis came from another Claude session.';
+  const agentMsg = 'Another Claude session sent a message:\n<agent-message from="a45ba8cdcf1846e8a">done</agent-message>';
+  const row = (content: unknown, origin?: unknown) => line({ type: "user", isSidechain: false, message: { role: "user", content }, ...(origin ? { origin } : {}) });
+  const asked = (...rows: string[]) => parseTranscript(rows.join("\n")).events.filter((e) => e.kind === "prompt").map((e) => (e as { text: string }).text);
+  assert.deepEqual(asked(row(teammate)), [], "no origin");
+  assert.deepEqual(asked(row(agentMsg, { kind: "human" })), [], "labelled human");
+  assert.deepEqual(asked(row([{ type: "text", text: teammate }])), [], "block content");
+  assert.deepEqual(asked(row("sent by a task", { kind: "task-notification" })), [], "origin not human");
+  assert.deepEqual(asked(queued(teammate, { kind: "human" })), [], "queued");
+  assert.deepEqual(asked(row("직접 친 말", { kind: "human" })), ["직접 친 말"]);
+  assert.deepEqual(asked(row("옛 기록")), ["옛 기록"], "no origin stays typed");
 });

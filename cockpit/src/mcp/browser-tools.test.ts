@@ -12,11 +12,11 @@ import type { BrowserHub, BrowserTool, ToolResult } from "../main/browser-drive.
 
 const catalog: RepoCatalog = { list: () => [], find: () => undefined };
 const nope = async () => ({ ok: false as const, error: "unused" });
-const hub: DelegationHub = { delegate: nope, check: nope, schedule: nope, schedules: nope, unschedule: nope, bot: nope, bots: nope, updateBot: nope };
+const hub: DelegationHub = { delegate: nope, check: nope, schedule: nope, schedules: nope, unschedule: nope, bot: nope, bots: nope, updateBot: nope, messageBot: nope, askYou: nope, suggest: nope };
 
 const TOOLS: BrowserTool[] = ["browser_open", "browser_snapshot", "browser_screenshot", "browser_click", "browser_type", "browser_press_key",
   "browser_scroll", "browser_wait_for", "browser_tabs", "browser_close", "browser_back", "browser_forward"];
-const EXISTING = ["check_delegation", "create_bot", "delegate_task", "list_bots", "list_repos", "list_schedules", "read_file", "remove_schedule", "schedule_task", "search_repo", "update_bot"];
+const EXISTING = ["ask_you", "check_delegation", "create_bot", "delegate_task", "list_bots", "list_repos", "list_schedules", "message_bot", "read_file", "remove_schedule", "schedule_task", "search_repo", "suggest", "update_bot"];
 
 /** A hub that records each run and answers `answer`. */
 function fakeHub(answer: ToolResult = { ok: true, content: [{ type: "text", text: "{}" }] }) {

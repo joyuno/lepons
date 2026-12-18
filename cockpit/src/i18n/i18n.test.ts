@@ -125,3 +125,7 @@ test("dates and times are written in the chosen language", () => {
   assert.match(formatDate(at, { month: "short", day: "numeric" }), /10月16日/);
   setLocale("ko");
 });
+
+test("Korean never says 허락", () => {
+  assert.deepEqual(Object.entries(dictionaries.ko).filter(([, v]) => v.includes("허락")).map(([k]) => k), []);
+});

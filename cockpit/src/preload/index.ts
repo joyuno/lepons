@@ -2,9 +2,12 @@ import { clipboard, contextBridge, ipcRenderer, webUtils } from "electron";
 
 import { channels } from "../shared/ipc.ts";
 import type { EntryAction } from "../browse/entry-ops.ts";
+import type { SettingsEdit } from "../agent/claude-config.ts";
 import type {
   HookAnswer,
   HookCard,
+  FeedItem,
+  RoomItem,
   RepoRead,
   AgentKind,
   Executor,
@@ -106,6 +109,7 @@ const api: CockpitApi = {
   restartSession: (nodeId: string, repoId: string | null, cols: number, rows: number, executor?: Executor, resume?: Resume, bypass?: boolean, terminal?: boolean, firstPrompt?: string, bot?: string, model?: string) =>
     ipcRenderer.invoke(channels.restartSession, nodeId, repoId, cols, rows, executor, resume, bypass, terminal, firstPrompt, bot, model),
   writeSession: (key: string, data: string) => ipcRenderer.send(channels.writeSession, key, data),
+  lineSent: (key: string) => ipcRenderer.send(channels.lineSent, key),
   resizeSession: (key: string, cols: number, rows: number) =>
     ipcRenderer.send(channels.resizeSession, key, cols, rows),
   tmuxScroll: (key: string, to?: number, find?: { text: string; up: boolean }) => ipcRenderer.invoke(channels.tmuxScroll, key, to, find),
@@ -140,10 +144,10 @@ const api: CockpitApi = {
   accountRename: (agent: string, id: string, label: string) => ipcRenderer.invoke(channels.accountRename, agent, id, label),
   accountRemove: (agent: string, id: string) => ipcRenderer.invoke(channels.accountRemove, agent, id),
   claudeSwitch: (nodeId: string, repoId: string, why?: string) => ipcRenderer.invoke(channels.claudeSwitch, nodeId, repoId, why),
-  accountTop: (nodeId: string, repoId: string, account?: string) => ipcRenderer.invoke(channels.accountTop, nodeId, repoId, account),
-  onSessionAccount: (handler: (key: string, agent: "claude" | "codex", account: string, direct?: string) => void) => {
-    ipcRenderer.on(channels.sessionAccount, (_event, key: string, agent: "claude" | "codex", account: string, direct?: string) =>
-      handler(key, agent, account, typeof direct === "string" ? direct : undefined));
+  accountTop: (nodeId: string, repoId: string, account?: string | { unpin: true }) => ipcRenderer.invoke(channels.accountTop, nodeId, repoId, account),
+  onSessionAccount: (handler: (key: string, agent: "claude" | "codex", account: string, direct?: string, pin?: string) => void) => {
+    ipcRenderer.on(channels.sessionAccount, (_event, key: string, agent: "claude" | "codex", account: string, direct?: string, pin?: string) =>
+      handler(key, agent, account, typeof direct === "string" ? direct : undefined, typeof pin === "string" ? pin : undefined));
   },
   onRepoRead: (handler: (read: RepoRead) => void) => {
     ipcRenderer.on(channels.repoRead, (_event, read: RepoRead) => {
@@ -152,12 +156,12 @@ const api: CockpitApi = {
         && typeof read.sourceNode === "string" && typeof read.sourceLabel === "string") handler(read);
     });
   },
-  onHookCards: (handler: (cards: HookCard[]) => void) => {
-    ipcRenderer.on(channels.hookCards, (_event, cards: unknown) => { if (Array.isArray(cards)) handler(cards as HookCard[]); });
+  onHookCards: (handler: (cards: HookCard[], answered: string[]) => void) => {
+    ipcRenderer.on(channels.hookCards, (_event, cards: unknown, answered: unknown) => { if (Array.isArray(cards)) handler(cards as HookCard[], Array.isArray(answered) ? answered.filter((id): id is string => typeof id === "string") : []); });
   },
   hookAnswer: (id: string, answer: HookAnswer) => ipcRenderer.invoke(channels.hookAnswer, id, answer),
   hookRelease: (id: string) => ipcRenderer.send(channels.hookRelease, id),
-  hookViews: (sessions: string[]) => ipcRenderer.send(channels.hookViews, sessions),
+  hookViews: (sessions: string[], answering: string[], open: string[]) => ipcRenderer.send(channels.hookViews, sessions, answering, open),
   llmKeyRemove: (id: string) => ipcRenderer.invoke(channels.llmKeyRemove, id),
   llmKeyUnlock: (code: string) => ipcRenderer.invoke(channels.llmKeyUnlock, code),
   llmKeyLock: () => ipcRenderer.invoke(channels.llmKeyLock),
@@ -168,10 +172,15 @@ const api: CockpitApi = {
   scheduleLog: (id: string, name: string) => ipcRenderer.invoke(channels.scheduleLog, id, name),
   scheduleSave: (form) => ipcRenderer.invoke(channels.scheduleSave, form),
   schedulePause: (id: string, paused: boolean) => ipcRenderer.invoke(channels.schedulePause, id, paused),
+  scheduleRunNow: (id: string) => ipcRenderer.invoke(channels.scheduleRunNow, id),
   scheduleRemove: (id: string) => ipcRenderer.invoke(channels.scheduleRemove, id),
   botList: () => ipcRenderer.invoke(channels.botList),
   botSave: (form) => ipcRenderer.invoke(channels.botSave, form),
   botRemove: (id: string) => ipcRenderer.invoke(channels.botRemove, id),
+  botMemory: (id: string) => ipcRenderer.invoke(channels.botMemory, id),
+  botMemorySave: (id: string, before: string[], after: string[]) => ipcRenderer.invoke(channels.botMemorySave, id, before, after),
+  botExport: (id: string, withMemory: boolean) => ipcRenderer.invoke(channels.botExport, id, withMemory),
+  botImport: (nodeId: string, repoId: string) => ipcRenderer.invoke(channels.botImport, nodeId, repoId),
   botPause: (id: string, paused: boolean) => ipcRenderer.invoke(channels.botPause, id, paused),
   osJobs: (nodeId: string) => ipcRenderer.invoke(channels.osJobs, nodeId),
   osJobsCached: () => ipcRenderer.invoke(channels.osJobsCached),
@@ -181,8 +190,23 @@ const api: CockpitApi = {
   osJobNames: () => ipcRenderer.invoke(channels.osJobNames),
   osJobRename: (nodeId: string, jobId: string, name: string) => ipcRenderer.invoke(channels.osJobRename, nodeId, jobId, name),
   osJobDescribe: (items, locale: string) => ipcRenderer.invoke(channels.osJobDescribe, items, locale),
-  botRunNow: (id: string) => ipcRenderer.invoke(channels.botRunNow, id),
+  botRunNow: (id: string, jobId?: string) => ipcRenderer.invoke(channels.botRunNow, id, jobId),
+  botJobPause: (botId: string, jobId: string, paused: boolean) => ipcRenderer.invoke(channels.botJobPause, botId, jobId, paused),
+  botRetiredDone: (id: string, retired: AgentKind) => ipcRenderer.invoke(channels.botRetiredDone, id, retired),
+  botJobSave: (botId: string, job: { id?: string; when: string; instructions: string; paused?: boolean }) => ipcRenderer.invoke(channels.botJobSave, botId, job),
+  botJobRemove: (botId: string, jobId: string) => ipcRenderer.invoke(channels.botJobRemove, botId, jobId),
   botMissed: (id: string, run: boolean) => ipcRenderer.invoke(channels.botMissed, id, run),
+  botFeed: () => ipcRenderer.invoke(channels.botFeed),
+  botFeedAnswer: (id: string, choice: string) => ipcRenderer.invoke(channels.botFeedAnswer, id, choice),
+  onBotFeedChanged: (handler: (items: FeedItem[]) => void) => {
+    ipcRenderer.on(channels.botFeedChanged, (_event, items: unknown) => { if (Array.isArray(items)) handler(items as FeedItem[]); });
+  },
+  botRoomList: () => ipcRenderer.invoke(channels.botRoomList),
+  botRoomSend: (text: string) => ipcRenderer.invoke(channels.botRoomSend, text),
+  onBotRoomChanged: (handler: (items: RoomItem[]) => void) => {
+    ipcRenderer.on(channels.botRoomChanged, (_event, items: unknown) => { if (Array.isArray(items)) handler(items as RoomItem[]); });
+  },
+  botHelper: (nodeId: string, repoId: string) => ipcRenderer.invoke(channels.botHelper, nodeId, repoId),
   worktreeChanges: (nodeId: string, repoId: string) => ipcRenderer.invoke(channels.worktreeChanges, nodeId, repoId),
   gitChanges: (nodeId: string, repoId: string, dial?: boolean) => ipcRenderer.invoke(channels.gitChanges, nodeId, repoId, dial === true),
   gitBadge: (nodeId: string, repoId: string) => ipcRenderer.invoke(channels.gitBadge, nodeId, repoId),
@@ -280,6 +304,9 @@ const api: CockpitApi = {
   chatPhoto: (nodeId: string, repoId: string, bot: string | undefined, name: string) => ipcRenderer.invoke(channels.chatPhoto, nodeId, repoId, bot, name),
   chatCommands: (nodeId: string, repoId: string, agent: AgentKind, own: boolean) => ipcRenderer.invoke(channels.chatCommands, nodeId, repoId, agent, own),
   chatMcp: (nodeId: string, repoId: string, key: string) => ipcRenderer.invoke(channels.chatMcp, nodeId, repoId, key),
+  claudeSettings: (nodeId: string, repoId: string) => ipcRenderer.invoke(channels.claudeSettings, nodeId, repoId),
+  claudeSettingsEdit: (nodeId: string, repoId: string, edit: SettingsEdit) => ipcRenderer.invoke(channels.claudeSettingsEdit, nodeId, repoId, edit),
+  claudeAgents: (nodeId: string, repoId: string) => ipcRenderer.invoke(channels.claudeAgents, nodeId, repoId),
   rewindConversation: (nodeId: string, repoId: string, recordPath: string, userUuid: string) => ipcRenderer.invoke(channels.rewindConversation, nodeId, repoId, recordPath, userUuid),
   makeFolder: (nodeId: string, parent: string, name: string) =>
     ipcRenderer.invoke(channels.makeFolder, nodeId, parent, name),
@@ -290,6 +317,7 @@ const api: CockpitApi = {
   // the web clipboard API is unavailable exactly where the terminal needs it.
   readClipboard: () => clipboard.readText(),
   writeClipboard: (text: string) => clipboard.writeText(text),
+  pasteHere: () => ipcRenderer.send(channels.pasteHere),
   clipboardHasImage: () => !clipboard.readImage().isEmpty(),
   // A file copied in Explorer or Finder: no image or text on the clipboard, only its path.
   // ponytail: the first file only (what FileNameW and public.file-url hold); several copied at once want CF_HDROP.
@@ -385,6 +413,10 @@ const api: CockpitApi = {
   onPhoneReconnect: (handler) => {
     ipcRenderer.on(channels.phoneReconnect, (_event, nodeId: string) => handler(nodeId));
   },
+  outsideResumed: (sessionId: string): Promise<boolean> => ipcRenderer.invoke(channels.outsideResumed, sessionId),
+  onOutsideMoved: (handler) => {
+    ipcRenderer.on(channels.outsideMoved, (_event, nodeId: string, repoId: string, sessionId: string, nodes: NodeConfig[]) => handler(nodeId, repoId, sessionId, nodes));
+  },
   onPhoneOpen: (handler) => {
     ipcRenderer.on(channels.phoneOpen, (_event, nodeId: string, repoId: string) => handler(nodeId, repoId));
   },
@@ -408,6 +440,9 @@ const api: CockpitApi = {
     ipcRenderer.on(channels.phoneInputWait, (_event, requestId: string, key: string, pieces: string[]) => handler(requestId, key, pieces));
   },
   replyPhoneInput: (requestId, step) => ipcRenderer.send(channels.phoneInputReply, requestId, step),
+  onPhoneInputCancel: (handler) => {
+    ipcRenderer.on(channels.phoneInputCancel, (_event, requestId: string) => handler(requestId));
+  },
   onPhoneChanged: (handler) => {
     ipcRenderer.on(channels.phoneChanged, (_event, view) => handler(view));
   },

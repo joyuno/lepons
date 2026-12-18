@@ -4,8 +4,9 @@ import { join } from "node:path";
 
 import type { SessionWorkflow, ToolStep, WorkflowItem } from "../shared/ipc.ts";
 import { isConversationId } from "../agent/agents.ts";
+import { isCompactLine } from "../agent/bots.ts";
 import { cancelTurn, outputOf, recentEvents, tailBytes } from "./codex.ts";
-import { ownerScan, owns, pickScript } from "./owner.ts";
+import { ownerScan, owns, pickScript, type BotNames } from "./owner.ts";
 
 /**
  * Claude Code writes each session's full record to
@@ -24,7 +25,7 @@ export function transcriptDir(repoPath: string): string {
 }
 
 /** The newest transcript in `dir` that is the bot `bot`'s, or with none a person's (owner.ts), or undefined. */
-async function newestTranscript(dir: string, bot: string | undefined): Promise<string | undefined> {
+async function newestTranscript(dir: string, bot: BotNames | undefined): Promise<string | undefined> {
   let names: string[];
   try {
     names = await readdir(dir);
@@ -42,7 +43,7 @@ async function newestTranscript(dir: string, bot: string | undefined): Promise<s
 }
 
 /** Which transcript latestTranscript would read (`own`: that one), and its size and time: the same string means the same text. */
-export async function transcriptStamp(repoPath: string, home = homedir(), bot?: string, own?: string): Promise<string | undefined> {
+export async function transcriptStamp(repoPath: string, home = homedir(), bot?: BotNames, own?: string): Promise<string | undefined> {
   const file = own ?? await newestTranscript(join(home, ".claude", "projects", projectSlug(repoPath)), bot);
   const info = file === undefined ? undefined : await stat(file).catch(() => undefined);
   return info && `${file}\0${info.size}\0${info.mtimeMs}`;
@@ -78,13 +79,13 @@ export const parseFileList = (output: string): Array<{ id: string; mark: string 
   });
 
 /** The newest transcript for sessions started in `repoPath`, the bot `bot`'s or with none a person's, or undefined. */
-export async function latestTranscript(repoPath: string, home = homedir(), bot?: string): Promise<string | undefined> {
+export async function latestTranscript(repoPath: string, home = homedir(), bot?: BotNames): Promise<string | undefined> {
   const file = await newestTranscript(join(home, ".claude", "projects", projectSlug(repoPath)), bot);
   return file === undefined ? undefined : readFile(file, "utf8").catch(() => undefined);
 }
 
 /** The end of that transcript: empty when there is none yet. Throws when it cannot be read. */
-export async function latestTranscriptTail(repoPath: string, home = homedir(), bot?: string): Promise<string> {
+export async function latestTranscriptTail(repoPath: string, home = homedir(), bot?: BotNames): Promise<string> {
   const file = await newestTranscript(join(home, ".claude", "projects", projectSlug(repoPath)), bot);
   if (file === undefined) return "";
   const handle = await open(file, "r");
@@ -100,7 +101,7 @@ export async function latestTranscriptTail(repoPath: string, home = homedir(), b
 }
 
 /** The same on a node: prints nothing when there is none. The slug needs no quoting. */
-export const remoteTranscriptTailScript = (repoPath: string, bot?: string): string =>
+export const remoteTranscriptTailScript = (repoPath: string, bot?: BotNames): string =>
   `f=$(${pickScript(`"$HOME"/.claude/projects/${projectSlug(repoPath)}/*.jsonl`, bot)}); [ -z "$f" ] || tail -c ${tailBytes} "$f"`;
 
 /** What Claude Code writes when the operator stops a turn: an array's text block in every record counted (15 of 15, 2.1.268-2.1.317). */
@@ -161,6 +162,9 @@ function clipSmart(text: string, max: number): string {
   return (cut > max * 0.4 ? slice.slice(0, cut) : slice).trimEnd() + "…";
 }
 
+/** Claude Code records another session's message (user entry, last-prompt) with this preamble. */
+export const PEER_PREAMBLE = "Another Claude session sent a message:";
+
 /**
  * What the operator said in a user entry, if anything. Claude Code's own
  * entries start with a tag; of those, a slash command that goes to the model
@@ -168,11 +172,14 @@ function clipSmart(text: string, max: number): string {
  */
 function spoken(text: string): string | undefined {
   const trimmed = text.trimStart();
+  if (trimmed.startsWith(PEER_PREAMBLE)) return undefined;
   if (trimmed.startsWith("<command-message>")) {
     const field = (name: string) => new RegExp(`<${name}>([^]*?)</${name}>`).exec(trimmed)?.[1]?.trim() ?? "";
-    return `${field("command-name")} ${field("command-args")}`.trim();
+    const command = `${field("command-name")} ${field("command-args")}`.trim();
+    // A bot's /compact Lepons typed (bots.ts compactLine): nobody said it.
+    return isCompactLine(command) ? undefined : command;
   }
-  return !trimmed.startsWith("<") || trimmed.startsWith("<pasted_content") ? text : undefined;
+  return (!trimmed.startsWith("<") || trimmed.startsWith("<pasted_content")) && !isCompactLine(trimmed.trimEnd()) ? text : undefined;
 }
 
 /** Pasted text in a prompt. Its closing tag repeats the id (36 of 36 counted). */
@@ -399,7 +406,9 @@ export function parseTranscript(jsonl: string, full = false, keep = 80): Session
       if (typeof content === "string") {
         // Harness-injected notifications and slash-command records also
         // arrive as user entries; real typed prompts don't start with a tag.
-        const said = entry["isMeta"] === true ? undefined : spoken(content);
+        const origin = (entry["origin"] as { kind?: unknown } | undefined)?.kind;
+        const notHuman = typeof origin === "string" && origin !== "human";
+        const said = entry["isMeta"] === true || notHuman ? undefined : spoken(content);
         if (interrupted(content)) {
           cancel(at);
         } else if (said !== undefined) {
@@ -411,7 +420,8 @@ export function parseTranscript(jsonl: string, full = false, keep = 80): Session
         // A prompt with an image or attachment arrives as blocks; without
         // this the turn boundary was lost and the previous ask read as the goal.
         const texts = content.filter((block) => block?.type === "text" && typeof block.text === "string").map((block) => (block.text as string).trim());
-        const typed = texts.map(spoken).filter((text): text is string => text !== undefined && text !== "" && !interrupted(text));
+        const origin = (entry["origin"] as { kind?: unknown } | undefined)?.kind;
+        const typed = (typeof origin === "string" && origin !== "human" ? [] : texts.map(spoken)).filter((text): text is string => text !== undefined && text !== "" && !interrupted(text));
         const image = content.some((block) => block?.type === "image" || block?.type === "document");
         if (content.some((block) => block?.type === "text" && interrupted(block.text))) cancel(at);
         if (entry["isMeta"] !== true && !content.some((block) => block?.type === "tool_result") && (typed.length > 0 || image)) {

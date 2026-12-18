@@ -677,6 +677,21 @@ export function botDenyFlag(spec: AgentSpec, shell: "posix" | "cmd", bot: boolea
 }
 
 /**
+ * A bot's session is never cleared, so its AI compacts early, before a full context dulls it: about 60% of a 200K-272K
+ * window, and 150K tokens on a larger one, where quality falls by tokens rather than by share. A person's session is
+ * left on its AI's own default. Claude: its auto-compact window (it compacts as the context nears it; the variable,
+ * not a flag or a --settings key, so an older Claude that knows none of these still starts). Its percentage override
+ * would lengthen a 1M model's window to 1M instead (seen with Claude 2.1.348). Codex: its token limit, a key every
+ * Codex knows (one it does not know stops it at start). OpenCode: the share of the window kept free before compacting.
+ */
+export const BOT_COMPACT_TOKENS = 150_000;
+export const botCompactEnv: Partial<Record<AgentKind, Record<string, string>>> = {
+  claude: { CLAUDE_CODE_AUTO_COMPACT_WINDOW: String(BOT_COMPACT_TOKENS) },
+  opencode: { OPENCODE_CONFIG_CONTENT: JSON.stringify({ compaction: { buffer: "40%" } }) },
+};
+export const botCompactFlag: Partial<Record<AgentKind, string>> = { codex: `-c model_auto_compact_token_limit=${BOT_COMPACT_TOKENS}` };
+
+/**
  * What follows the agent's own command on every launch: either skipping
  * checks or the automatic reviewer, and the session's name.
  */
@@ -710,6 +725,119 @@ export function resumeLine(spec: AgentSpec, wrap: (command: string) => string, s
  * skipped checks -- whose menu typed text and Enter would answer.
  */
 export const startQuestion = /\btrust\b|Yes, I accept|Do you want/i;
+
+/** A terminal's escape sequences (colour, cursor moves), taken out before its text is read for words. */
+const ESCAPES = /\x1b\[[0-9;?]*[ -/]*[@-~]/g;
+/** A terminal's OSC sequences (a window title, a link, Codex's state mark), which ESCAPES leaves. */
+const OSC = /\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)/g;
+
+/**
+ * A terminal's output as text to read words in: Windows' ConPTY draws the space between two words as a cursor move
+ * right (ESC[1C) and a new line as a move to a row (ESC[r;cH), so those become spaces and a line break before the
+ * other escapes go; without that Claude's "Is this a project ... you trust?" reads "Isthisaproject...youtrust?".
+ * ponytail: ConPTY also skips cells that already hold the same character, so this is exact only on a first draw on
+ * blank cells; a headless terminal (@xterm/headless) reading the session would be the full fix.
+ */
+const plainText = (output: string): string => output
+  .replace(/\x1b\[(\d*)C/g, (_, n: string) => " ".repeat(Number(n || 1)))
+  .replace(/\x1b\[[\d;]*[Hf]/g, "\n")
+  .replace(OSC, "")
+  .replace(ESCAPES, "");
+
+/** What came after the last `up` mark (the CLI's readyMark) in `output`: a question above its prompt was answered. */
+const afterLastMark = (output: string, up?: RegExp): string => {
+  const marks = up ? [...output.matchAll(new RegExp(up.source, `${up.flags.replace("g", "")}g`))] : [];
+  const last = marks[marks.length - 1];
+  return last ? output.slice(last.index + last[0].length) : output;
+};
+
+/**
+ * Whether a session's latest output (`output`, its tail) stands at a start question (startQuestion) with no prompt
+ * (`up`) drawn under it: what typeWhenSettled holds a first prompt for, and BotScheduler a run or message.
+ */
+export const asksAtStart = (output: string, up?: RegExp): boolean => startQuestion.test(plainText(afterLastMark(output, up)));
+
+/**
+ * Claude's and Codex's question whether to trust a folder new to them ("Do you trust the files in this folder?",
+ * "Quick safety check: Is this a project you created or one you trust?", "Do you trust the contents of this
+ * directory?", "you may wish to allow Codex to work in this folder"), its words wrapped anywhere on a narrow pane.
+ * None of their other start questions (an API key, skipped checks).
+ */
+const trustQuestion = /trust\s+the\s+files\s+in\s+this\s+folder|a\s+project\s+you\s+created\s+or\s+one\s+you\s+trust|trust\s+the\s+contents\s+of\s+this\s+directory|may\s+wish\s+to\s+allow\s+Codex/gi;
+/** Another start question drawn after the trust one: never answered as it. */
+const otherQuestion = /Do\s+you\s+want|I\s+accept|Trust\s+all/i;
+/** The cursor's row of a menu: Claude's "❯" (">" as phone/menu.ts reads it too), Codex's "›". */
+const cursorAt = /^\s*[❯›>]\s*\S/;
+const yesRow = /^\s*(?:[❯›>]\s*)?(?:(\d)\.\s*)?Yes\b/;
+
+/**
+ * The key that takes a folder-trust question (trustQuestion) on screen toward its yes, read from what follows the
+ * last time that question was drawn: Enter with the cursor on its "Yes" row, the digit of a numbered "Yes" elsewhere,
+ * else an arrow to the "Yes" row next to the cursor (Claude's unnumbered picker opens on "No, exit"). Nothing where
+ * no trust question was drawn, or another question was drawn after it.
+ */
+export function trustKey(screen: string): string | undefined {
+  const text = plainText(screen);
+  const asked = [...text.matchAll(trustQuestion)].at(-1);
+  if (!asked) return undefined;
+  const after = text.slice(asked.index + asked[0].length);
+  if (otherQuestion.test(after)) return undefined;
+  const rows = after.split(/\r?\n|\r/).filter((row) => row.trim() !== "");
+  const yes = rows.findLastIndex((row) => yesRow.test(row));
+  if (yes < 0) return undefined;
+  const cursor = rows.findLastIndex((row) => cursorAt.test(row));
+  if (cursor === yes) return "\r";
+  const digit = yesRow.exec(rows[yes]!)?.[1];
+  if (digit) return digit;
+  if (cursor < 0 || Math.abs(yes - cursor) !== 1) return undefined;
+  return yes > cursor ? "\x1b[B" : "\x1b[A";
+}
+
+/**
+ * Answers a bot's new session's folder-trust question (trustKey) itself, and no other: whoever made the bot chose its
+ * folder. At each quiet it reads what came; once it has moved the cursor (an arrow, or a digit that only moved it),
+ * Enter goes once what came since shows the cursor on the yes: the question drawn again with it there, or, after an
+ * arrow, only the cursor's cells drawn again (a terminal redraws only what changed), with no "No" and no other question
+ * among them. One move and one Enter at most. Done at that Enter, when the AI's prompt is up (`up`), the session
+ * closes, or after two minutes. Main has no drawn screen of its own (screens keeps bytes), so it reads the bytes.
+ */
+export function answerTrust(session: Pick<Session, "on" | "off" | "write">, up?: RegExp, quietMs = 500): void {
+  let seen = "";
+  let moved: "arrow" | "digit" | undefined;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const stop = () => {
+    clearTimeout(timer);
+    clearTimeout(cap);
+    session.off("data", onData);
+    session.off("state", onState);
+  };
+  const cap = setTimeout(stop, 120_000);
+  const onData = (chunk?: Buffer | string) => {
+    seen = (seen + String(chunk ?? "")).slice(-8000);
+    clearTimeout(timer);
+    timer = setTimeout(() => {
+      if (up?.test(seen)) return stop();
+      const key = trustKey(seen);
+      if (moved === undefined) {
+        if (key === undefined) return;
+        session.write(key);
+        if (key === "\r") return stop();
+        moved = /^\d$/.test(key) ? "digit" : "arrow";
+        seen = "";
+        return;
+      }
+      const text = plainText(seen);
+      const cells = moved === "arrow" && [...text.matchAll(trustQuestion)].length === 0 && /[❯›>]/.test(text)
+        && !/[❯›>]\s*(?:\d\.\s*)?No\b/.test(text) && !otherQuestion.test(text);
+      if (key !== "\r" && !cells) return;
+      session.write("\r");
+      stop();
+    }, quietMs);
+  };
+  const onState = (state: SessionState) => { if (state.kind === "closed") stop(); };
+  session.on("data", onData);
+  session.on("state", onState);
+}
 
 /** The quiet that will do once the CLI has said its prompt takes words: what it draws with that, landed. */
 const UP_QUIET_MS = 400;
@@ -764,9 +892,7 @@ export function typeWhenSettled(
       seen = (seen + String(chunk ?? "")).slice(-8000);
       // Only what follows the AI's prompt can be asking now: a start question has no prompt under it (Claude's
       // question screens draw no footer, Codex says idle only at its prompt). Above it is a resumed talk redrawn.
-      const marks = up ? [...seen.matchAll(new RegExp(up.source, `${up.flags.replace("g", "")}g`))] : [];
-      const last = marks[marks.length - 1];
-      if (last) seen = seen.slice(last.index + last[0].length);
+      seen = afterLastMark(seen, up);
     }
     if (up && !isUp) {
       const recent = tail + String(chunk ?? "");
@@ -774,7 +900,7 @@ export function typeWhenSettled(
       tail = recent.slice(-200);
     }
     timer = setTimeout(function settled() {
-      const asking = holdWhile?.test(seen.replace(/\x1b\[[0-9;?]*[ -/]*[@-~]/g, ""));
+      const asking = holdWhile?.test(plainText(seen));
       seen = "";
       if (asking) {
         if (held) {

@@ -2,6 +2,7 @@ import { router, Stack } from "expo-router";
 import { StatusBar } from "expo-status-bar";
 import { useEffect, useRef } from "react";
 import { Appearance, AppState } from "react-native";
+import { GestureHandlerRootView } from "react-native-gesture-handler";
 
 import { ConnectionProvider, useConnection } from "@/connection";
 import { t } from "@/i18n";
@@ -39,32 +40,37 @@ function ToSignInWhenSignedOut() {
 export default function Layout() {
   const { c } = useTheme();
   return (
-    <ConnectionProvider>
-      <ToSignInWhenSignedOut />
-      <StatusBar style="auto" />
-      <Stack
-        screenOptions={{
-          headerStyle: { backgroundColor: c.bg },
-          headerTintColor: c.text,
-          headerTitleStyle: font.bold,
-          headerShadowVisible: false,
-          contentStyle: { backgroundColor: c.bg },
-        }}
-      >
-        <Stack.Screen name="index" options={{ title: "Lepons" }} />
-        {/* Its title is the back button on screens pushed over the tabs (else the group name, "(tabs)"). */}
-        <Stack.Screen name="(tabs)" options={{ headerShown: false, title: t.back }} />
-        <Stack.Screen name="pair" options={{ title: t.pairStart }} />
-        <Stack.Screen name="login" options={{ title: t.login }} />
-        <Stack.Screen name="settings" options={{ title: t.settings }} />
-        <Stack.Screen name="accounts" options={{ title: t.accounts }} />
-        <Stack.Screen name="pcs" options={{ title: t.pcSwitch, presentation: "modal" }} />
-        <Stack.Screen name="licenses" options={{ title: t.licenses }} />
-        <Stack.Screen name="session/[id]" options={{ title: "", headerShown: false }} />
-        <Stack.Screen name="bot/[id]" options={{ title: "", headerShown: false }} />
-        <Stack.Screen name="bot/new" options={{ title: t.botNewTitle }} />
-        <Stack.Screen name="doc" options={{ title: t.docs }} />
-      </Stack>
-    </ConnectionProvider>
+    // The gesture handler's root: the 봇 tab's empty group leans with a drag (bot-group.tsx).
+    <GestureHandlerRootView style={{ flex: 1 }}>
+      <ConnectionProvider>
+        <ToSignInWhenSignedOut />
+        <StatusBar style="auto" />
+        <Stack
+          screenOptions={{
+            headerStyle: { backgroundColor: c.bg },
+            headerTintColor: c.text,
+            headerTitleStyle: font.bold,
+            headerShadowVisible: false,
+            contentStyle: { backgroundColor: c.bg },
+          }}
+        >
+          <Stack.Screen name="index" options={{ title: "Lepons" }} />
+          {/* Its title is the back button on screens pushed over the tabs (else the group name, "(tabs)"). */}
+          <Stack.Screen name="(tabs)" options={{ headerShown: false, title: t.back }} />
+          <Stack.Screen name="pair" options={{ title: t.pairStart }} />
+          <Stack.Screen name="login" options={{ title: t.login }} />
+          <Stack.Screen name="settings" options={{ title: t.settings }} />
+          <Stack.Screen name="accounts" options={{ title: t.accounts }} />
+          <Stack.Screen name="pcs" options={{ title: t.pcSwitch, presentation: "modal" }} />
+          <Stack.Screen name="licenses" options={{ title: t.licenses }} />
+          <Stack.Screen name="session/[id]" options={{ title: "", headerShown: false }} />
+          {/* The 봇 tab's list and a bot's info: sheets over the chat they were opened from. */}
+          <Stack.Screen name="bot/list" options={{ title: t.botsList, headerShown: false, presentation: "formSheet", sheetAllowedDetents: [0.75, 1], sheetGrabberVisible: true, sheetCornerRadius: 22, contentStyle: { backgroundColor: c.bg } }} />
+          <Stack.Screen name="bot/[id]" options={{ title: "", headerShown: false, presentation: "formSheet", sheetAllowedDetents: [0.75, 1], sheetGrabberVisible: true, sheetCornerRadius: 22, contentStyle: { backgroundColor: c.bg } }} />
+          <Stack.Screen name="bot/new" options={{ title: t.botNewTitle }} />
+          <Stack.Screen name="doc" options={{ title: t.docs }} />
+        </Stack>
+      </ConnectionProvider>
+    </GestureHandlerRootView>
   );
 }

@@ -5,7 +5,7 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-import { accountAfterLogin, accountBack, accountLines, accountTrouble, pastDrop, lastLogin, limitMark, loginEmail, loginEmailScript, ownScreenLine, claudeOrder, claudeReadings, usageWindows, DEFAULT_LOGIN, firstReady, isLoginAccount, limitUntil, loginDir, loginDirScript, moveAccount, nextAccount, spentNow, tokenDaysLeft } from "./claude-accounts.ts";
+import { accountTopPlan, pinRead, pinStored, accountAfterLogin, accountsToSkip, fullUntil, accountBack, accountLines, accountTrouble, pastDrop, lastLogin, limitMark, loginEmail, loginEmailScript, ownScreenLine, claudeOrder, claudeReadings, usageWindows, readingsSince, DEFAULT_LOGIN, firstReady, fullByReading, isLoginAccount, limitUntil, loginDir, loginDirScript, moveAccount, nextAccount, pinnedStart, spentNow, startAccount, tokenDaysLeft } from "./claude-accounts.ts";
 import { limitOnScreen } from "../phone/push.ts";
 
 test("the order keeps what was set, drops removed tokens and adds new ones last, the PC's login always in it", () => {
@@ -40,10 +40,56 @@ test("a new session starts with the first account not at its limit; all spent, t
 
 test("a limit holds until its full window resets, else five hours", () => {
   const now = 1_000_000_000;
-  const reading = { fiveHour: { usedPercent: 100, resetsAt: now / 1000 + 600 }, week: { usedPercent: 96, resetsAt: now / 1000 + 9000 } };
+  const reading = { fiveHour: { usedPercent: 100, resetsAt: now / 1000 + 600 }, week: { usedPercent: 97, resetsAt: now / 1000 + 9000 } };
   assert.equal(limitUntil(reading, now), now + 9_000_000, "the later of two full windows");
   assert.equal(limitUntil({ fiveHour: { usedPercent: 40, resetsAt: now / 1000 + 600 } }, now), now + 5 * 3_600_000, "no full window: five hours");
   assert.equal(limitUntil(undefined, now), now + 5 * 3_600_000);
+});
+
+test("an account whose own reading has a window at its limit, not yet reset, counts as spent", () => {
+  const now = 1_000_000_000;
+  const later = now / 1000 + 3600;
+  const full = fullByReading({
+    pro: { fiveHour: { usedPercent: 10, resetsAt: later }, week: { usedPercent: 99, resetsAt: later } },
+    five: { fiveHour: { usedPercent: 95, resetsAt: later } },
+    week96: { fiveHour: { usedPercent: 10, resetsAt: later }, week: { usedPercent: 96, resetsAt: later } },
+    week97: { week: { usedPercent: 97, resetsAt: later } },
+    fine: { fiveHour: { usedPercent: 94, resetsAt: later }, week: { usedPercent: 50, resetsAt: later } },
+    reset: { week: { usedPercent: 100, resetsAt: now / 1000 - 1 } },
+    noTime: { week: { usedPercent: 100 } },
+  }, now);
+  assert.deepEqual([...full].sort(), ["five", "pro", "week97"], "7d counts from 97%, 5h from 95%");
+  assert.deepEqual([...fullByReading(undefined, now)], []);
+  // Owner's case: Pro first, its 7d full and 5h back; a new session goes to the next.
+  assert.equal(firstReady(["pro", "a"], new Set([...spentNow({}, now), ...full])), "a");
+});
+
+test("an account taken off its limit by hand is not skipped on a reading from before, only on one after", () => {
+  const now = 1_000_000_000;
+  const later = now / 1000 + 3600;
+  const stale = { pro: { at: now / 1000 - 100, week: { usedPercent: 99, resetsAt: later } } };
+  const back = { pro: now - 50_000 };
+  assert.equal(accountsToSkip("claude", undefined, stale, now).has("pro"), true, "no hand mark: the reading counts");
+  assert.equal(accountsToSkip("claude", undefined, stale, now, back).has("pro"), false, "reading from before the hand mark is ignored");
+  const fresh = { pro: { ...stale.pro, at: now / 1000 } };
+  assert.equal(accountsToSkip("claude", undefined, fresh, now, back).has("pro"), true, "a reading after it counts again");
+  assert.equal(readingsSince(stale, back)?.pro, undefined);
+});
+
+test("설정's top account is main's pick: marks and Claude's readings, never kept, never another AI's", () => {
+  const now = 1_000_000_000;
+  const later = now / 1000 + 3600;
+  const readings = { pro: { fiveHour: { usedPercent: 10, resetsAt: later }, week: { usedPercent: 99, resetsAt: later } } };
+  const order = ["pro", "a", "b"];
+  // Right after launch: no mark, Pro's 7d full by its reading.
+  assert.equal(firstReady(order, accountsToSkip("claude", undefined, readings, now)), "a");
+  assert.equal(firstReady(order, accountsToSkip("claude", { a: now + 1 }, readings, now)), "b", "a mark still counts");
+  // The reading corrected (or reset): Pro is back at once, nothing kept.
+  assert.equal(firstReady(order, accountsToSkip("claude", undefined, readings, later * 1000)), "pro");
+  assert.equal(firstReady(order, accountsToSkip("codex", undefined, readings, now)), "pro", "Codex's one reading is no account's");
+  // The picker shows it at its limit until the full window resets; nothing for one not full.
+  assert.equal(fullUntil(readings.pro, now), later * 1000);
+  assert.equal(fullUntil({ week: { usedPercent: 50, resetsAt: later } }, now), undefined);
 });
 
 test("a token's days left count down from a year after it went in", () => {
@@ -217,4 +263,71 @@ test("a PC prints a config folder's sign-in e-mail and nothing else of the file"
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
+});
+
+test("a bot's own account starts its session while it is in the order; else the first ready, as any session", () => {
+  const order = ["", "login-a", "tok-b"];
+  assert.equal(startAccount(order, new Set(), "tok-b"), "tok-b");
+  assert.equal(startAccount(order, new Set(), ""), "", "the PC's own login is an account too");
+  assert.equal(startAccount(order, new Set([""]), "gone"), "login-a");
+  assert.equal(startAccount(order, new Set([""])), "login-a");
+});
+
+test("a folder's pinned account starts its AI while it is in the order and not spent; else the usual order", () => {
+  const order = ["", "login-a", "tok-b"];
+  assert.equal(startAccount(order, new Set(), pinnedStart("tok-b", order, new Set())), "tok-b", "the pick beats the top of the order");
+  assert.equal(startAccount(order, new Set(["tok-b"]), pinnedStart("tok-b", order, new Set(["tok-b"]))), "", "spent: the order applies");
+  assert.equal(pinnedStart("gone", order, new Set()), undefined, "removed from the order");
+  assert.equal(pinnedStart(undefined, order, new Set()), undefined);
+});
+
+test("a pinned session is offered its pin wherever it stands in the order, never the top, and nothing once on it", () => {
+  const order = ["personal", "company", "tok"];
+  // Pinned to "tok", moved by a limit up to "company": the pin is below it, still the way back.
+  assert.equal(accountBack(order, { tok: 1000 }, "tok", "company", 500, true), "waiting");
+  assert.equal(accountBack(order, {}, "tok", "company", 1500, true), "back");
+  assert.equal(accountBack(order, {}, "tok", "tok", 1500, true), undefined, "on its pin: no offer to the top account");
+});
+
+test("the account menu's move: a pick pins (even the PC's own login), release goes to the first ready, no pick goes to the pin", () => {
+  const order = ["", "tok"];
+  const none = new Set<string>();
+  assert.deepEqual(accountTopPlan(order, none, undefined, { pick: "" }), { top: "", picked: "", pin: "" }, "the PC's own login is a pick like any");
+  assert.deepEqual(accountTopPlan(order, none, undefined, { pick: "tok" }), { top: "tok", picked: "tok", pin: "tok" });
+  assert.equal(accountTopPlan(order, none, "", { pick: "tok" }).pin, "tok", "a newer pick replaces the pin");
+  assert.deepEqual(accountTopPlan(order, none, "tok", { unpin: true }), { top: "", pin: null }, "release: the order's first, the pin let go");
+  assert.deepEqual(accountTopPlan(order, new Set([""]), "tok", { unpin: true }), { top: "tok", pin: null }, "release: the first not spent");
+  assert.deepEqual(accountTopPlan(order, none, "tok", {}), { top: "tok" }, "no pick: back to the pin, not the top");
+  assert.deepEqual(accountTopPlan(order, none, "", {}), { top: "" }, "pinned to the PC's own login");
+  assert.deepEqual(accountTopPlan(order, new Set(["tok"]), "tok", {}), { top: "" }, "pin spent: the usual order");
+  assert.deepEqual(accountTopPlan(order, none, undefined, {}), { top: "" }, "no pin: the top, as before");
+  assert.deepEqual(accountTopPlan(order, none, "tok", { pick: "gone" }), { top: "tok" }, "a pick not in the order is no pick");
+});
+
+test("a pin full only by its reading (no mark) is still waiting, and back once the reading is no longer full", () => {
+  const order = ["", "tok"];
+  const now = 1000;
+  const full = { fiveHour: { usedPercent: 99, resetsAt: 2000 } };
+  const until = fullUntil(full, now * 1000);
+  assert.equal(until, 2_000_000);
+  assert.equal(accountBack(order, {}, "tok", "", now * 1000, true, until), "waiting", "no mark, full by reading");
+  assert.equal(accountBack(order, {}, "tok", "", now * 1000, true, fullUntil({ fiveHour: { usedPercent: 10, resetsAt: 2000 } }, now * 1000)), "back");
+  assert.equal(accountBack(order, {}, "tok", "", 3_000_000, true, until), "back", "its window has reset");
+});
+
+test("a pin is kept as '=' + id, the PC's own login included; an older bare id still reads", () => {
+  assert.equal(pinRead(pinStored("")), "");
+  assert.equal(pinRead(pinStored("tok")), "tok");
+  assert.equal(pinRead("login-a"), "login-a", "the older form");
+  assert.equal(pinRead(undefined), undefined);
+  assert.equal(pinRead(""), undefined, "nothing kept");
+});
+
+test("after an app restart a start uses the pin (the PC's own login too) while it is ready", () => {
+  const order = ["tok", "", "login-a"];
+  const start = (pin: string | undefined, spent: string[]) => startAccount(order, new Set(spent), pinnedStart(pinRead(pin), order, new Set(spent)));
+  assert.equal(start(pinStored(""), []), "", "pinned to the PC's own login, not the top");
+  assert.equal(start(pinStored("login-a"), []), "login-a");
+  assert.equal(start(pinStored("login-a"), ["login-a"]), "tok", "spent: the usual order");
+  assert.equal(start(undefined, []), "tok");
 });

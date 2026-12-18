@@ -17,8 +17,8 @@ export type SavedWeb = { nodeId: string; url: string };
 export type SavedTab = { kind: "session"; key: string } | { kind: "file"; file: SavedFile } | { kind: "changes"; changes: SavedChanges }
   | { kind: "web"; web: SavedWeb };
 export type SavedPane =
-  | { kind: "leaf"; id: string; project: string | null; tabs: SavedTab[]; active: number }
-  | { kind: "split"; id: string; direction: "row" | "column"; children: SavedPane[]; sizes: number[] };
+  | { kind: "leaf"; id: string; project: string | null; tabs: SavedTab[]; active: number; grid?: true }
+  | { kind: "split"; id: string; direction: "row" | "column"; children: SavedPane[]; sizes: number[]; grid?: true };
 
 export interface SavedLayout {
   version: 2;
@@ -37,7 +37,7 @@ export function layoutOf(tree: SavedPane, executors: Record<string, string>, ope
   const strip = (pane: SavedPane): SavedPane =>
     pane.kind === "split"
       ? { ...pane, children: pane.children.map(strip) }
-      : { kind: "leaf", id: pane.id, project: pane.project, active: pane.active,
+      : { kind: "leaf", id: pane.id, project: pane.project, active: pane.active, ...(pane.grid ? { grid: true } : {}),
           tabs: pane.tabs.map((tab): SavedTab => tab.kind === "session" ? { kind: "session", key: tab.key }
             : tab.kind === "file" ? { kind: "file", file: { nodeId: tab.file.nodeId, path: tab.file.path, name: tab.file.name } }
             : tab.kind === "changes" ? { kind: "changes", changes: { nodeId: tab.changes.nodeId, repoId: tab.changes.repoId } }
@@ -94,13 +94,14 @@ export function readLayout(text: string, fileProject: (nodeId: string, path: str
         const parts = children.map(pane);
         if (parts.length < 2 || sizes.length !== parts.length || !sizes.every((size) => typeof size === "number")) return null;
         if (parts.some((part) => part === null)) return null;
-        return { kind: "split", id: value.id, direction, children: parts as SavedPane[], sizes: sizes as number[] };
+        return { kind: "split", id: value.id, direction, children: parts as SavedPane[], sizes: sizes as number[], ...(value.grid === true ? { grid: true } : {}) };
       }
       if (value.kind !== "leaf") return null;
       if (raw.version === 2) {
         if (!Array.isArray(value.tabs) || typeof value.active !== "number") return null;
         const tabs = value.tabs.filter(isTab);
-        return leaf(value.id, typeof value.project === "string" ? value.project : null, tabs, Math.min(Math.max(value.active, 0), Math.max(tabs.length - 1, 0)));
+        const read = leaf(value.id, typeof value.project === "string" ? value.project : null, tabs, Math.min(Math.max(value.active, 0), Math.max(tabs.length - 1, 0)));
+        return value.grid === true ? { ...read, grid: true } : read;
       }
       const key = typeof value.sessionKey === "string" ? value.sessionKey : null;
       const file = isFile(value.file) ? { nodeId: value.file.nodeId, path: value.file.path, name: value.file.name } : undefined;

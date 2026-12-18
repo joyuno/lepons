@@ -1,12 +1,13 @@
 import { execFile } from "node:child_process";
 
-import { launcherArgs } from "./allow-ssh.ts";
+import { encodeCommand, launcherArgs } from "./allow-ssh.ts";
 
 // Whether closing the lid leaves this PC awake, read from and written to the OS itself, so a PC set up
 // that way by hand shows as on and turning it off really puts the lid back to sleep.
 //   Windows: the lid-close action (LIDACTION), plugged in and on battery; 0 is "do nothing", 1 is sleep.
 //   macOS:   `pmset disablesleep`, which keeps it awake lid closed too; it needs the admin password.
-// undefined: no lid (a desktop) or an OS this does not cover.
+// undefined: no lid (a desktop) or an OS this does not cover. A read that fails throws, so the caller can
+// tell "no lid" from "could not tell".
 
 const run = (file: string, args: string[], timeout = 15_000) =>
   new Promise<{ code: number; out: string }>((resolve) => {
@@ -47,33 +48,59 @@ export const windowsOffValues = (saved: [number, number] | undefined): [number, 
 /** Where the lid actions from before on was turned on are kept between runs. */
 export interface LidMemory { get(): [number, number] | undefined; set(values: [number, number] | undefined): void }
 
+/**
+ * Windows' own "is there a lid" flag: SYSTEM_POWER_CAPABILITIES.LidPresent, the BOOLEAN at byte 2
+ * (PowerButtonPresent, SleepButtonPresent, LidPresent, ...; 76 bytes in all), read with
+ * CallNtPowerInformation(SystemPowerCapabilities = 4). Prints "<NTSTATUS> <LidPresent>".
+ * Constrained Language Mode (locked-down work PCs) blocks Add-Type: there it prints "clm <battery count>".
+ */
+export const windowsLidScript = `if ($ExecutionContext.SessionState.LanguageMode -ne 'FullLanguage') { "clm $((Get-CimInstance Win32_Battery | Measure-Object).Count)"; exit }
+$ProgressPreference = 'SilentlyContinue'
+$t = Add-Type -Name Caps -Namespace LeponsLid -PassThru -MemberDefinition '[DllImport("powrprof.dll")] public static extern uint CallNtPowerInformation(int level, System.IntPtr input, uint inputLength, byte[] output, uint outputLength);'
+$b = New-Object byte[] 76
+"$($t::CallNtPowerInformation(4, [IntPtr]::Zero, 0, $b, 76)) $($b[2])"`;
+
+/** `0 1` has a lid, `0 0` has none; a non-zero status or anything else is unread. */
+export function windowsLidPresent(out: string): boolean | undefined {
+  // ponytail: under Constrained Language Mode a battery stands in for a lid, so a desktop on a USB UPS
+  // reads as a laptop; reading LidPresent there needs a signed helper exe instead of Add-Type.
+  const clm = /^clm (\d+)\s*$/m.exec(out);
+  if (clm) return clm[1] !== "0";
+  const match = /^(\d+) (\d+)\s*$/m.exec(out);
+  return match && match[1] === "0" ? match[2] !== "0" : undefined;
+}
+
+const unread = (): never => { throw new Error("unread"); };
+
 let hasLid: Promise<boolean> | undefined;
 const lidPresent = (): Promise<boolean> => {
   hasLid ??= (process.platform === "win32"
-    // A battery stands in for a lid: Windows has no direct "is there a lid" query.
-    ? run("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command", "(Get-CimInstance Win32_Battery | Measure-Object).Count"])
-      .then((r) => { if (r.code !== 0) throw new Error("unread"); return Number(r.out.trim()) > 0; })
+    ? run("powershell.exe", ["-NoProfile", "-NonInteractive", "-EncodedCommand", encodeCommand(windowsLidScript)])
+      .then((r) => (r.code === 0 ? windowsLidPresent(r.out) : undefined) ?? unread())
     : process.platform === "darwin"
-      ? run("/usr/sbin/ioreg", ["-r", "-k", "AppleClamshellState", "-d", "1"]).then((r) => { if (r.code !== 0) throw new Error("unread"); return r.out.includes("AppleClamshellState"); })
+      ? run("/usr/sbin/ioreg", ["-r", "-k", "AppleClamshellState", "-d", "1"]).then((r) => { if (r.code !== 0) unread(); return r.out.includes("AppleClamshellState"); })
       : Promise.resolve(false));
   // A failed or timed-out read (a slow first PowerShell) is asked again next time, not kept.
-  return hasLid.catch(() => { hasLid = undefined; return false; });
+  return hasLid.catch((error: unknown) => { hasLid = undefined; throw error; });
 };
 
 const readWindows = async () => windowsLidValues((await run("powercfg.exe", ["/q", "SCHEME_CURRENT", "SUB_BUTTONS", "LIDACTION"])).out);
 
+/** Throws when the OS could not be read, so a failed read is never taken for "no lid". */
 export async function readLidAwake(): Promise<boolean | undefined> {
   if (!(await lidPresent())) return undefined;
-  if (process.platform === "win32") { const values = await readWindows(); return values && values[0] === 0 && values[1] === 0; }
-  return macLidAwake((await run("/usr/bin/pmset", ["-g"])).out);
+  if (process.platform === "win32") { const values = (await readWindows()) ?? unread(); return values[0] === 0 && values[1] === 0; }
+  const r = await run("/usr/bin/pmset", ["-g"]);
+  if (r.code !== 0) unread();
+  return macLidAwake(r.out);
 }
 
 /** Sets it, asking for admin rights only where the OS wants them (a declined prompt changes nothing), and returns what the OS now says. */
 export async function setLidAwake(on: boolean, memory: LidMemory): Promise<boolean | undefined> {
   if (!(await lidPresent())) return undefined;
+  let set = false; // the OS took the change, so a failed final read can still answer
   if (process.platform === "win32") {
-    const before = await readWindows();
-    if (!before) return undefined;
+    const before = (await readWindows()) ?? unread();
     const [ac, dc] = on ? [0, 0] : windowsOffValues(memory.get());
     let failed = false;
     for (const args of windowsLidCommands(ac, dc)) if ((await run("powercfg.exe", args)).code !== 0) { failed = true; break; }
@@ -81,6 +108,7 @@ export async function setLidAwake(on: boolean, memory: LidMemory): Promise<boole
     if (failed) await run("powershell.exe", launcherArgs(windowsLidCommands(ac, dc).map((args) => `powercfg.exe ${args.join(" ")}`).join("; ")), 120_000);
     const after = await readWindows();
     if (after?.[0] === ac && after[1] === dc) {
+      set = true;
       if (on && !(before[0] === 0 && before[1] === 0)) memory.set(before);
       if (!on) memory.set(undefined);
     } else if (failed) {
@@ -89,7 +117,7 @@ export async function setLidAwake(on: boolean, memory: LidMemory): Promise<boole
     }
   } else {
     // The OS password dialog; cancelling it is an error here and leaves the setting as it was.
-    await run("/usr/bin/osascript", ["-e", `do shell script "/usr/bin/pmset -a disablesleep ${on ? 1 : 0}" with administrator privileges`], 120_000);
+    set = (await run("/usr/bin/osascript", ["-e", `do shell script "/usr/bin/pmset -a disablesleep ${on ? 1 : 0}" with administrator privileges`], 120_000)).code === 0;
   }
-  return readLidAwake();
+  return readLidAwake().catch((error: unknown) => { if (set) return on; throw error; });
 }

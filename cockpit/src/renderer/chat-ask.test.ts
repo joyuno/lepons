@@ -6,7 +6,9 @@ import { join } from "node:path";
 import { menuFrom } from "../phone/menu.ts";
 import { hookForm, phoneAsk } from "../phone/ask.ts";
 import { answerCard, chatCard, leftOver, PC_KEYS, type CardAction, type ChatCard } from "./chat-ask.ts";
-import { cardFocus } from "./chat-view.ts";
+import { afterMoved, cardAnswering, cardFocus, cardNoteStale, cardPicks, cardTicks, HOOK_MOVE_MS, MOVED_WAIT_MS, movedNote } from "./chat-view.ts";
+import { t } from "../i18n/i18n.ts";
+import { hookChatCard, screenAction, screenInstead } from "./hook-cards.ts";
 
 const captured = (name: string) => readFileSync(join(import.meta.dirname, "..", "phone", "fixtures", name), "utf8").split(/\r?\n/);
 /** As main reads it: the phone's menu off the screen (its tab from `tab`, as litTab would light it), then the card. */
@@ -423,6 +425,160 @@ test("Submit with words still in the card's field: the words go in first, then t
   assert.equal(await answer(t, { do: "ticks", ticked: [2], write: { n: 4, text: "traces too" } }), "ok");
   assert.deepEqual(t.sent, ["down", "down", "down", '"traces too"', "up", "2", "down", "down", "enter"]);
   assert.equal(s.done, "2,4");
+});
+
+test("1 and 2 ticked on the card, then 직접 입력 opened and written: the card's redraws keep 1 and 2, and both ways of sending give 1, 2 and the words", async () => {
+  // Seen on Claude 2.1.348 through the chat view's own card: opening 직접 입력 (and the field's send) drew the card again
+  // from the screen, whose boxes are still empty -- 1 and 2 were gone, and only the words were answered.
+  for (const how of ["submit", "field then submit"] as const) {
+    const s = { cursor: 1 as number | "submit", ticks: new Set<number>(), typed: "", done: undefined as string | undefined };
+    const order: Array<number | "submit"> = [1, 2, 3, 4, "submit"];
+    const t = terminal(() => {
+      if (s.done !== undefined) return ["● Answered", "", "> ", "  ? for shortcuts"];
+      return s.typed === "traces too" ? redrawn345("claude-345-ask-multi-typed.txt", s.cursor, s.ticks) : redrawn345("claude-345-ask-multi.txt", s.cursor, s.ticks);
+    }, (data) => {
+      if (s.cursor === 4 && !data.startsWith("\x1b") && data !== "\r") {
+        s.typed += data;
+        s.ticks.add(4);
+      } else if (/^[1-4]$/.test(data)) s.ticks.has(Number(data)) ? s.ticks.delete(Number(data)) : s.ticks.add(Number(data));
+      else if (data === PC_KEYS.down) s.cursor = order[order.indexOf(s.cursor) + 1] ?? s.cursor;
+      else if (data === PC_KEYS.up) s.cursor = order[order.indexOf(s.cursor) - 1] ?? s.cursor;
+      else if (data === "\r" && s.cursor === "submit") s.done = [...s.ticks].sort().join(",");
+    });
+    // The card's clicks on 1 and 2 (no key goes yet), then the card drawn again as 직접 입력 opens: the same screen.
+    const picked = new Map<number, boolean>();
+    for (const n of [1, 2]) picked.set(n, !cardTicks(t.io.read()!, picked).has(n));
+    assert.deepEqual([...cardTicks(t.io.read()!, picked)], [1, 2], `${how}: kept over the redraw`);
+    if (how === "submit") {
+      assert.equal(await answer(t, { do: "ticks", ticked: [...cardTicks(t.io.read()!, picked)], write: { n: 4, text: "traces too" } }), "ok");
+    } else {
+      assert.equal(await answer(t, { do: "write", n: 4, text: "traces too" }), "ok");
+      // Drawn again from the screen, whose typed row is ticked now: the card's 1 and 2 still over it.
+      assert.deepEqual([...cardTicks(t.io.read()!, picked)].sort(), [1, 2, 4], `${how}: the typed row joins them`);
+      assert.equal(await answer(t, { do: "ticks", ticked: [...cardTicks(t.io.read()!, picked)] }), "ok");
+    }
+    assert.equal(s.done, "1,2,4", how);
+  }
+  // What the card keeps them in: the same across a redraw of the question (another cursor, the words typed: another id),
+  // gone with the card, so the same question asked again (answered in the terminal, Esc) never sends the old boxes.
+  const drawn = cardOf(captured("claude-345-ask-multi.txt"))!;
+  const typed = cardOf(captured("claude-345-ask-multi-typed.txt"))!;
+  assert.notEqual(drawn.id, typed.id);
+  const kept = cardPicks(undefined, drawn)!;
+  kept.picked.set(1, true).set(2, true);
+  assert.equal(cardPicks(kept, typed), kept, "a redraw of the same question keeps them");
+  assert.equal(cardPicks(kept, undefined), undefined, "the card gone: none");
+  assert.deepEqual([...cardPicks(cardPicks(kept, undefined), drawn)!.picked], [], "asked again: from its own boxes");
+  const hook = { id: '["hook","h1",0,{}]', kind: "hook" as const, question: "Q?", options: [] };
+  const step = cardPicks(undefined, hook)!;
+  assert.notEqual(cardPicks(step, { ...hook, id: '["hook","h1",1,{}]' }), step, "a hook card's next step is another question");
+  // A box unticked on the card stays so over a screen that has it ticked.
+  const screenTicked = { id: "x", kind: "menu" as const, options: [{ n: 1, label: "A", checked: true }, { n: 2, label: "B", checked: true }] };
+  assert.deepEqual([...cardTicks(screenTicked, new Map([[1, false]]))], [2]);
+});
+
+test("a hook card pressed after its hook was let go: the same question, asked in the terminal now, gets 1, 2 and the 직접 입력 words by keys", async () => {
+  // Main lets a held question go when the window loses focus or the PC sits idle (hook-holds.ts); the card drawn for the
+  // hook was then pressed into nothing: "질문이 바뀌어서 아무것도 보내지 않았어요", and only the terminal could answer.
+  const hook = hookChatCard({ kind: "ask", id: "h1", session: "s", questions: [{ header: "Extras", question: "Which extras do you want?", multiSelect: true, options: [{ label: "Logs", description: "Add logging support" }, { label: "Metrics", description: "Add metrics collection" }, { label: "Alerts", description: "Add alerting rules" }] }] });
+  const pressed: CardAction = { do: "ticks", ticked: [1, 2], write: { n: 4, text: "traces too" } };
+  const s = { cursor: 1 as number | "submit", ticks: new Set<number>(), typed: "", done: undefined as string | undefined };
+  const order: Array<number | "submit"> = [1, 2, 3, 4, "submit"];
+  const t = terminal(() => {
+    if (s.done !== undefined) return ["● Answered", "", "> ", "  ? for shortcuts"];
+    return s.typed === "traces too" ? redrawn345("claude-345-ask-multi-typed.txt", s.cursor, s.ticks) : redrawn345("claude-345-ask-multi.txt", s.cursor, s.ticks);
+  }, (data) => {
+    if (s.cursor === 4 && !data.startsWith("\x1b") && data !== "\r") {
+      s.typed += data;
+      s.ticks.add(4);
+    } else if (/^[1-4]$/.test(data)) s.ticks.has(Number(data)) ? s.ticks.delete(Number(data)) : s.ticks.add(Number(data));
+    else if (data === PC_KEYS.down) s.cursor = order[order.indexOf(s.cursor) + 1] ?? s.cursor;
+    else if (data === PC_KEYS.up) s.cursor = order[order.indexOf(s.cursor) - 1] ?? s.cursor;
+    else if (data === "\r" && s.cursor === "submit") s.done = [...s.ticks].sort().join(",");
+  });
+  const screen = t.io.read()!;
+  const todo = screenAction(hook, screen, pressed);
+  assert.deepEqual(todo, { do: "ticks", ticked: [1, 2], write: { n: 4, text: "traces too" } });
+  assert.equal(await answerCard(t.io, screen, todo!), "ok");
+  assert.equal(s.done, "1,2,4", "Logs, Metrics and the words");
+  // Nothing asks on the screen, or another question does: nothing is typed ("moved", as before).
+  assert.equal(screenAction(hook, undefined, pressed), undefined);
+  assert.equal(screenAction(hook, cardOf(captured("claude-345-ask-set.txt"), 1), pressed), undefined);
+  assert.equal(screenAction(hook, { ...screen, options: screen.options.map((option) => (option.n === 2 ? { ...option, label: "Traces" } : option)) }, pressed), undefined, "other options");
+  // The card's other presses: a lone 직접 입력, "Chat about this" (2.1.345 draws none there).
+  assert.deepEqual(screenAction(hook, screen, { do: "write", n: 4, text: "x" }), { do: "write", n: 4, text: "x" });
+  assert.equal(screenAction(hook, screen, { do: "pick", n: 5 }), undefined);
+  // Pressed before Claude has drawn it: a frame with no card, then another menu, then the question -- each read again,
+  // up to 2 s; a permission's card (no 직접 입력 row) waits for nothing.
+  const reads = [undefined, cardOf(captured("claude-345-ask-set.txt"), 1), screen];
+  const waits: number[] = [];
+  let read = 0;
+  assert.deepEqual(await screenInstead(hook, pressed, () => reads[Math.min(read++, 2)], async (ms) => void waits.push(ms)), [screen, todo]);
+  assert.deepEqual(waits, [100, 100]);
+  waits.length = 0;
+  assert.equal(await screenInstead(hook, pressed, () => undefined, async (ms) => void waits.push(ms)), undefined);
+  assert.equal(waits.length, 20, "2 s, then none");
+  const perm = hookChatCard({ kind: "permission", id: "p1", session: "s", tool: "Bash", target: "ls" });
+  assert.equal(await screenInstead(perm, { do: "pick", n: 1 }, () => assert.fail("read for a permission"), () => assert.fail("waited for a permission")), undefined);
+  // The card redrawn for the screen's question (Claude draws it 0.6 s after the let-go): the hook card's 1 and 2 go on
+  // to it -- they were dropped, and only the words answered. Not past HOOK_MOVE_MS, nor to another question.
+  const onHook = cardPicks(undefined, hook, 0)!;
+  onHook.picked.set(1, true).set(2, true);
+  const gone = cardPicks(onHook, undefined, 400);
+  assert.deepEqual([...cardTicks(screen, cardPicks(gone, screen, 1000)!.picked)], [1, 2]);
+  assert.deepEqual([...cardPicks(gone, screen, 400 + HOOK_MOVE_MS + 1)!.picked], []);
+  assert.deepEqual([...cardPicks(gone, cardOf(captured("claude-345-ask-set.txt"), 1), 1000)!.picked], []);
+});
+
+test("a press that went nowhere (\"moved\") draws the question the screen shows now again: the same one keeps its boxes, another starts afresh, none shows the note alone", () => {
+  // The card said only "질문이 바뀌어서 아무것도 보내지 않았어요" and stayed as it was: the way on was the terminal.
+  const drawn = cardOf(captured("claude-345-ask-multi.txt"))!;
+  const kept = cardPicks(undefined, drawn)!;
+  kept.picked.set(1, true).set(2, true);
+  // Drawn again (act -> syncAsk with the shown state forgotten): the same question, its cursor moved -- the boxes stay.
+  const again = cardOf(redrawn345("claude-345-ask-multi.txt", 3))!;
+  assert.notEqual(again.id, drawn.id);
+  assert.deepEqual([...cardTicks(again, cardPicks(kept, again)!.picked)], [1, 2]);
+  assert.equal(movedNote(again), "chat.ask.again");
+  assert.ok(t("chat.ask.again") !== "chat.ask.again" && cardNoteStale(t("chat.ask.again"), true), "its note goes with the card, as the others do");
+  // A set let go at its 2nd question asks again from its 1st: that one, from its own boxes.
+  const hook = hookChatCard({ kind: "ask", id: "h2", session: "s", questions: [{ header: "A", question: "First?", multiSelect: false, options: [{ label: "x" }] }, { header: "Extras", question: "Which extras do you want?", multiSelect: true, options: [{ label: "Logs" }, { label: "Metrics" }, { label: "Alerts" }] }] }, { tab: 1, answers: { "First?": "x" } });
+  const onHook = cardPicks(undefined, hook)!;
+  onHook.picked.set(1, true);
+  const first = cardOf(captured("claude-345-ask-set.txt"), 0)!;
+  assert.deepEqual([...cardPicks(cardPicks(onHook, undefined), first)!.picked], []);
+  assert.equal(movedNote(undefined), "chat.ask.moved", "nothing on the screen: the note alone");
+});
+
+test("after \"moved\" with the screen caught empty (Claude redrawing), the card that comes 0.6 s later carries the note; ChatView.answering is boxes or words on the card on show", () => {
+  // act -> syncAsk at each draw: a draw clears a card's note (cardNoteStale), then afterMoved tells it again.
+  const card = cardOf(captured("claude-345-ask-multi.txt"))!;
+  let note = "";
+  let movedAt: number | undefined = 0;
+  const draw = (ask: ChatCard | undefined, now: number) => {
+    if (cardNoteStale(note, ask !== undefined)) note = "";
+    if (movedAt === undefined) return;
+    const after = afterMoved(movedAt, ask, now);
+    if (after) note = t(after.note);
+    if (!after?.wait) movedAt = undefined;
+  };
+  draw(undefined, 400); // past CARD_GONE_MS, still nothing on the screen
+  assert.equal(note, t("chat.ask.moved"));
+  draw(card, 600); // the question drawn again
+  assert.equal(note, t("chat.ask.again"), "the note survives the card's arrival");
+  assert.equal(movedAt, undefined);
+  draw(card, 3000); // the next change of the card: its note goes, as every card note does
+  assert.equal(note, "");
+  assert.equal(afterMoved(0, card, MOVED_WAIT_MS), undefined, "a card long after is no answer to that press");
+  // answering(): the card on show with a box ticked or its 직접 입력 open; none shown, or only unticked: not.
+  const picks = cardPicks(undefined, card)!;
+  assert.equal(cardAnswering(card, false, picks), false);
+  picks.picked.set(2, false);
+  assert.equal(cardAnswering(card, false, picks), false, "a box unticked again");
+  assert.equal(cardAnswering(card, true, picks), true, "직접 입력 open");
+  picks.picked.set(1, true);
+  assert.equal(cardAnswering(card, false, picks), true);
+  assert.equal(cardAnswering(undefined, true, picks), false, "no card on show");
 });
 
 test("Claude 2.1.345's question set: its tab line (\"Ask  Color √   Size   Ship   Submit\") and its review, a key hint under it and no title (captured)", async () => {

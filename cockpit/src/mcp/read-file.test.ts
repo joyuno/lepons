@@ -16,7 +16,7 @@ writeFileSync(join(root, ".env"), "NAME=app\nAPI_KEY=sk-live-0123456789abcdef012
 const repo: SharedRepo = { wireId: wireRepoId("local", root), label: "api", nodeLabel: "PC", root, salt: "salt", kind: "folder" };
 const catalog: RepoCatalog = { list: () => [repo], find: (id) => (id === repo.wireId ? repo : undefined) };
 const nope = async () => ({ ok: false as const, error: "unused" });
-const hub: DelegationHub = { delegate: nope, check: nope, schedule: nope, schedules: nope, unschedule: nope, bot: nope, bots: nope, updateBot: nope };
+const hub: DelegationHub = { delegate: nope, check: nope, schedule: nope, schedules: nope, unschedule: nope, bot: nope, bots: nope, updateBot: nope, messageBot: nope, askYou: nope, suggest: nope };
 
 async function read(args: Record<string, unknown>) {
   const endpoint = await startMcpEndpoint(catalog, hub, {}, { nodeId: "local", aiSessions: () => [] });

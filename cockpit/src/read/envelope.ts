@@ -68,7 +68,7 @@ export interface ReadDisk {
  */
 export async function readThrough(
   disk: ReadDisk,
-  request: { id: string; root: string; path: string; salt: string },
+  request: { id: string; root: string; path: string; salt: string; maxBytes?: number },
   namesLinks: boolean,
 ): Promise<ReadResponse> {
   const wire = normalizeWirePath(request.path);
@@ -87,11 +87,12 @@ export async function readThrough(
     const info = await disk.lstat(canonical);
     if (info.isSymbolicLink()) return link;
     if (!info.isFile()) return readError(request.id, "read_failed", "path is not a regular file");
-    if (info.size > maxReadBytes) return readError(request.id, "read_failed", "file exceeds the read limit");
+    const limit = request.maxBytes ?? maxReadBytes;
+    if (info.size > limit) return readError(request.id, "read_failed", "file exceeds the read limit");
 
     const content = await disk.readFile(canonical);
     // Again: the size that matters is that of the bytes actually returned.
-    if (content.length > maxReadBytes) return readError(request.id, "read_failed", "file exceeds the read limit");
+    if (content.length > limit) return readError(request.id, "read_failed", "file exceeds the read limit");
     // The egress gate sits on the path, not beside it: these are the only bytes
     // that leave, so they are the ones masked and the ones hashed.
     const gated = maskForEgress(wire.path, content, request.salt);

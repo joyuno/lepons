@@ -1,10 +1,10 @@
-import { app, BrowserWindow, clipboard, dialog, ipcMain, Menu, nativeTheme, powerMonitor, powerSaveBlocker, safeStorage, screen, shell, type MenuItemConstructorOptions } from "electron";
+import { app, BrowserWindow, clipboard, dialog, ipcMain, Menu, nativeTheme, net, powerMonitor, powerSaveBlocker, safeStorage, screen, shell, type MenuItemConstructorOptions } from "electron";
 import { randomUUID } from "node:crypto";
 import { copyFileSync, existsSync, mkdirSync, readFileSync, statSync, symlinkSync, writeFileSync, watch as fsWatch } from "node:fs";
 import { chmod, lstat, mkdir, mkdtemp, readdir, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { exec, execFile, spawn } from "node:child_process";
 import { homedir, hostname, tmpdir, userInfo } from "node:os";
-import { dirname, join, normalize, sep } from "node:path";
+import { basename, dirname, join, normalize, sep } from "node:path";
 import { StringDecoder } from "node:string_decoder";
 
 import { NodeSession } from "../ssh/session.ts";
@@ -12,14 +12,16 @@ import { LocalSession, sanitizedRunEnv } from "../session/local.ts";
 import { localMachine, machineFor, type Changed, type Machine } from "../machine/machine.ts";
 import { localResources, parseResources, resourceScript, type CpuSample } from "../machine/resources.ts";
 import { execInPty, execStatus, probeCapabilities, probeTimeoutMs, type CapabilityResult, readTmuxVersion, runRemote, runRemoteStatus, tmuxVersions } from "../ssh/capabilities.ts";
-import { agents, agentSpec, delegateAgents, envPrefix, isAgentKind, isConversationId, botDenyFlag, launchFlags, launchResume, mcpCommandAgents, mcpFileAgents, mcpFileWith, mcpRegisterScript, mcpUnregisterScript, parseMcpList, registrationAgrees, resumeLine, startQuestion, toolsBridgeAgents, typeWhenSettled, usageLimitAgents, withUpdate, type Executor, type Resume } from "../agent/agents.ts";
-import { ExecutorCheckError, localLaunch, localProbe } from "../agent/delegate.ts";
-import { approveInDialog, botAllowsKey, driveNotes, removeBot, saveBot, schedulesInstead, type BotDeps, type BotInput } from "./bots.ts";
-import { botPreamble, botProfilePath, botSlug, type Bot } from "../agent/bots.ts";
+import { agents, agentSpec, answerTrust, delegateAgents, envPrefix, isAgentKind, isConversationId, botCompactFlag, botDenyFlag, launchFlags, launchResume, mcpCommandAgents, mcpFileAgents, mcpFileWith, mcpRegisterScript, mcpUnregisterScript, parseMcpList, registrationAgrees, resumeLine, startQuestion, toolsBridgeAgents, typeWhenSettled, usageLimitAgents, withUpdate, type Executor, type Resume } from "../agent/agents.ts";
+import { ExecutorCheckError, localLaunch, localProbe, runReadOnly } from "../agent/delegate.ts";
+import { answerFeed, approveInDialog, defaultChiefInput, leaderRename, importMemoryNote, botAllowsKey, botLaunchBypass, botReport, driveNotes, noteRun, readMemory, removeBot, resolveAccount, resolveLlm, retiredDone, retiredKillCommand, saveMemory, settleApprovalWaits, saveBot, saveBotJob, scheduledAllow, schedulesInstead, settingNotes, type BotDeps, type BotInput } from "./bots.ts";
+import { CHIEF_REPO, botPreamble, botRepo, type Bot, type BotJob, type Permit } from "../agent/bots.ts";
+import { BOT_FILE_EXT, botFileText, importInput, MAX_BOT_FILE, parseBotFile } from "../agent/bot-file.ts";
+import { owns, ownsScript, type BotNames } from "../workflow/owner.ts";
 import { listRoutines } from "../agent/routines.ts";
 import { parseAutomationRows, parseCloudList, type CodexCloudTask } from "../agent/codex-automations.ts";
 import { controlOsJob, describeLines, editOsJob, listOsJobs, osJobName, parseDescribed, type DescribeItem, type OsJob, type OsJobApprove } from "../agent/os-jobs.ts";
-import { describeWhen, installSchedule, NO_SESSION, parseWhen, readSchedule, removeSchedule, runLog, runLogs, scheduleTextProblem, setPaused, type ScheduleInfo, type When } from "../agent/schedule.ts";
+import { describeWhen, installSchedule, NO_SESSION, parseWhen, readSchedule, removeSchedule, runLog, runLogs, runScheduleNow, scheduleTextProblem, setPaused, type ScheduleInfo, type When } from "../agent/schedule.ts";
 import { pushTitle } from "../phone/push.ts";
 import { agentBinDirs, agentPath, freshWindowsPath, installBlock, installLine, loginReply, loginWatch, outputTail, regValue, sudoAsks, tmuxInstallLine } from "../agent/install.ts";
 import { suggestShares, type Manifests } from "../repo/suggest.ts";
@@ -78,8 +80,10 @@ import { readRelay } from "../mcp/read-relay.ts";
 import { reachableSessions } from "../mcp/sessions.ts";
 import { callerSession, SESSION_HEADER, SESSION_VARIABLE, sessionHeaderValue } from "../mcp/caller.ts";
 import { CODEX_START_CMD, CODEX_START_SH, codexStartFlag, codexStartScript, newTalkRead, recordAfter, recordedId, recordFits, type SessionRecord } from "../agent/session-start.ts";
+import { endGently, mayMove, PROCESS_TABLE_WINDOWS, processTable, seenFromAgents, shellUnder, startedFrom, toMove, type SeenClaude } from "../agent/outside-claude.ts";
 import { hookHolds } from "./hook-holds.ts";
-import { RELEASE } from "../agent/claude-hooks.ts";
+import { placeFor, registerClaudeConfig } from "./claude-config-io.ts";
+import { hookCardOf, hookReply, RELEASE } from "../agent/claude-hooks.ts";
 import { OutputRing } from "../phone/screen.ts";
 import { usageSummary } from "../phone/server.ts";
 import {
@@ -98,14 +102,17 @@ import {
   SaltStore,
   McpAgentStore,
   IdSetStore,
+  BotFeedStore,
   BotStore,
   ScheduleStore,
   TextMapStore,
+  RoomStore,
   JobCacheStore,
   TokenStore,
   preferredSharePort,
 } from "./stores.ts";
 import {
+  botKey,
   channels,
   sessionKey,
   localNodeId,
@@ -125,12 +132,13 @@ import {
   type BotRow,
   type BotRun,
   type ScheduleDone,
+  type BotMemoryDone,
   type ScheduleForm,
   type ScheduleList,
   type ScheduleRow,
+  type AgentAccount,
   type PastConversation,
   type Handoff,
-  extraRoots,
   botOfKey,
   projectOf,
   type MakeFileResult,
@@ -161,20 +169,25 @@ import {
 } from "../shared/ipc.ts";
 import { heldPictures, parseTranscript, projectSlug, rewoundRecord, transcriptDir, transcriptId } from "../workflow/transcript.ts";
 import { startLlmHost, type LlmHost, type LlmLaunch } from "./llm-host.ts";
+import { bareButInstalledIsUnknown, LoginCache } from "./subscription-login.ts";
 import { readLidAwake, setLidAwake } from "./lid-awake.ts";
-import { LLM_KEY_ENV } from "../agent/local-llm.ts";
+import { LLM_KEY_ENV, validModel } from "../agent/local-llm.ts";
 import { afterDraftMark, badgeCount, cleanDraft, commitChanges, createBranch, deleteBranch, discardFile, DRAFT_MARK, draftInput, draftLine, draftPrompt, draftSet, fetchOnce, LIST_CAP, localRead, PANEL_FLAGS, pullChanges, pushChanges, readAsGit, readAuthor, readBranches, readChanges, readWorktrees, remoteRead, setAuthor, switchBranch, type GitRead } from "./git-panel.ts";
 import { addWorktree, goneWorktrees, localHost, mergeWorktree, movedTranscript, pendingWork, remoteHost, removeWorktree, startRepo, within, type WorktreeHost } from "./worktree.ts";
 import { codexModelList, codexRecordFromDb, earlierOnly, endedBy, parseCodexRollout, recentEvents, remoteCodexRecord, rolloutId } from "../workflow/codex.ts";
 import { answerOfRun, recordsBefore } from "./bot-answer.ts";
-import { PHONE_EVENTS } from "../phone/contract.ts";
+import { BotCollab, findHelper, helperInput } from "./bot-collab.ts";
+import { LOOK_TEXT } from "../agent/bot-collab.ts";
+import { PHONE_EVENTS, type PhoneFeedItem, type PhoneRoomItem } from "../phone/contract.ts";
+import { pickPictures } from "../agent/bot-pictures.ts";
+import { firstChatPrompt, TEMPLATES } from "../agent/bot-templates.ts";
 import { parseOpencodeExport } from "../workflow/opencode.ts";
 import { handoffFile, handoffPrompt, handoffSource, keepLeft, openedStamp } from "../workflow/handoff.ts";
-import { accountAfterLogin, ACCOUNT_TAG_ENV, CONFIG_ENV, DEFAULT_LOGIN, firstReady, HOME_DIR, isAccountAgent, isLoginAccount, lastLogin, LOGIN_AGENTS, TOKEN_ENV, limitUntil, loginDir, loginEmail, loginEmailScript, loginDirScript, nextAccount, SHARED_DIRS, SHARED_FILES, SIGN_IN_RETRY_MS, spentNow, type AccountAgent } from "../agent/claude-accounts.ts";
+import { accountAfterLogin, ACCOUNT_TAG_ENV, API_KEY_ENV, clearEnvKeys, withApiKeyHelper, CONFIG_ENV, DEFAULT_LOGIN, accountsToSkip, firstReady, HOME_DIR, startAccount, accountTopPlan, pinRead, pinStored, pinnedStart, isAccountAgent, isLoginAccount, lastLogin, LOGIN_AGENTS, TOKEN_ENV, limitUntil, loginDir, loginEmail, loginEmailScript, loginDirScript, nextAccount, SHARED_DIRS, SHARED_FILES, SIGN_IN_RETRY_MS, spentNow, type AccountAgent } from "../agent/claude-accounts.ts";
 import { readTurn } from "../workflow/turn.ts";
 import { isTerminalReport, type TurnEnd } from "../shared/status.ts";
 import { dropFolder } from "../shared/term-paths.ts";
-import { accountOfUsageFile, agySettingsFile, agyStatusLineWith, agyUsageFile, asStatusLineInput, claudeAskHookSettings, claudeStatusLineSettings, claudeUsageFile, HOOK_CURL_FILE, hookCurlConfig, localUsage, movedReadings, newerReading, newestUsage, parseUsageCommand, UsageGate, OWN_SETTINGS, ownStatusLine, readRemoteUsage, remoteStatusLineFile, remoteUsageScript, splitRemoteUsage, statusLineIn, statusLineSettings, type StatusLine, type Usage } from "../agent/usage.ts";
+import { accountOfUsageFile, agySettingsFile, agyStatusLineWith, agyUsageFile, asStatusLineInput, claudeAskHookSettings, claudeStatusLineSettings, botEnvOf, claudeUsageFile, contextFileOf, contextUsedIn, HOOK_CURL_FILE, hookCurlConfig, localUsage, movedReadings, newerReading, newestUsage, parseUsageCommand, UsageGate, OWN_SETTINGS, ownStatusLine, readRemoteUsage, remoteStatusLineFile, remoteUsageScript, splitRemoteUsage, statusLineIn, statusLineSettings, type StatusLine, type Usage } from "../agent/usage.ts";
 import { collectTokenStats, type TokenStats } from "../agent/token-stats.ts";
 import { mergeTokenStats, remoteTokenStats, remoteUsageCommand } from "../agent/remote-token-stats.ts";
 import { codexWatchList, TranscriptWatchers, watchRemoteRecord, type TranscriptTarget, type WatchHandle } from "./transcript-watch.ts";
@@ -211,11 +224,15 @@ let desktopTrust: IdSetStore;
 let schedules: ScheduleStore;
 /** Bots made here (agent/bots.ts); their profile files live on the PC they run on. */
 let bots: BotStore;
+/** Accounts picked by hand per folder and AI ("key|agent": account id), kept across restarts. */
+let accountPins: TextMapStore;
 /** Passphrases for this run only; never written anywhere. */
 const passphrases = new PassphraseCache();
 const pendingPassphrases = new Map<string, (value: string | null) => void>();
 let mainWindow: BrowserWindow | undefined;
 let paneBrowser: PaneBrowser | undefined;
+/** Set once main is ready: the accounts a new session or a limit's move skips (spentAccounts there). */
+let spentAccounts: ((agent: AccountAgent) => Promise<Set<string>>) | undefined;
 
 /** Paths "Open with Lepons" gave, held until the page asks (takeOpenWith); null once it has. */
 let heldOpens: string[] | null = [];
@@ -312,10 +329,15 @@ function appDialog(window: BrowserWindow | undefined, options: Electron.MessageB
 
 /** Claude hook requests (permission dialogs, questions) held open until the window answers them. */
 const hookCards = hookHolds({
-  changed: (cards) => { if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send(channels.hookCards, cards); },
+  changed: (cards, answered) => {
+    if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send(channels.hookCards, cards, answered);
+    phoneHost?.heldChanged();
+  },
   idleSeconds: () => powerMonitor.getSystemIdleTime(),
   every: (run, ms) => void setInterval(run, ms).unref(),
   newId: () => randomUUID(),
+  // The phone has the question itself: handing it back to the terminal for idle would only ask it again from the start.
+  keepAsks: () => phoneHost?.phoneHolds() === true,
 });
 
 /**
@@ -396,6 +418,10 @@ const screens = new Map<string, { ring: OutputRing; cols: number; rows: number }
 let phoneHost: PhoneHost | undefined;
 /** When someone last typed into each session, here or from the phone: a bot's run waits while its session was typed in lately. */
 const lastInputAt = new Map<string, number>();
+/** When a whole line and its Enter last went in from the chat composer or the phone: a bot's message then waits seconds, not minutes (bot-scheduler). */
+const lineSentAt = new Map<string, number>();
+// When a lone Enter last went into a terminal (the bot scheduler tells a submitted line from a draft by it).
+const lastEnterAt = new Map<string, number>();
 /** The AI accounts tab's sign-in on a remote PC, run out of sight; one at a time. */
 let signIn: { write(text: string): void; end(): void; done(): Promise<boolean | "again"> } | undefined;
 /** Hidden tmux installs running, by PC: each one's way to stop. */
@@ -748,6 +774,10 @@ function shareTokenRead(node: NodeConfig): string {
  * none of its own; the question hook (claudeAskHookSettings) either way.
  */
 let localStatusLine: string | undefined;
+/** The same settings with the apiKeyHelper of a bot on an Anthropic key (withApiKeyHelper), beside it. */
+let localKeyStatusLine: string | undefined;
+/** Another PC's settings for a bot on an Anthropic key: remoteStatusLineFile's with the apiKeyHelper. */
+const remoteKeyStatusLineFile = "~/.lepons-statusline-key.json";
 /** Other PCs whose status line file ensureRemoteStatusLine wrote this run. */
 const remoteStatusLines = new Set<string>();
 
@@ -770,16 +800,34 @@ async function ensureRemoteStatusLine(node: Extract<NodeConfig, { kind: "ssh" }>
     if (own) break;
   }
   const written = await machine.overwrite(`${home}/${remoteStatusLineFile.replace(/^~\//, "")}`, statusLineSettings(own)).catch(() => undefined);
-  if (written?.ok) remoteStatusLines.add(node.id);
+  // The key file only where a bot runs on an API key: a PC without one gets no second write (nor its failure).
+  const runsKey = bots.list().some((b) => b.nodeId === node.id && b.executor === "claude" && b.model !== undefined && b.account !== undefined);
+  const keyed = written?.ok && (!runsKey || (await machine.overwrite(`${home}/${remoteKeyStatusLineFile.replace(/^~\//, "")}`, withApiKeyHelper(statusLineSettings(own), node.windows ? "cmd" : "posix")).catch(() => undefined))?.ok);
+  if (keyed) remoteStatusLines.add(node.id);
   else remoteStatusLines.delete(node.id);
 }
 
 /** Each session's 내 LLM for OpenCode (llm-host.ts launchFor), set before it is built; asked again for a relaunch. */
 const llmLaunches = new Map<string, LlmLaunch>();
+/** The 내 LLM a bot was saved with, by its session key; undefined for a folder's own session. */
+const botLlmId = (key: string): string | undefined => bots.list().find((b) => botKey(b) === key)?.llmId;
+/** A folder of `node` by id, the default 총괄's own too (CHIEF_REPO), which node.repos never holds: for a session's lookups only. */
+const repoOf = (node: NodeConfig | undefined, repoId: string | null | undefined): RepoConfig | undefined => {
+  const listed = node?.repos.find((repo) => repo.id === repoId);
+  if (listed || !node || repoId !== CHIEF_REPO) return listed;
+  const chief = bots.list().find((b) => b.nodeId === node.id && b.repoId === CHIEF_REPO);
+  return chief && botRepo([], chief);
+};
 /** A Codex session's model picked in the chat (codexModelList's slug), for its launch and relaunches; none: Codex's own default. */
 const modelLaunches = new Map<string, string>();
 /** The Claude account each folder's session runs on (agent/claude-accounts.ts): a token's key id, "" for the PC's own login. */
 const claudeAccountOf = new Map<string, string>();
+/** A folder's pin for an AI (accountPins): still in the order, else dropped (the account was removed). */
+const pinOf = (key: string, agent: AccountAgent, order: readonly string[]): string | undefined => {
+  const pin = pinRead(accountPins.get(`${key}|${agent}`));
+  if (pin !== undefined && !order.includes(pin)) accountPins.set(`${key}|${agent}`, "");
+  return pin !== undefined && order.includes(pin) ? pin : undefined;
+};
 /** A `/login` by hand to no account set up, beside claudeAccountOf: its e-mail ("" unread), told again on a reattach. */
 const claudeDirectOf = new Map<string, string>();
 /** The Claude account each session was started on, and when: a `/login` in it after that start moves it (noticeLogin). */
@@ -802,18 +850,31 @@ const accountLaunches = new Map<string, LlmLaunch>();
 const CLAUDE_TOKEN_ENV = "CLAUDE_CODE_OAUTH_TOKEN";
 let llmHost: LlmHost | undefined;
 
-function usageFlag(node: NodeConfig, shell: "posix" | "cmd"): string {
+/**
+ * Claude's one --settings: the status line and question hook, and for a bot on an Anthropic key (`keyed`) the
+ * apiKeyHelper that reads its key from API_KEY_ENV (withApiKeyHelper) -- in the same file, never a second --settings.
+ */
+function usageFlag(node: NodeConfig, shell: "posix" | "cmd", keyed = false): string {
   if (agentSpec(node.agent).can.usage.limits !== "statusLineFlag") return "";
   if (node.kind === "local") {
-    if (localStatusLine === undefined) return "";
-    return shell === "cmd" ? `--settings "${localStatusLine}"` : `--settings ${posixQuote(localStatusLine)}`;
+    // Before the start's own file is written: the helper still goes, with Lepons' status line alone.
+    if (keyed && localKeyStatusLine === undefined) {
+      const path = join(app.getPath("userData"), "claude-statusline-key.json");
+      writeFileSync(path, withApiKeyHelper(claudeStatusLineSettings, shell));
+      localKeyStatusLine = path;
+    }
+    const file = keyed ? localKeyStatusLine : localStatusLine;
+    if (file === undefined) return "";
+    return shell === "cmd" ? `--settings "${file}"` : `--settings ${posixQuote(file)}`;
   }
-  if (remoteStatusLines.has(node.id)) return `--settings ${remoteStatusLineFile}`;
+  const file = keyed ? remoteKeyStatusLineFile : remoteStatusLineFile;
+  if (remoteStatusLines.has(node.id)) return `--settings ${file}`;
+  const settings = (json: string) => posixQuote(keyed ? withApiKeyHelper(json, node.windows ? "cmd" : "posix") : json);
   // A PC with its own status line still gets the question hook (claudeAskHookSettings).
   return (
     `$(if grep -qs '"statusLine"' ~/.claude/settings.json ~/.claude/settings.local.json; ` +
-    `then printf '%s' ${posixQuote(claudeAskHookSettings)}; else printf '%s' ${posixQuote(claudeStatusLineSettings)}; fi > ${remoteStatusLineFile}; ` +
-    `echo --settings ${remoteStatusLineFile})`
+    `then printf '%s' ${settings(claudeAskHookSettings)}; else printf '%s' ${settings(claudeStatusLineSettings)}; fi > ${file}; ` +
+    `echo --settings ${file})`
   );
 }
 
@@ -1011,7 +1072,12 @@ function launchLine(
   const start = (shell: "posix" | "cmd") =>
     node.agent === "codex" && shares.has(node.id) && (node.kind === "local" || home.startsWith("/")) ? codexStartFlag(home, shell) : "";
   // The deny flag must stay last: Claude's --disallowedTools is variadic and would swallow any positional argument after it.
-  const extra = (shell: "posix" | "cmd") => [usageFlag(node, shell), llm?.flags ?? "", model ? `-m ${model}` : "", start(shell), botDenyFlag(spec, shell, bot)].filter((flag) => flag !== "").join(" ");
+  // A bot on an Anthropic key: its key in API_KEY_ENV, read by the apiKeyHelper in the settings.
+  const apiKeyed = node.agent === "claude" && llm !== undefined && (llm.keyEnv === API_KEY_ENV || API_KEY_ENV in llm.env);
+  // Ahead of the whole line, not in `wrap`: resumeLine's `resume || new` would otherwise run a new session after a resume.
+  const clear = (line: string | undefined, shell: "posix" | "cmd"): string | undefined =>
+    line !== undefined && apiKeyed ? clearEnvKeys(shell) + line : line;
+  const extra = (shell: "posix" | "cmd") => [usageFlag(node, shell, apiKeyed), llm?.flags ?? "", model ? `-m ${model}` : "", start(shell), (bot && botCompactFlag[node.agent]) || "", botDenyFlag(spec, shell, bot)].filter((flag) => flag !== "").join(" ");
   // Only a session that is started runs this: one reattached in tmux keeps
   // its own conversation, which is the better answer anyway. `wrap` is what
   // each launch needs on its way out -- an environment, on the remote nodes.
@@ -1028,10 +1094,10 @@ function launchLine(
   // Another PC's agent: an SSH login does not pass COLORTERM, so it drew in 256
   // colours though the cockpit's terminal takes 24-bit (tmux rounds them back
   // down for a client it does not know to be RGB: tmuxCommand).
-  const withEnv = (command: string): string => envPrefix({ COLORTERM: "truecolor", ...sessionEnvFor(node, scope), ...llm?.env }) + shareTokenRead(node) + command;
+  const withEnv = (command: string): string => envPrefix({ COLORTERM: "truecolor", ...sessionEnvFor(node, scope), ...(bot ? botEnvOf(node.agent, scope) : undefined), ...llm?.env }) + shareTokenRead(node) + command;
   if (node.kind === "local") {
     const shell = process.platform === "win32" ? "cmd" : "posix";
-    return launch(agentLine((command) => command, shell), shell);
+    return launch(clear(agentLine((command) => command, shell), shell), shell);
   }
   // The key is read from its file into this line's own subshell, and the file removed: it is never on the line, nor left in the login shell.
   const keyFile = llm?.keyFile;
@@ -1044,9 +1110,9 @@ function launchLine(
   // A reattach never runs the line: its key file is removed then and there, not left for KEY_FILE_MS.
   const reattached = keyFile === undefined ? undefined : `rm -f ${posixQuote(keyFile)}`;
   // PATH again inside: a tmux server already running gives a new session its own environment, not this login's.
-  const inTmux = keyed(agentLine(withEnv, "posix"));
+  const inTmux = keyed(clear(agentLine(withEnv, "posix"), "posix"));
   if (node.useTmux) return launch(tmuxCommand(tmuxSessionName(tmuxScope(scope, plain ? "shell" : node.agent)), cwd, inTmux && `${agentPath} && ${inTmux}`, { selection, version: node.tmuxVersion, nested: t("tmux.nested"), reattached }), "posix");
-  return launch(keyed(agentLine(withEnv, "posix")), "posix");
+  return launch(keyed(clear(agentLine(withEnv, "posix"), "posix")), "posix");
 }
 
 function buildSession(
@@ -1072,7 +1138,7 @@ function buildSession(
         ...(cwd ? { cwd } : {}),
         command,
         // The key, for 내 LLM: in this terminal's environment, never on its line.
-        env: { ...sessionEnvFor(node, scope), ...(node.agent === "opencode" && !plain ? llmLaunches.get(scope)?.env : isAccountAgent(node.agent) && !plain ? accountLaunches.get(scope)?.env : undefined) },
+        env: { ...sessionEnvFor(node, scope), ...(bot && !plain ? botEnvOf(node.agent, scope) : undefined), ...(node.agent === "opencode" && !plain ? llmLaunches.get(scope)?.env : isAccountAgent(node.agent) && !plain ? accountLaunches.get(scope)?.env : undefined) },
       }),
       survives: false,
     };
@@ -1112,20 +1178,10 @@ function candidateRepos(): CandidateRepo[] {
     const roots: Array<{ id: string; label: string; path: string; kind: RepoKind; repoId?: string }> = node.repos.map(
       (repo) => ({ ...repo, kind: "folder", repoId: repo.id }),
     );
-
-    // Agent data is offered without asking, because it is where the session
-    // transcripts live: another machine cannot write up what happened here
-    // without it, and it holds no source the registered folders do not.
-    if (node.home) {
-      for (const name of extraRoots.agentData) {
-        roots.push({
-          id: `${node.home}/${name}`,
-          label: name === ".claude" ? t("root.claudeData") : t("root.codexData"),
-          path: `${node.home}/${name}`,
-          kind: "agentData",
-        });
-      }
-    }
+    // Each folder carries its own Claude/Codex session records (read/sessions.ts), so ~/.claude and ~/.codex are no
+    // longer offered whole: their settings, sign-ins and other folders' records stay on the PC. Grants left on them are
+    // pruned at start (grants.prune below).
+    const home = (node.kind === "local" ? homedir().replaceAll("\\", "/") : node.home).replace(/\/+$/, "");
 
     return roots.map((repo) => ({
       ownerNodeId: node.id,
@@ -1135,6 +1191,7 @@ function candidateRepos(): CandidateRepo[] {
       root: repo.path,
       kind: repo.kind,
       ...(repo.repoId === undefined ? {} : { repoId: repo.repoId }),
+      home,
       salt: salts.for(wireRepoId(node.id, repo.path)),
       // Worked out on use: listing every repo at startup (to prune grants)
       // read each PC's key, and one PC with no key threw before any handler
@@ -1635,13 +1692,57 @@ async function runDelegated(node: NodeConfig, repoPath: string, instructions: st
 }
 
 /**
- * A delegated Claude run here goes on the first account not at its limit, as a new session would.
+ * A bot's look-around: one read-only run of its AI in its folder (agent/bot-collab.ts LOOK_TEXT), and what it printed.
+ * LOOK_TEXT comes first: owner.ts reads a preamble only at a record's start, so this run's record is not the bot's chat;
+ * the preamble after it still tells the run the bot's role. No approval: the run can change nothing.
+ */
+async function runLook(bot: Bot, command: string): Promise<string> {
+  const owner = nodes.list().find((node) => node.id === bot.nodeId);
+  if (!owner) throw new Error("no_folder: the bot's PC is no longer in Lepons");
+  const node = { ...owner, agent: bot.executor };
+  // A model with no key (bots.json edited by hand) is a key gone: never run on the subscription.
+  const onKey = bot.executor === "claude" && bot.model !== undefined
+    ? bot.account === undefined ? "nokey" : await lookOnKey(node, bot.account, bot.model, command) : undefined;
+  if (typeof onKey === "string") throw new Error(`look_on_key: ${onKey}`);
+  const env: NodeJS.ProcessEnv = { ...sanitizedRunEnv(), ...sessionEnvFor(node), ...onKey?.env ?? await delegateAccountEnv(node, bot.account) };
+  // As a key bot's session (clearEnvKeys): what Claude ranks above the apiKeyHelper is not inherited.
+  if (onKey) for (const name of ["ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN"]) delete env[name];
+  return runReadOnly(bot.executor, bot.folder, `${LOOK_TEXT} ${botPreamble(bot)}`, onKey?.command ?? command, machineOf(node).connection(), env);
+}
+
+/**
+ * A look-around of a bot on an Anthropic key: its model, and its key by the apiKeyHelper, as its sessions run
+ * (launchLine). Here the helper's settings file (cmd would expand an inline %VAR% onto the line); on another PC the
+ * settings inline, with the key read from its one-use file into the run's own environment, never onto the line.
+ */
+async function lookOnKey(node: NodeConfig, id: string, model: string, command: string): Promise<{ command: string; env: Record<string, string> } | "badmodel" | "nokey" | "unreachable"> {
+  if (!validModel(model)) return "badmodel";
+  if (!llmHost) return "unreachable";
+  const keyed = await llmHost.secretLaunch(node, id, API_KEY_ENV);
+  if (typeof keyed === "string") return keyed;
+  const line = `${command} --model ${model} --settings`;
+  if (node.kind === "local") {
+    const shell = process.platform === "win32" ? "cmd" : "posix";
+    const file = join(app.getPath("userData"), "claude-key-helper.json");
+    writeFileSync(file, withApiKeyHelper("{}", shell));
+    return { command: `${line} ${shell === "cmd" ? `"${file}"` : posixQuote(file)}`, env: keyed.env };
+  }
+  if (keyed.keyFile === undefined) return "unreachable";
+  const file = posixQuote(keyed.keyFile);
+  return {
+    command: `{ ${clearEnvKeys("posix")}${API_KEY_ENV}="$(cat ${file} 2>/dev/null; rm -f ${file})" ${line} ${posixQuote(withApiKeyHelper("{}", node.windows ? "cmd" : "posix"))}; }`,
+    env: {},
+  };
+}
+
+/**
+ * A delegated Claude run here goes on the first account not at its limit, as a new session would; a bot's on its own (`own`).
  * ponytail: a token here only; a run on another PC, or a login of its own, uses that PC's own login.
  */
-async function delegateAccountEnv(node: NodeConfig): Promise<Record<string, string>> {
+async function delegateAccountEnv(node: NodeConfig, own?: string): Promise<Record<string, string>> {
   if (node.kind !== "local" || node.agent !== "claude" || !llmHost) return {};
   const accounts = llmHost.accounts("claude");
-  const id = firstReady(accounts.order, spentNow(accounts.spent, Date.now()));
+  const id = startAccount(accounts.order, await spentAccounts?.("claude") ?? spentNow(accounts.spent, Date.now()), own);
   if (id === DEFAULT_LOGIN || isLoginAccount(id)) return {};
   const launch = await llmHost.secretLaunch(node, id, CLAUDE_TOKEN_ENV);
   return typeof launch === "string" ? {} : { ...launch.env, [ACCOUNT_TAG_ENV]: id };
@@ -1672,7 +1773,7 @@ function askToDelegate(source: string, target: NodeConfig, folder: string, instr
 function driveFolder(key: string): { node: NodeConfig | undefined; folder: string } {
   const [nodeId, repoId] = key.split("::");
   const node = nodes.list().find((candidate) => candidate.id === nodeId);
-  return { node, folder: node?.repos.find((repo) => repo.id === repoId)?.label ?? repoId ?? key };
+  return { node, folder: repoOf(node, repoId)?.label ?? repoId ?? key };
 }
 
 /**
@@ -1736,12 +1837,41 @@ function askToSchedule(source: string, target: NodeConfig, folder: string, input
   }).then(({ response }) => response);
 }
 
+/** The question for one new or reworded bot job: that job alone, whole, never the whole bot's approval. REFUSE by default. */
+async function askToJob(bot: Bot, job: BotJob): Promise<"allowed" | "refused"> {
+  const window = mainWindow;
+  const node = nodes.list().find((each) => each.id === bot.nodeId);
+  if (!window || window.isDestroyed() || !node) return "refused";
+  const buttons: string[] = [];
+  buttons[REFUSE] = t("delegate.askRefuse");
+  buttons[ONCE] = t("bot.jobAskAllow");
+  // Without asking only when the permit for scheduled runs is auto: Claude has its own for them, the others one.
+  const unattended = (bot.executor === "claude" ? bot.permit.scheduled : bot.permit.chat) === "auto";
+  const ask = () => appDialog(window, {
+    type: "warning",
+    message: t("bot.jobAskTitle", { bot: bot.name }),
+    detail: t(unattended ? "bot.jobAskDetailAuto" : "bot.jobAskDetailAsk", { target: machineLabel(node), folder: bot.folder, when: describeWhen(job.when), instructions: job.instructions }),
+    buttons,
+    defaultId: REFUSE,
+    cancelId: REFUSE,
+  }).then(({ response }) => response);
+  return (await approveDelegation(false, ask, () => {})) === "allowed" ? "allowed" : "refused";
+}
+
+/** An account's name as 설정 → AI 계정 shows it: the one given, a token's key name, else what kind it is. */
+const accountShownName = (agent: AccountAgent, id: string): string =>
+  llmHost?.accountName(agent, id) ?? (id === DEFAULT_LOGIN ? t("accounts.default") : isLoginAccount(id) ? t("accounts.login") : id);
+/** The question's lines for a bot's handle, 내 LLM, account, permits and chief move. */
+const settingLines = (bot: Bot): string[] =>
+  settingNotes(bot, llmHost?.llms().find((llm) => llm.id === bot.llmId)?.name, bot.chief ? bots.list().find((other) => other.chief && other.id !== bot.id) : undefined,
+    bot.account === undefined || !isAccountAgent(bot.executor) ? undefined : `${accountShownName(bot.executor, bot.account)}${bot.model !== undefined ? ` · ${bot.model}` : ""}`);
+
 /**
  * The question for a new or edited bot, asked every time like a schedule's:
  * a bot edits files unattended. A plain session open in the same folder only
  * adds a line, since two AIs in one folder can step on each other.
  */
-function askToBot(source: string, bot: Bot, plainOpen: boolean, existing: string | undefined): (() => Promise<number>) | undefined {
+function askToBot(source: string, bot: Bot, plainOpen: boolean, existing: string | undefined, note = ""): (() => Promise<number>) | undefined {
   const window = mainWindow;
   if (!window || window.isDestroyed()) return undefined;
   const target = nodes.list().find((node) => node.id === bot.nodeId);
@@ -1760,8 +1890,8 @@ function askToBot(source: string, bot: Bot, plainOpen: boolean, existing: string
       // Whole, never cut: this is what will run unattended (saveBot holds them to what a dialog can show).
       role: bot.role.trim(),
       jobs: bot.jobs.length === 0 ? t("bot.askNoJobs") : bot.jobs.map((job) => t("bot.askJob", { when: describeWhen(job.when), instructions: job.instructions.trim() })).join("\n"),
-      plain: (plainOpen ? t("bot.askPlain") : "") + (bot.linked?.length ? t("bot.askLinked", { jobs: bot.linked.map(osJobName).join(", ") }) : "") +
-        driveNotes(bot).map((line) => `\n\n${line}`).join("") + (existing === undefined ? "" : t("bot.askExisting", { text: existing })),
+      plain: settingLines(bot).map((line) => `\n\n${line}`).join("") + (plainOpen ? t("bot.askPlain") : "") + (bot.linked?.length ? t("bot.askLinked", { jobs: bot.linked.map(osJobName).join(", ") }) : "") +
+        driveNotes(bot).map((line) => `\n\n${line}`).join("") + (existing === undefined ? "" : t("bot.askExisting", { text: existing })) + note,
     }),
     buttons,
     defaultId: REFUSE,
@@ -1789,15 +1919,16 @@ function osJobApprover(node: NodeConfig): OsJobApprove {
   };
 }
 
-/** The bot question in the app window. */
-const askBotHere = (source: string): BotDeps["approve"] => (bot, existing) =>
-  approveDelegation(false, askToBot(source, bot, sessions.get(sessionKey(bot.nodeId, bot.repoId))?.state.kind === "ready", existing), () => {});
+/** The bot question in the app window. `note`: more lines at its end (an imported bot's memory). */
+const askBotHere = (source: string, note?: string): BotDeps["approve"] => (bot, existing) =>
+  approveDelegation(false, askToBot(source, bot, sessions.get(sessionKey(bot.nodeId, bot.repoId))?.state.kind === "ready", existing, note), () => {});
 
 /** An AI's create_bot or update_bot in the approval dialog, with askToBot's extra lines as notes. */
 const askBotInDialog = (source: string) => approveInDialog(approvals.ask, (bot, existing) => {
   const target = nodes.list().find((node) => node.id === bot.nodeId);
   const plainOpen = sessions.get(sessionKey(bot.nodeId, bot.repoId))?.state.kind === "ready";
   const notes = [
+    ...settingLines(bot),
     ...(plainOpen ? [t("bot.askPlain")] : []),
     ...(bot.linked?.length ? [t("bot.askLinked", { jobs: bot.linked.map(osJobName).join(", ") })] : []),
     ...(existing === undefined ? [] : [t("bot.askExisting", { text: existing })]),
@@ -1805,6 +1936,22 @@ const askBotInDialog = (source: string) => approveInDialog(approvals.ask, (bot, 
   const editing = bots.get(bot.id) !== undefined;
   // A new bot's jobs may be made as schedules instead; an edit stays a bot.
   return { source, machine: target ? machineLabel(target) : bot.nodeId, editing, notes: notes.map((line) => line.trim()), canSchedule: !editing && bot.jobs.length > 0 };
+});
+
+/**
+ * Whether each PC has a Claude or Codex login, for 내 LLM bots. A login made inside Lepons (설정 → AI 계정) counts too,
+ * for this PC only: the files of one on another PC are not read from here.
+ */
+const loginCache = new LoginCache(async (nodeId) => {
+  const node = nodes.list().find((each) => each.id === nodeId);
+  // A PC that is gone is not known to lack a login.
+  if (!node) return [{ kind: "claude", unknown: true }];
+  const asked = await machineOf(node).agentAccounts();
+  // On this PC a --version that timed out reads as not installed: where the binary exists it is unknown instead.
+  const accounts = node.kind === "local" ? await bareButInstalledIsUnknown(asked, (kind) => new Promise((done) =>
+    execFile(process.platform === "win32" ? "where" : "which", [agents[kind].versionCommand.split(" ")[0]!], { windowsHide: true, timeout: 3000 }, (error) => done(!error)))) : asked;
+  const own = node.kind === "local" ? (["claude", "codex"] as const).filter((agent) => llmHost?.hasSignedInLogin(agent)) : [];
+  return [...accounts, ...own.map((kind): AgentAccount => ({ kind, signedIn: true }))];
 });
 
 /**
@@ -1820,8 +1967,59 @@ function saveBotHere(source: string, input: BotInput, editing?: string, approve 
       return node ? machineOf(node) : undefined;
     },
     watched: (nodeId) => nodes.list().some((each) => each.id === nodeId && (each.kind === "local" || each.useTmux === true)),
+    llmIds: () => llmHost?.llms().map((l) => l.id) ?? [],
+    accountIds: (agent) => llmHost?.accounts(agent).order ?? [],
+    anthropicKeys: () => llmHost?.keyIds("anthropic") ?? [],
+    subscription: (bot) => loginCache.check(bot.nodeId),
     approve,
   }, input, editing);
+}
+
+/** The default 총괄 being made: a second call meanwhile makes none. */
+let chiefMaking: Promise<unknown> | undefined;
+/** The default 총괄, made with no question from the first start; never while some bot is 총괄. */
+function ensureDefaultChief(): void {
+  const local = nodes.list().find((each) => each.kind === "local");
+  // An install from before the rename: the default one the person never renamed becomes 리더.
+  const rename = chiefMaking ? undefined : leaderRename(bots.list());
+  if (rename) {
+    chiefMaking = saveBotHere(local ? machineLabel(local) : hostname(), rename.input, rename.id, async () => "allowed").finally(() => { chiefMaking = undefined; });
+    return;
+  }
+  const input = chiefMaking ? undefined : defaultChiefInput(local ?? { id: localNodeId, agent: "claude" }, folderPath(join(app.getPath("userData"), "chief")), bots.list());
+  if (!input) return;
+  // A first start has no entry for this PC until a folder is added: saved now as the folder pickers make it; the save's
+  // onChange comes back here with it.
+  if (!local) return void nodes.save({ kind: "local", id: localNodeId, label: t("machine.thisComputer"), agent: "claude", home: homedir().replaceAll("\\", "/"), repos: [] });
+  try { mkdirSync(input.folder, { recursive: true }); } catch { return; }
+  chiefMaking = saveBotHere(machineLabel(local), input, undefined, async () => "allowed").finally(() => { chiefMaking = undefined; });
+}
+
+/** Helpers being made, by folder: two calls at once get one helper. `ask`: whether that one may ask on this PC. */
+const helpersMaking = new Map<string, { ask: boolean; making: Promise<{ ok: true; bot: Bot } | { ok: false; error: string }> }>();
+/**
+ * The folder's hidden 만들기 도우미, made on first call through saveBot with no question: it is Lepons' own and has no
+ * jobs. A profile file already there (an old bot's) is shown first; with `ask` false (the phone's, which must not wait on
+ * this PC's window) it is refused as `helper_file` instead, and so is one that finds an asking call under way. A call
+ * that asks and joins one that may not can get `helper_file` back: the PC's caller asks again. The bots it makes still
+ * go through create_bot, each with its own approval.
+ */
+function ensureHelper(nodeId: string, repoId: string, ask = true): Promise<{ ok: true; bot: Bot } | { ok: false; error: string }> {
+  const found = findHelper(bots.list(), nodeId, repoId);
+  if (found) return Promise.resolve({ ok: true, bot: found });
+  const node = nodes.list().find((each) => each.id === nodeId);
+  const repo = node?.repos.find((each) => each.id === repoId);
+  if (!node || !repo) return Promise.resolve({ ok: false, error: "unknown_repo" });
+  const key = sessionKey(nodeId, repoId);
+  const under = helpersMaking.get(key);
+  if (under && under.ask && !ask) return Promise.resolve({ ok: false, error: "helper_file" });
+  if (under) return under.making;
+  const making = saveBotHere(t("bot.helperName"), helperInput(node, repo, bots.list()), undefined,
+    (bot, existing) => existing === undefined ? Promise.resolve("allowed" as const) : ask ? askBotHere(t("bot.helperName"))(bot, existing) : Promise.resolve("refused" as const))
+    .then((made) => (!ask && !made.ok && made.error.startsWith("refused") ? { ok: false as const, error: "helper_file" } : made))
+    .finally(() => helpersMaking.delete(key));
+  helpersMaking.set(key, { ask, making });
+  return making;
 }
 
 /**
@@ -1846,6 +2044,8 @@ interface ScheduleInput {
   precheck?: string;
   name?: string;
   executor?: AgentKind;
+  /** The key of the bot that asked; its runs count as that bot. An edit keeps the one the schedule had. */
+  owner?: string;
 }
 
 type Outcome = { ok: true } | { ok: false; error: string };
@@ -1916,6 +2116,7 @@ async function saveSchedule(source: string, owner: NodeConfig, folder: string, i
     name: input.name || kept?.name || input.instructions.trim().split("\n")[0]!.slice(0, 40),
     ...(input.precheck ? { precheck: input.precheck } : {}),
     ...(kept?.paused ? { paused: true } : {}),
+    ...((input.owner ?? kept?.owner) ? { owner: (input.owner ?? kept?.owner)! } : {}),
   }, async () => {
     // Already allowed in the approval dialog (an AI's request): not asked twice.
     asked.answer = approved ? "allowed" : await approveDelegation(false, askToSchedule(source, owner, folder, input, agentSpec(executor).label), () => {});
@@ -1963,6 +2164,15 @@ async function pauseSchedule(id: string, paused: boolean): Promise<Outcome> {
   const ready = await machine.ready();
   if (!ready.ok) return { ok: false, error: ready.reason };
   return onMachine(host.node.id, () => setPaused(machine, host.home, id, paused));
+}
+
+async function runScheduleHere(id: string): Promise<Outcome> {
+  const host = scheduleHost(id);
+  if ("error" in host) return { ok: false, error: host.error };
+  const machine = machineOf(host.node);
+  const ready = await machine.ready();
+  if (!ready.ok) return { ok: false, error: ready.reason };
+  return onMachine(host.node.id, () => runScheduleNow(machine, host.home, id));
 }
 
 async function deleteSchedule(id: string): Promise<{ ok: true; detail: string } | { ok: false; error: string }> {
@@ -2021,11 +2231,32 @@ async function reportScheduleRuns(): Promise<void> {
   }
 }
 
+/** An AI's `llm` (a 내 LLM's id or name) as an id; none or "" gives no id. A given AI other than OpenCode is refused. */
+function llmChoice(llm: string | undefined, executor: AgentKind | undefined): { ok: true; id?: string } | { ok: false; error: string } {
+  if (!llm) return { ok: true };
+  if (executor !== undefined && executor !== "opencode") return { ok: false, error: `llm_needs_opencode: a 내 LLM runs only in OpenCode, not ${executor}` };
+  const found = resolveLlm(llmHost?.llms() ?? [], llm);
+  return found.ok ? { ok: true, id: found.id } : found;
+}
+
+/** Bots messaging each other, their cards and suggestions; made beside the bot scheduler once Lepons has started. */
+let botCollab: BotCollab | undefined;
+const NOT_READY = { ok: false as const, error: "not_ready: Lepons is still starting" };
+
 /**
  * Starts a separate task with the selected executor on the repository owner.
  */
 function delegationHub(fromNodeId: string): DelegationHub {
   return {
+    // A bot reaches only bots its PC could see a schedule of: its own PC's, or in a folder shared to it.
+    messageBot: async (caller, request) =>
+      botCollab ? botCollab.messageBot(caller, request, (bot) => scheduleVisible(fromNodeId, bot.nodeId, bot.folder)) : NOT_READY,
+    botOf: (caller) => {
+      const bot = bots.list().find((one) => botKey(one) === caller);
+      return bot && !bot.helper ? { handle: bot.handle, chief: bot.chief === true } : undefined;
+    },
+    askYou: async (caller, request) => (botCollab ? botCollab.askYou(caller, request) : NOT_READY),
+    suggest: async (caller, request) => (botCollab ? botCollab.suggest(caller, request) : NOT_READY),
     delegate: async (wireId, instructions, executor) => {
       // Its own folders, or those shared to it: every connected PC has an endpoint now, lines or none.
       const candidate = reachableRepo(candidateRepos(), fromNodeId, grants.for(fromNodeId), wireId);
@@ -2178,6 +2409,7 @@ function delegationHub(fromNodeId: string): DelegationHub {
           when: checked.when, cron: checked.cron, instructions: checked.instructions, executor,
           ...(checked.name ? { name: checked.name } : {}),
           ...(request.precheck === undefined ? {} : { precheck: request.precheck }),
+          ...(request.owner === undefined ? {} : { owner: request.owner }),
         }, undefined, true);
         return saved.ok ? { ...saved, cron: checked.cron, detail: note ? `${note}. ${saved.detail}` : saved.detail } : saved;
       }
@@ -2218,21 +2450,26 @@ function delegationHub(fromNodeId: string): DelegationHub {
       };
     },
     bot: async (request) => {
+      const llm = llmChoice(request.llm, request.executor);
+      if (!llm.ok) return llm;
       const place = schedulableFolder(fromNodeId, request.repo);
       const repo = place?.owner.repos.find((each) => each.path.replaceAll("\\", "/").replace(/\/+$/, "") === place.folder.replaceAll("\\", "/").replace(/\/+$/, ""));
       if (!place || !repo) return { ok: false, error: `unknown_repo: ${request.repo} is neither a project folder on this machine nor one shared with it. Try list_repos.` };
-      const executor = request.executor ?? place.owner.agent;
+      const executor = llm.id ? "opencode" : request.executor ?? place.owner.agent;
       if (agentSpec(executor).can.delegate === null) return { ok: false, error: `not_delegatable: ${agentSpec(executor).label} takes no bots; pass executor ${delegateAgents.join(" or ")}` };
       const node = nodes.list().find((each) => each.id === fromNodeId);
       const source = node ? machineLabel(node) : fromNodeId;
       const dialog = askBotInDialog(source);
       const saved = await saveBotHere(source, {
         name: request.name, nodeId: place.owner.id, repoId: repo.id, folder: place.folder, executor, role: request.role, fresh: request.fresh, jobs: request.jobs,
+        ...(request.handle === undefined ? {} : { handle: request.handle }), ...(request.picture === undefined ? {} : { picture: request.picture }),
+        ...(request.intro === undefined ? {} : { intro: request.intro }), ...(request.permit === undefined ? {} : { permit: request.permit }),
+        ...(request.chief ? { chief: true } : {}), ...(llm.id ? { llmId: llm.id } : {}),
       }, undefined, dialog.approve, agentReady);
       // Allowed as schedules: each made as an allowed schedule_task is, checked again first; no bot, no profile file.
       const instead = dialog.schedules();
       if (instead) {
-        const made = await schedulesInstead(instead, (schedule) => saveSchedule(source, place.owner, place.folder, { ...schedule, executor: instead.executor }, undefined, true));
+        const made = await schedulesInstead(instead, (schedule) => saveSchedule(source, place.owner, place.folder, { ...schedule, executor: instead.executor, ...(request.owner === undefined ? {} : { owner: request.owner }) }, undefined, true));
         if (!made.ok) return made;
         const madeSchedules = inEnglish(() => t("approval.madeSchedules", { ids: made.ids.join(", ") }));
         const changed = dialog.note();
@@ -2246,14 +2483,28 @@ function delegationHub(fromNodeId: string): DelegationHub {
     updateBot: async (request) => {
       const bot = bots.get(request.id);
       if (!bot || !scheduleVisible(fromNodeId, bot.nodeId, bot.folder)) return { ok: false, error: `unknown_bot: ${request.id}. Try list_bots.` };
-      const executor = request.executor ?? bot.executor;
+      if (bot.helper) return { ok: false, error: "helper: the bot-making helper is Lepons' own and cannot be changed" };
+      const llm = llmChoice(request.llm, request.executor);
+      if (!llm.ok) return llm;
+      const executor = llm.id ? "opencode" : request.executor ?? bot.executor;
       if (agentSpec(executor).can.delegate === null) return { ok: false, error: `not_delegatable: ${agentSpec(executor).label} takes no bots; pass executor ${delegateAgents.join(" or ")}` };
+      if (request.account && executor !== "claude" && executor !== "codex") return { ok: false, error: "account_needs_agent: only a Claude or Codex bot has an account" };
+      const account = request.account === undefined ? undefined
+        : resolveAccount((executor === "claude" || executor === "codex") && llmHost ? llmHost.accounts(executor).order.map((id) => ({ id, name: accountShownName(executor, id) })) : [], request.account);
+      if (account && !account.ok) return account;
       const node = nodes.list().find((each) => each.id === fromNodeId);
       const source = node ? machineLabel(node) : fromNodeId;
       const { id: _id, jobs, ...rest } = bot;
       const dialog = askBotInDialog(source);
       const saved = await saveBotHere(source, {
-        ...rest, executor, role: request.role ?? bot.role, fresh: request.fresh ?? bot.fresh,
+        ...rest, executor, name: request.name ?? bot.name, role: request.role ?? bot.role, fresh: request.fresh ?? bot.fresh,
+        ...(request.handle === undefined ? {} : { handle: request.handle }), ...(request.picture === undefined ? {} : { picture: request.picture }),
+        ...(request.intro === undefined ? {} : { intro: request.intro }), ...(request.permit === undefined ? {} : { permit: request.permit }),
+        ...(request.chief === undefined ? {} : { chief: request.chief }),
+        // "" clears the 내 LLM: a key given as undefined clears what the bot had.
+        ...(request.llm === "" ? { llmId: undefined } : llm.id ? { llmId: llm.id } : {}),
+        // "" goes back to the account order: a key given as undefined clears it.
+        ...(account ? { account: account.id } : {}),
         // Kept jobs go back in as their cron line, which parseWhen reads as it wrote it.
         jobs: request.jobs ?? jobs.map((job) => ({ id: job.id, when: job.cron, instructions: job.instructions })),
       }, bot.id, dialog.approve, agentReady);
@@ -2262,14 +2513,10 @@ function delegationHub(fromNodeId: string): DelegationHub {
       const detail = `${agentSpec(saved.bot.executor).label} runs "${saved.bot.name}" in ${saved.bot.folder}.`;
       return { ok: true, detail: note ? `${note}. ${detail}` : detail };
     },
-    bots: async () => {
-      const seen = bots.list().filter((bot) => scheduleVisible(fromNodeId, bot.nodeId, bot.folder));
-      if (seen.length === 0) return { ok: true, report: "No bots." };
-      return {
-        ok: true,
-        report: seen.map((bot) => `${bot.id}  ${bot.name}  ${bot.folder}${bot.paused ? "  (paused)" : ""}\n  role: ${bot.role}\n${bot.jobs.map((job) => `  ${job.cron}: ${job.instructions}`).join("\n")}`).join("\n\n"),
-      };
-    },
+    bots: async () => ({
+      ok: true,
+      report: botReport(bots.list().filter((bot) => scheduleVisible(fromNodeId, bot.nodeId, bot.folder)), llmHost?.llms() ?? []),
+    }),
     unschedule: async (id) => {
       const record = schedules.get(id);
       // The folder is on its PC; a caller that is not that PC needs a grant to it.
@@ -2541,10 +2788,17 @@ app.whenReady().then(() => {
   desktopTrust = new IdSetStore(join(userData, "desktop-trust.json"));
   schedules = new ScheduleStore(join(userData, "schedules.json"));
   bots = new BotStore(join(userData, "bots.json"));
+  accountPins = new TextMapStore(join(userData, "account-pins.json"));
+  const botFeed = new BotFeedStore(join(userData, "bot-feed.json"));
+  // A run of the last Lepons can no longer be waiting at an approval prompt. A file that cannot be written must not stop the start.
+  try { settleApprovalWaits(botFeed); } catch { /* settled at the next start */ }
   void ownStatusLine().then(async (own) => {
     const path = join(userData, "claude-statusline.json");
     await writeFile(path, statusLineSettings(own));
     localStatusLine = path;
+    const keyPath = join(userData, "claude-statusline-key.json");
+    await writeFile(keyPath, withApiKeyHelper(statusLineSettings(own), process.platform === "win32" ? "cmd" : "posix"));
+    localKeyStatusLine = keyPath;
   });
   grants = new GrantStore(join(userData, "grants.json"));
   const window = createWindow();
@@ -2579,9 +2833,14 @@ app.whenReady().then(() => {
   });
   nodes.onChange((list) => {
     if (!window.isDestroyed()) window.webContents.send(channels.nodesChanged, list);
+    ensureDefaultChief();
   });
+  ensureDefaultChief();
   bots.onChange(() => {
     if (!window.isDestroyed()) window.webContents.send(channels.botsChanged);
+  });
+  botFeed.onChange(() => {
+    if (!window.isDestroyed()) window.webContents.send(channels.botFeedChanged, botFeed.list());
   });
 
   ipcMain.on(channels.passphraseReply, (_event, requestId: string, value: string | null) => {
@@ -2741,7 +3000,7 @@ app.whenReady().then(() => {
   ipcMain.on(channels.desktopStop, (event) => {
     if (desktopBar && event.sender === desktopBar.webContents) void desktop.stop();
   });
-  // 이 폴더 항상 허락 취소 on the bar: the folder of the session holding the desktop, never one the page names.
+  // 이 폴더 항상 허용 취소 on the bar: the folder of the session holding the desktop, never one the page names.
   ipcMain.on(channels.desktopForget, (event) => {
     if (!desktopBar || event.sender !== desktopBar.webContents || !barView) return;
     gate.forget("desktop", projectOf(barView.key));
@@ -3005,12 +3264,15 @@ app.whenReady().then(() => {
   const newestBytes = new Map<string, number>();
   /** Each local Claude record's last read, by the stamp it was read at (one per folder, bot and full or not). */
   const lastRead = new Map<string, { stamp: string; result: SessionWorkflowResult }>();
-  /** A bot's name from the slug in its session key: its preamble, and so its records, carry the name. */
+  /** A bot's name, to show, from the slug in its session key. */
   const botNameOf = (nodeId: string, repoId: string, slug: string): string | undefined =>
-    bots.list().find((one) => one.nodeId === nodeId && one.repoId === repoId && botSlug(one.name) === slug)?.name;
+    bots.list().find((one) => one.nodeId === nodeId && one.repoId === repoId && one.slug === slug)?.name;
+  /** Whose records a session reads: its bot's, by slug or, for those from before slug, by name (owner.ts); none, a person's. */
+  const ownerOf = (nodeId: string, repoId: string, slug: string | undefined): BotNames | undefined =>
+    slug === undefined ? undefined : [slug, botNameOf(nodeId, repoId, slug) ?? slug];
   const workflowOf = async (nodeId: string, repoId: string, full = false, before?: number, bot?: string, as?: AgentKind): Promise<SessionWorkflowResult> => {
     const node = nodes.list().find((candidate) => candidate.id === nodeId);
-    const repo = node?.repos.find((candidate) => candidate.id === repoId);
+    const repo = repoOf(node, repoId);
     if (!node || !repo) return { ok: false, reason: "no_transcript" };
     // Each agent's own record, picked by what this session launched with --
     // not what the node is configured for. Without that, a repository that
@@ -3021,7 +3283,7 @@ app.whenReady().then(() => {
     // Reading another agent's record would narrate some other session's work.
     if (format === null) return { ok: false, reason: "no_transcript" };
     // A bot's own record, or a person's: never the other's newer one in the same folder.
-    const owner = bot === undefined ? undefined : botNameOf(nodeId, repoId, bot) ?? bot;
+    const owner = ownerOf(nodeId, repoId, bot);
     // This session's own record and last start, from its SessionStart; a handoff reading another AI's never uses it,
     // nor one another AI of the key reported (recordFits).
     const key = sessionKey(nodeId, repoId, false, bot);
@@ -3130,7 +3392,7 @@ app.whenReady().then(() => {
   // What another AI is told to carry on this folder's conversation; read before the old one is replaced.
   ipcMain.handle(channels.handoffText, async (_event, nodeId: string, repoId: string, to?: unknown, asked?: unknown, named?: unknown): Promise<Handoff> => {
     const node = nodes.list().find((candidate) => candidate.id === nodeId);
-    const repo = node?.repos.find((candidate) => candidate.id === repoId);
+    const repo = repoOf(node, repoId);
     const key = sessionKey(nodeId, repoId);
     // Another AI's talk for the one running now to take up ("Claude 대화 이어받기"): its summary only, nothing moves.
     if (node && repo && isAgentKind(asked)) {
@@ -3214,7 +3476,7 @@ app.whenReady().then(() => {
     if (now.direct === undefined) claudeDirectOf.delete(key);
     else claudeDirectOf.set(key, now.direct);
     loginMoves.set(key, { session: login.session, from: launched.id, since: login.at, to: now.direct === undefined ? now.id : null });
-    if (!window.isDestroyed()) window.webContents.send(channels.sessionAccount, key, "claude", now.id, now.direct);
+    if (!window.isDestroyed()) window.webContents.send(channels.sessionAccount, key, "claude", now.id, now.direct, pinOf(key, "claude", accounts.order));
     void readUsage(node.kind === "local" ? "local" : node.id);
   };
 
@@ -3223,15 +3485,14 @@ app.whenReady().then(() => {
   // A bot's session reads by its own AI, and its own record.
   ipcMain.handle(channels.sessionTurn, async (_event, nodeId: string, repoId: string, workedMs: number, bot?: string): Promise<TurnEnd> => {
     const node = nodes.list().find((candidate) => candidate.id === nodeId);
-    const repo = node?.repos.find((candidate) => candidate.id === repoId);
+    const repo = repoOf(node, repoId);
     if (!node || !repo) return "unknown";
     const slug = typeof bot === "string" ? bot : undefined;
     const executor = sessionExecutor.get(sessionKey(nodeId, repoId, false, slug)) ?? node.agent;
     const can = executor === "shell" ? undefined : agentSpec(executor).can;
     const format = can?.status === "record" ? can.transcript : null;
     if (format === null) return "unknown";
-    const owner = slug === undefined ? undefined : botNameOf(nodeId, repoId, slug) ?? slug;
-    const read = () => machineOf(node).recordTail(format, repo.path, owner);
+    const read = () => machineOf(node).recordTail(format, repo.path, ownerOf(nodeId, repoId, slug));
     // The folder's own Claude: a /login in it since its start is looked for in the same tail.
     const key = sessionKey(nodeId, repoId);
     const own = slug === undefined && executor === "claude" ? () => read().then((record) => {
@@ -3274,7 +3535,7 @@ app.whenReady().then(() => {
 
   ipcMain.on(channels.watchChat, (_event, key: string, nodeId: string, repoId: string, on: boolean) => {
     const node = nodes.list().find((candidate) => candidate.id === nodeId);
-    const repo = node?.repos.find((candidate) => candidate.id === repoId);
+    const repo = repoOf(node, repoId);
     if (!on || typeof key !== "string" || !node || !repo) return unwatchChat(String(key));
     if (node.kind === "local") return watchChat(key, { nodeId, repoId, dir: transcriptDir(repo.path) });
     // The loop is sh; a Windows PC's chat keeps its 2.5 s read.
@@ -3306,9 +3567,10 @@ app.whenReady().then(() => {
     const merged: Usage = { ...before, ...now };
     for (const agent of usageLimitAgents) if (agent !== "claude" && before?.[agent] && now[agent]) merged[agent] = newerReading(before[agent], now[agent]!);
     const accounts = { ...before?.claudeByAccount, ...now.claudeByAccount };
+    const back = llmHost?.accounts("claude").back;
     for (const [account, one] of Object.entries(now.claudeByAccount ?? {})) {
       const was = before?.claudeByAccount?.[account];
-      if (was) accounts[account] = newerReading(was, one);
+      if (was) accounts[account] = newerReading(was, one, undefined, back?.[account] === undefined ? undefined : back[account]! / 1000);
     }
     if (Object.keys(accounts).length > 0) merged.claudeByAccount = accounts;
     lastUsage.set(place, merged);
@@ -3343,7 +3605,7 @@ app.whenReady().then(() => {
     // let another PC's bad reading (0 written after the limit was hit) stand alone until that PC came back.
     const read = new Set(["local", ...remote.map((node) => node.id)]);
     for (const [place, last] of lastUsage) if (!read.has(place)) readings.push(last);
-    const usage = newestUsage(readings);
+    const usage = newestUsage(readings, llmHost?.accounts("claude").back);
     phoneHost?.api.usage(usageSummary(usage, Object.fromEntries(usageLimitAgents.map((kind) => [kind, agents[kind].label]))));
     // Pushed only when it changed: the status line saves on every reply, mostly the same numbers.
     const json = JSON.stringify(usage);
@@ -3354,6 +3616,18 @@ app.whenReady().then(() => {
     return usage;
   };
   let usageSent = "";
+  // The renderer reads usage only once a session is ready, after the first sessions have picked their account: this
+  // PC's files are read once before the first pick (another PC's are not waited for), for at most 2 s.
+  let firstLocalRead: Promise<unknown> | undefined;
+  let firstLocalReadDone = false;
+  spentAccounts = async (agent) => {
+    if (!firstLocalReadDone) {
+      firstLocalRead ??= readUsage("local").catch(() => undefined).finally(() => { firstLocalReadDone = true; });
+      await Promise.race([firstLocalRead, new Promise((done) => setTimeout(done, 2000))]);
+    }
+    const back = llmHost!.accounts("claude").back;
+    return accountsToSkip(agent, llmHost!.accounts(agent).spent, newestUsage([...lastUsage.values()], back).claudeByAccount, Date.now(), back);
+  };
   ipcMain.handle(channels.usage, (_event, only?: unknown): Promise<Usage> => readUsage(typeof only === "string" ? only : undefined));
   // Each PC's last CPU counters, for the percent since; the footer asks about every 5 s while its list is open.
   const cpuSamples = new Map<string, CpuSample>();
@@ -3760,6 +4034,8 @@ app.whenReady().then(() => {
   // endpoint and a tunnel; the second lost the stable port to the first and
   // the first was never closed, its onLost able to take the live share down.
   const enabling = new Map<string, Promise<ShareStatus>>();
+  // The bot scheduler, for the hook below: made later in this function.
+  let botRuns: BotScheduler | undefined;
   const enableShareFor = (nodeId: string): Promise<ShareStatus> => joinRunning(enabling, nodeId, async () => {
     const status = await openShare(nodeId);
     // The PC was removed while this was still dialling: stopShare found
@@ -3795,6 +4071,12 @@ app.whenReady().then(() => {
           sessionRecords.set(caller.key, record);
           return Promise.resolve(RELEASE);
         }
+        const bot = bots.list().find((one) => botKey(one) === caller.key);
+        // ponytail: only Claude's PermissionRequest hook can allow a run's requests; Codex/OpenCode bots that ask in chat also ask in runs (normalPermit).
+        // The deny list (botDenyFlag's --disallowedTools) still applies during this auto-allow: Claude refuses those tools before any hook.
+        // Only while nobody has typed there since the run did: the person's own turns (PC or phone, lastInputAt) still ask.
+        const typedAt = bot && botRuns?.runTypedAt(bot.id);
+        if (scheduledAllow({ bot, card: hookCardOf(body), typedAt, lastInput: lastInputAt.get(caller.key) })) return Promise.resolve(hookReply(body, { do: "allow" }));
         return hookCards.hold(caller.key, body, gone);
       },
     }, {
@@ -4326,7 +4608,7 @@ app.whenReady().then(() => {
   // whatever the page sent -- a `\\host\share` path would make Windows connect to that host and offer its credentials.
   ipcMain.handle(channels.chatImage, async (_event, nodeId: string, repoId: string, path: unknown): Promise<{ ok: true; base64: string } | { ok: false; error: string }> => {
     const node = nodes.list().find((candidate) => candidate.id === nodeId);
-    const repo = node?.repos.find((candidate) => candidate.id === repoId);
+    const repo = repoOf(node, repoId);
     if (!node || !repo || typeof path !== "string") return { ok: false, error: "unknown" };
     const machine = machineOf(node);
     const file = chatImagePath(path, repo.path, machine.windows);
@@ -4336,7 +4618,7 @@ app.whenReady().then(() => {
   });
   ipcMain.handle(channels.chatCommands, async (_event, nodeId: string, repoId: string, agent: unknown, own: unknown) => {
     const node = nodes.list().find((candidate) => candidate.id === nodeId);
-    const repo = node?.repos.find((candidate) => candidate.id === repoId);
+    const repo = repoOf(node, repoId);
     if (!node || !repo || !isAgentKind(agent)) return [];
     const machine = machineOf(node);
     // The files' list at once; Claude's own only when asked for (it starts a claude): the chat asks as a "/" list opens.
@@ -4349,7 +4631,7 @@ app.whenReady().then(() => {
   // claude (login shell). It checks each server itself, so it takes seconds: 20 s at most.
   ipcMain.handle(channels.chatMcp, async (_event, nodeId: string, repoId: string, key: unknown) => {
     const node = nodes.list().find((candidate) => candidate.id === nodeId);
-    const repo = node?.repos.find((candidate) => candidate.id === repoId);
+    const repo = repoOf(node, repoId);
     if (!node || !repo || typeof key !== "string") return undefined;
     const machine = machineOf(node);
     const account = claudeAccountOf.get(key);
@@ -4364,6 +4646,15 @@ app.whenReady().then(() => {
     // The login shell drops stderr: no claude, or no folder, prints nothing, which is not "no servers".
     const servers = parseMcpList(ran.output);
     return servers.length === 0 && ran.code !== 0 ? undefined : servers;
+  });
+  // The chat's /permissions, /config and /agents: Claude's settings and agent files on the session's PC. No home (an
+  // SSH node that never said) gives no place, so nothing is written under the other PC's root.
+  registerClaudeConfig(ipcMain, (nodeId, repoId) => {
+    const node = nodes.list().find((candidate) => candidate.id === nodeId);
+    const repo = repoOf(node, repoId);
+    if (!node || !repo) return undefined;
+    const place = placeFor(node.kind === "local" ? homedir() : node.home, repo.path);
+    return place ? { machine: machineOf(node), place } : undefined;
   });
   // The chat's /rewind: the record, on its PC, copied up to just before one of the person's messages under a new id,
   // beside it (rewoundRecord); the original is only read. Only the record the session's own SessionStart named, and
@@ -4474,6 +4765,103 @@ app.whenReady().then(() => {
     home: homedir().replaceAll("\\", "/"),
     repos: [],
   };
+
+  // A Claude typed in a terminal on this PC (not Lepons'), moved into Lepons by itself once left alone: ended gently,
+  // then resumed in a pane of its folder (agent/outside-claude.ts). Every 12 s; off in 설정 > 일반. This PC only:
+  // on another PC a shared login's Claude may be someone else's.
+  const outsideStore = new TextMapStore(join(userData, "outside-claude.json"));
+  const adoptOn = () => outsideStore.get("adopt") !== "0";
+  /** Moved, given up on, or not a person's: not tried again while Lepons runs. */
+  const outsideSettled = new Set<string>();
+  /** Started in an IDE's terminal: moved only while the phone app is in front, so not looked at otherwise. */
+  const outsideIde = new Set<string>();
+  /** The conversations idle at the last look. */
+  let outsideIdle = new Set<string>();
+  let outsideLooking = false;
+  const claudeDir = () => process.env["CLAUDE_CONFIG_DIR"] || join(homedir(), ".claude");
+  const localMachine = machineOf(localNode());
+  /** This PC's live Claude sessions; for those `wanted`, what sessions/<pid>.json and their conversation's file say too. */
+  const lookOutside = async (wanted: (row: SeenClaude) => boolean = () => false): Promise<SeenClaude[] | undefined> => {
+    const ran = await localMachine.run("claude agents --json", { login: true, timeoutMs: 8000 });
+    if (!ran || ran.timedOut) return undefined;
+    const dir = claudeDir();
+    const rows = seenFromAgents(ran.output);
+    const projects = rows.some(wanted) ? await readdir(join(dir, "projects")).catch(() => [] as string[]) : [];
+    return Promise.all(rows.map(async (row): Promise<SeenClaude> => {
+      if (!wanted(row)) return row;
+      const file = await readFile(join(dir, "sessions", `${row.pid}.json`), "utf8").then((text) => JSON.parse(text) as Record<string, unknown>, () => undefined);
+      const entrypoint = typeof file?.["entrypoint"] === "string" ? file["entrypoint"] : undefined;
+      // Its own conversation's file: one /clear'ed to another since is not this row's.
+      let lastWrite: number | undefined;
+      for (const project of file?.["sessionId"] === row.sessionId ? projects : []) {
+        lastWrite = (await stat(join(dir, "projects", project, `${row.sessionId}.jsonl`)).catch(() => undefined))?.mtimeMs;
+        if (lastWrite !== undefined) break;
+      }
+      return { ...row, ...(entrypoint ? { entrypoint } : {}), ...(lastWrite !== undefined ? { lastWrite } : {}) };
+    }));
+  };
+  const pidAlive = (pid: number): boolean => {
+    try { process.kill(pid, 0); return true; } catch (error) { return (error as NodeJS.ErrnoException).code === "EPERM"; }
+  };
+  const moveOutside = async (one: SeenClaude): Promise<void> => {
+    const ended = await endGently(one, process.platform === "win32", {
+      look: async () => (await lookOutside().catch(() => undefined))?.find((row) => row.pid === one.pid),
+      alive: async () => pidAlive(one.pid),
+      signal: async (step) => {
+        if (process.platform === "win32") await localMachine.run(`taskkill /PID ${one.pid} /T${step === "force" ? " /F" : ""}`, { timeoutMs: 5000 });
+        else try { process.kill(one.pid, step === "TERM" ? "SIGTERM" : "SIGINT"); } catch { /* gone */ }
+      },
+      wait: (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
+    });
+    if (ended === "busy") return;
+    outsideSettled.add(one.sessionId);
+    if (ended === "stuck") return console.log(`outside claude ${one.pid} did not exit; left as it is`);
+    const { nodes: list, repoId } = addFolder(localNode(), one.cwd);
+    // ponytail: a window closed while it was being ended hears nothing; the conversation stays in 지난 대화.
+    if (!window.isDestroyed()) window.webContents.send(channels.outsideMoved, localNodeId, repoId, one.sessionId, list);
+  };
+  // The window's check once it opened the moved conversation: up under that id, not the empty one its launch line falls back to.
+  ipcMain.handle(channels.outsideResumed, async (_event, sessionId: unknown) => {
+    for (let tries = 0; tries < 30; tries++) {
+      if ((await lookOutside().catch(() => undefined))?.some((row) => row.sessionId === sessionId)) return true;
+      await new Promise((resolve) => setTimeout(resolve, 2000));
+    }
+    return false;
+  });
+  const lookAround = async () => {
+    if (outsideLooking || !adoptOn() || window.isDestroyed()) return;
+    outsideLooking = true;
+    try {
+      const known = new Set([...sessionRecords.values()].flatMap((record) => recordedId(record.path, "claude") ?? []));
+      const local = localNode();
+      const openFolders = [...sessions]
+        .filter(([key, session]) => key.startsWith(`${localNodeId}::`) && session.state.kind !== "closed")
+        .flatMap(([key]) => repoOf(local, projectOf(key).slice(localNodeId.length + 2))?.path ?? []);
+      const phoneInFront = phoneHost?.api.looking() === true;
+      const settled = phoneInFront ? outsideSettled : new Set([...outsideSettled, ...outsideIde]);
+      const seen = await lookOutside((row) => row.status === "idle" && !known.has(row.sessionId) && !settled.has(row.sessionId)
+        && !openFolders.some((folder) => within(row.cwd, folder))).catch(() => undefined);
+      if (!seen) return;
+      const idleBefore = outsideIdle;
+      outsideIdle = new Set(seen.filter((row) => row.status === "idle").map((row) => row.sessionId));
+      const maybe = toMove(seen, { known, openFolders, settled, idleBefore, phoneInFront, pcIdleMs: powerMonitor.getSystemIdleTime() * 1000, now: Date.now() });
+      if (maybe.length === 0) return;
+      // Who started it (a person's shell in a terminal, or an IDE's while on the phone; not Lepons or another program), read only now: it costs a process table.
+      const table = processTable((await localMachine.run(process.platform === "win32" ? PROCESS_TABLE_WINDOWS : "ps -A -o pid=,ppid=,comm=", { timeoutMs: 10_000 }))?.output ?? "");
+      const roots = new Set([process.pid, ...[...sessions.values()].flatMap((session) => session instanceof LocalSession && session.pid !== undefined ? [session.pid] : [])]);
+      for (const one of maybe) {
+        const from = startedFrom(one.pid, table, roots);
+        if (from === "other") outsideSettled.add(one.sessionId);
+        if (from === "ide") outsideIde.add(one.sessionId);
+        // A shell under it (a background dev server, a long test) would end with it: not this time.
+        if (!mayMove(from, phoneInFront) || shellUnder(one.pid, table) || !adoptOn() || window.isDestroyed()) continue;
+        await moveOutside(one);
+      }
+    } finally {
+      outsideLooking = false;
+    }
+  };
+  setInterval(() => void lookAround().catch(() => undefined), 12_000).unref();
 
   ipcMain.handle(channels.addLocalFolder, async () => {
     const picked = await dialog.showOpenDialog({
@@ -4780,6 +5168,7 @@ app.whenReady().then(() => {
   /** A machine leaving: its sessions, its share, and grants on either side. */
   const forgetNode = (id: string): NodeConfig[] => {
     refusedHostKeys.dropPrefix(`${id} `);
+    accountPins.dropPrefix(`${id}::`);
     delegationTrust.set(id, false);
     for (const [key, session] of sessions) {
       if (key === id || key.startsWith(id + "::")) {
@@ -4849,6 +5238,7 @@ app.whenReady().then(() => {
         sessionOpenedAt.delete(key);
       }
       revokeGrantsOn(wireRepoId(nodeId, repo.path));
+      accountPins.dropPrefix(`${sessionKey(nodeId, repo.id)}|`);
     }
     return nodes.save({ ...node, repos: node.repos.filter((candidate) => !repoIds.includes(candidate.id)) });
   });
@@ -5400,7 +5790,7 @@ app.whenReady().then(() => {
    * none for the PC's own login. A start that is not a move to the next account (accountSwitch) begins with the
    * first account not at its limit; a token removed meanwhile falls back to the PC's own login.
    */
-  const accountLaunch = async (agent: AccountAgent, key: string, node: NodeConfig, mayReattach: boolean): Promise<LlmLaunch | "unreachable" | undefined> => {
+  const accountLaunch = async (agent: AccountAgent, key: string, node: NodeConfig, mayReattach: boolean): Promise<LlmLaunch | "unreachable" | "nokey" | "badmodel" | undefined> => {
     if (!llmHost) return undefined;
     const moving = (claudeMoving.get(key) ?? 0) > Date.now() - 60_000;
     claudeMoving.delete(key);
@@ -5411,9 +5801,26 @@ app.whenReady().then(() => {
       claudeSpent.delete(key);
     }
     const accounts = llmHost.accounts(agent);
-    let account = claudeAccountOf.get(key) ?? firstReady(accounts.order, spentNow(accounts.spent, Date.now()));
+    // A bot set to an account starts on it; a limit moves it on as any session (claudeAccountOf).
+    // A folder's account picked by hand (accountTop) starts it too, while it is not at its limit.
+    const skip = await spentAccounts!(agent);
+    const pin = pinOf(key, agent, accounts.order);
+    const bot = bots.list().find((b) => botKey(b) === key);
+    // A bot on an Anthropic key (its 설정's AI list) runs on that key and its model only, never on the account order.
+    const apiKey = agent === "claude" && bot?.model !== undefined ? bot.account : undefined;
+    // A model with no key (bots.json edited by hand): refused as a key gone, never run on the subscription.
+    if (agent === "claude" && bot?.model !== undefined && apiKey === undefined) return "nokey";
+    let account = apiKey ?? claudeAccountOf.get(key) ?? startAccount(accounts.order, skip, bot?.account ?? pinnedStart(pin, accounts.order, skip));
     let launch: LlmLaunch | "unreachable" | undefined;
-    if (isLoginAccount(account) && LOGIN_AGENTS.includes(agent)) {
+    if (apiKey !== undefined) {
+      // The model goes on the line: one edited into bots.json by hand is checked again.
+      if (!validModel(bot!.model!)) return "badmodel";
+      // The key goes as a setup-token goes (secretLaunch), in API_KEY_ENV for the settings' apiKeyHelper (usageFlag):
+      // never ANTHROPIC_API_KEY, which an interactive Claude stops to ask about. Billed to the key's API account.
+      const keyed = await llmHost.secretLaunch(node, apiKey, API_KEY_ENV);
+      if (keyed === "nokey") return keyed;
+      launch = keyed === "unreachable" ? keyed : { ...keyed, flags: `--model ${bot!.model}`, env: { ...keyed.env, [ACCOUNT_TAG_ENV]: apiKey } };
+    } else if (isLoginAccount(account) && LOGIN_AGENTS.includes(agent)) {
       const dir = await loginFolder(agent, node, account);
       if (!dir) return "unreachable";
       const env: Record<string, string> = { [CONFIG_ENV[agent]]: dir, ...(agent === "claude" ? { [ACCOUNT_TAG_ENV]: account } : {}) };
@@ -5437,7 +5844,7 @@ app.whenReady().then(() => {
       // Back on the account a /login moved it off: its file is its own again.
       if (loginMoves.get(key)?.from === account) loginMoves.delete(key);
     }
-    if (!window.isDestroyed()) window.webContents.send(channels.sessionAccount, key, agent, account, agent === "claude" ? claudeDirectOf.get(key) : undefined);
+    if (!window.isDestroyed()) window.webContents.send(channels.sessionAccount, key, agent, account, agent === "claude" ? claudeDirectOf.get(key) : undefined, pin);
     return launch;
   };
   /** Lepons' MCP server for a login's own config folder, as a file it is started with; none while the PC shares nothing. */
@@ -5463,13 +5870,14 @@ app.whenReady().then(() => {
    */
   ipcMain.handle(channels.claudeSwitch, async (_event, nodeId: string, repoId: string, why?: unknown): Promise<{ account: string } | { none: true }> => {
     const node = nodes.list().find((candidate) => candidate.id === nodeId);
-    const repo = node?.repos.find((candidate) => candidate.id === repoId);
+    const repo = repoOf(node, repoId);
     if (!node || !repo || !llmHost) return { none: true };
     const key = sessionKey(nodeId, repoId);
     const executor = sessionExecutor.get(key);
     const agent: AccountAgent = isAccountAgent(executor) ? executor : "claude";
     const accounts = llmHost.accounts(agent);
-    const now = claudeAccountOf.get(key) ?? firstReady(accounts.order, spentNow(accounts.spent, Date.now()));
+    const skip = await spentAccounts!(agent);
+    const now = claudeAccountOf.get(key) ?? firstReady(accounts.order, skip);
     const usage = newestUsage([...lastUsage.values()]);
     // This account's own reading only: another account's full window says nothing of when this one is back.
     // Grok and Cursor leave no reading Lepons can attribute: theirs is the five-hour default, never another AI's window.
@@ -5477,7 +5885,7 @@ app.whenReady().then(() => {
     llmHost.markSpent(agent, now, why === "auth" ? Date.now() + SIGN_IN_RETRY_MS : limitUntil(reading, Date.now()));
     const spent = claudeSpent.get(key) ?? new Set<string>();
     claudeSpent.set(key, spent.add(now));
-    const next = nextAccount(accounts.order, now, new Set([...spent, ...spentNow(llmHost.accounts(agent).spent, Date.now())]));
+    const next = nextAccount(accounts.order, now, new Set([...spent, ...skip]));
     if (next === undefined) return { none: true };
     claudeAccountOf.set(key, next);
     claudeMoving.set(key, Date.now());
@@ -5490,16 +5898,19 @@ app.whenReady().then(() => {
   // a limit's move would -- and goes on with the same conversation there. None when it is already on that account.
   ipcMain.handle(channels.accountTop, async (_event, nodeId: string, repoId: string, account?: unknown): Promise<{ account: string } | { none: true }> => {
     const node = nodes.list().find((candidate) => candidate.id === nodeId);
-    const repo = node?.repos.find((candidate) => candidate.id === repoId);
+    const repo = repoOf(node, repoId);
     if (!node || !repo || !llmHost) return { none: true };
     const key = sessionKey(nodeId, repoId);
     const executor = sessionExecutor.get(key);
     if (!isAccountAgent(executor)) return { none: true };
     const accounts = llmHost.accounts(executor);
     // Picked by hand: that one, its limit mark gone -- the operator knows it is back (a five-hour window reset).
-    const picked = typeof account === "string" && accounts.order.includes(account) ? account : undefined;
-    if (picked !== undefined) llmHost.markSpent(executor, picked, 0);
-    const top = picked ?? firstReady(accounts.order, spentNow(accounts.spent, Date.now()));
+    // A pick pins that account for this folder's AI; { unpin } lets it go (the usual order). No pick: back to the pin.
+    const plan = accountTopPlan(accounts.order, await spentAccounts!(executor), pinOf(key, executor, accounts.order),
+      typeof account === "string" ? { pick: account } : { unpin: (account as { unpin?: unknown } | null | undefined)?.unpin === true });
+    if (plan.picked !== undefined) llmHost.markSpent(executor, plan.picked, 0);
+    if (plan.pin !== undefined) accountPins.set(`${key}|${executor}`, plan.pin === null ? "" : pinStored(plan.pin));
+    const top = plan.top;
     if (claudeAccountOf.get(key) === top) return { none: true };
     claudeAccountOf.set(key, top);
     claudeMoving.set(key, Date.now());
@@ -5529,7 +5940,11 @@ app.whenReady().then(() => {
       return { kind: "closed", reason: "spawn_failed", detail: "Unknown executor" };
     }
     const plain = terminal || executor === "shell";
-    const configured = requireNode(nodeId);
+    const listed = requireNode(nodeId);
+    // A bot's session skips permission prompts only by its permit, whatever bypass its opener passed; a bot gone asks.
+    const own = bot === undefined ? undefined : bots.list().find((one) => one.nodeId === nodeId && one.repoId === repoId && one.slug === bot);
+    // The default 총괄's folder is Lepons' own, never in node.repos: added for this open only.
+    const configured = own?.repoId === CHIEF_REPO ? { ...listed, repos: [...listed.repos, botRepo([], own)!] } : listed;
     // A bot works in its folder or nowhere: never in the PC's home.
     if (bot !== undefined && !configured.repos.some((each) => each.id === repoId)) return { kind: "closed", reason: "spawn_failed", detail: "Unknown folder" };
     const node = { ...configured, agent: executor === undefined || plain ? configured.agent : executor };
@@ -5544,6 +5959,7 @@ app.whenReady().then(() => {
     }
     forgetChangedKeyAnswers(node.id);
     const key = sessionKey(nodeId, repoId, terminal, bot);
+    const skipAsking = bot === undefined ? bypass === true : own !== undefined && botLaunchBypass(own);
     // Known before it connects: a session still connecting, or one whose PC is off, is the phone's to see and close too.
     // Not over a running one's: a restart that fails leaves that session, and stopping it needs its own agent's name.
     if (!sessionExecutor.has(key)) sessionExecutor.set(key, plain ? "shell" : node.agent);
@@ -5602,13 +6018,14 @@ app.whenReady().then(() => {
     // Claude's status line on another PC: that PC's own wrapped in, before the line names the file (usageFlag).
     if (!plain && node.kind === "ssh" && agentSpec(node.agent).can.usage.limits === "statusLineFlag") await ensureRemoteStatusLine(node);
     // A folder set to 내 LLM runs OpenCode on it, or not at all: never quietly on another model.
-    const llm = !plain && node.agent === "opencode" && llmHost ? await llmHost.launchFor(key, node) : "";
+    const llm = !plain && node.agent === "opencode" && llmHost ? await llmHost.launchFor(key, node, botLlmId(key)) : "";
     if (llm === "unreachable" || llm === "nokey") return { kind: "closed", reason: "spawn_failed", detail: t(llm === "nokey" ? "llm.nokeyOpen" : "llm.unreachable") };
     if (llm) llmLaunches.set(key, llm);
     else llmLaunches.delete(key);
     // Claude and Codex run on the account the order puts first not at its limit, or the one a limit moved them to; bots too.
     const account = !plain && isAccountAgent(node.agent) && llmHost ? await accountLaunch(node.agent, key, node, !fresh && node.kind === "ssh" && node.useTmux) : undefined;
     if (account === "unreachable") return { kind: "closed", reason: "unreachable", detail: t("accounts.tokenUnreachable") };
+    if (account === "nokey" || account === "badmodel") return { kind: "closed", reason: "spawn_failed", detail: t(account === "nokey" ? "bots.keyGoneOpen" : "bots.badModelOpen") };
     if (account) accountLaunches.set(key, account);
     else accountLaunches.delete(key);
     // Only a name Codex lists, nothing a shell or Codex's own flags would read as more.
@@ -5641,7 +6058,7 @@ app.whenReady().then(() => {
     if (!plain && !firstPrompt && bot === undefined) updatedThisRun.add(updateKey);
     // A PC's own terminal has no folder: home, as a remote login lands there too.
     const cwd = repo?.path ?? (node.kind === "local" ? homedir() : undefined);
-    const { session, survives } = buildSession(node, key, cwd, cols, rows, launch, update, plain, bypass === true || bot !== undefined, repo?.label, bot !== undefined);
+    const { session, survives } = buildSession(node, key, cwd, cols, rows, launch, update, plain, skipAsking, repo?.label, bot !== undefined);
     sessions.set(key, session);
     // Only the same AI reattached in tmux keeps its record; any other open starts a CLI that reports its own. `replace`
     // (a fresh start, or a picked conversation) killed the tmux session above: a new CLI too.
@@ -5690,10 +6107,11 @@ app.whenReady().then(() => {
           // The key's own variable, as it first went (Claude's token, Cursor's API key), never assumed Claude's.
           const again = await llmHost.secretLaunch(node, claudeAccountOf.get(key) ?? DEFAULT_LOGIN, launched.keyEnv ?? CLAUDE_TOKEN_ENV);
           if (typeof again === "string") return;
-          accountLaunches.set(key, { ...again, env: { ...again.env, ...launched.env } });
+          // Its flags as first launched: an API-key bot's --model.
+          accountLaunches.set(key, { ...again, flags: launched.flags, env: { ...again.env, ...launched.env } });
         }
         if (llmLaunches.has(key) && llmHost) {
-          const again = await llmHost.launchFor(key, node);
+          const again = await llmHost.launchFor(key, node, botLlmId(key));
           if (again === "unreachable" || again === "nokey") return;
           if (again) llmLaunches.set(key, again);
           else llmLaunches.delete(key);
@@ -5702,7 +6120,7 @@ app.whenReady().then(() => {
         const back = node.kind !== "local" || !cwd ? "" : process.platform === "win32" ? `cd /d "${cwd}" && ` : `cd ${posixQuote(cwd)} && `;
         // A bot never continues a conversation: it would take up the person's newest in the folder.
         const goOn = (await plan(bot === undefined, false)).launch;
-        session.write(`${back}${launchLine(node, key, cwd, goOn, false, false, bypass === true || bot !== undefined, repo?.label, bot !== undefined)}\r`);
+        session.write(`${back}${launchLine(node, key, cwd, goOn, false, false, skipAsking, repo?.label, bot !== undefined)}\r`);
         const fork = agentSpec(node.agent).forkCommand;
         if (fork) typeFork(fork, Date.now());
       })(),
@@ -5752,6 +6170,9 @@ app.whenReady().then(() => {
     // plain prompt (main.ts typeHandoff); a bot's line waits as before.
     const handoff = firstPrompt?.replace(/\s+/g, " ");
     const held = bot === undefined && handoff ? handBack(handoff) : undefined;
+    // A bot's folder was chosen when the bot was made: its AI's folder-trust question is answered here, so the line
+    // below and a scheduled run's (bot-scheduler, which holds while a start question shows) go on. Never a person's session.
+    if (bot !== undefined && !plain) answerTrust(session, agentSpec(node.agent).readyMark);
     if (handoff && !plain) typeWhenSettled(session, handoff, 3000, startQuestion, bot === undefined ? nobodyTypedSince(openedAt) : botReady, agentSpec(node.agent).readyMark, held);
     return session.open();
   };
@@ -5764,12 +6185,16 @@ app.whenReady().then(() => {
     return openOnceFor(sessionKey(nodeId, repoId, terminal, bot), () => openOrRestartNow(...args), !fresh);
   };
 
-  /** What the window hands over to type first; for a bot it opens, the line that has it read its profile (a scheduled run adds its own). */
+  /**
+   * What the window hands over to type first; for a bot it opens (`bot`: its slug), the line that has it read its profile
+   * (a scheduled run adds its own). A given first prompt follows the preamble: a bot's first chat still reads its profile, and owner.ts
+   * knows a bot's record only by a prompt that starts with its preamble.
+   */
   const firstPromptOf = (nodeId: string, repoId: string | null, firstPrompt: unknown, bot: unknown): string | undefined => {
-    if (typeof firstPrompt === "string") return firstPrompt;
-    if (typeof bot !== "string") return undefined;
-    const found = bots.list().find((one) => one.nodeId === nodeId && one.repoId === repoId && botSlug(one.name) === botSlug(bot));
-    return found && botPreamble(found.name, botProfilePath(found.folder, found.name));
+    const given = typeof firstPrompt === "string" ? firstPrompt : undefined;
+    const found = typeof bot === "string" ? bots.list().find((one) => one.nodeId === nodeId && one.repoId === repoId && one.slug === bot) : undefined;
+    if (!found) return given;
+    return given === undefined ? botPreamble(found) : `${botPreamble(found)} ${given}`;
   };
 
   ipcMain.handle(
@@ -5788,8 +6213,16 @@ app.whenReady().then(() => {
 
   ipcMain.on(channels.writeSession, (_event, key: string, data: string) => {
     // The terminal answering tmux's or an AI's question is not someone typing: a bot's run would wait for it.
-    if (!isTerminalReport(data)) lastInputAt.set(key, Date.now());
+    if (!isTerminalReport(data)) {
+      const at = Date.now();
+      lastInputAt.set(key, at);
+      if (data === "\r") lastEnterAt.set(key, at);
+    }
     sessions.get(key)?.write(data);
+  });
+  // The chat composer's line and its Enter went in just before (same channel order): no draft is left on the prompt line.
+  ipcMain.on(channels.lineSent, (_event, key: unknown) => {
+    if (typeof key === "string") lineSentAt.set(key, Date.now());
   });
 
   // Nothing should stay connected overnight, but leaving the desk is not the
@@ -6215,7 +6648,11 @@ app.whenReady().then(() => {
       typeof one?.id === "string" && typeof one?.label === "string").slice(0, 20) : [];
     const below: MenuItemConstructorOptions[] = [
       ...(more?.otherAi === true ? [{ label: `${t("chat.otherAi")}…`, click: send("otherAi") }] : []),
-      ...(list.length > 1 ? [{ label: t("accounts.switchTo"), submenu: list.map((one) => ({ label: one.label, type: "radio" as const, checked: one.on === true, click: send(`account:${one.id}`) })) }] : []),
+      ...(list.length > 1 ? [{ label: t("accounts.switchTo"), submenu: [
+        ...list.map((one) => ({ label: one.label, type: "radio" as const, checked: one.on === true, click: send(`account:${one.id}`) })),
+        // Back to the default order: a plain item under the accounts, while the session is pinned.
+        ...(typeof more?.unpin === "string" ? [{ type: "separator" as const }, { label: more.unpin, click: send("unpin") }] : []),
+      ] }] : []),
       ...(more?.terminal === true ? [{ label: t("rail.openTerminal"), click: send("terminal") }] : []),
       ...(more?.zoom === "zoom" || more?.zoom === "unzoom" ? [{ label: t(more.zoom === "zoom" ? "pane.zoom" : "pane.unzoom"), click: send("zoom") }] : []),
       ...(more?.worktree === true ? [{ label: t("worktree.add"), click: send("worktree") }] : []),
@@ -6231,6 +6668,9 @@ app.whenReady().then(() => {
       ...(below.length > 0 ? [{ type: "separator" as const }, ...below] : []),
     ]).popup({ window: BrowserWindow.fromWebContents(event.sender) ?? undefined });
   });
+
+  // The chat's right-click paste: the page focused its field first; only the sender's own page gets it.
+  ipcMain.on(channels.pasteHere, (event) => event.sender.paste());
 
   // The pane layout, kept in a file main writes at once rather than in the
   // page's storage, which reaches the disk only seconds later -- a crash in
@@ -6256,11 +6696,12 @@ app.whenReady().then(() => {
   });
   ipcMain.handle(channels.hookAnswer, (_event, id: unknown, answer: HookAnswer) => typeof id === "string" && hookCards.answer(id, answer));
   ipcMain.on(channels.hookRelease, (_event, id: unknown) => { if (typeof id === "string") hookCards.release(id); });
-  ipcMain.on(channels.hookViews, (_event, keys: unknown) => {
-    if (Array.isArray(keys)) hookCards.views(keys.filter((k): k is string => typeof k === "string"));
+  ipcMain.on(channels.hookViews, (_event, keys: unknown, answering: unknown, open: unknown) => {
+    const strings = (list: unknown) => (Array.isArray(list) ? list.filter((k): k is string => typeof k === "string") : []);
+    if (Array.isArray(keys)) hookCards.views(strings(keys), strings(answering), strings(open));
   });
   // A reloaded page has lost the cards main still holds.
-  window.webContents.on("did-finish-load", () => window.webContents.send(channels.hookCards, hookCards.cards()));
+  window.webContents.on("did-finish-load", () => window.webContents.send(channels.hookCards, hookCards.cards(), []));
   // A dead page can't answer or release: nothing is on screen for a held question.
   window.webContents.on("render-process-gone", () => hookCards.views([]));
   window.on("closed", () => {
@@ -6428,6 +6869,7 @@ app.whenReady().then(() => {
     pets: (await listPets(petsDir).catch(() => [])).map(({ id, name }) => ({ id, name })),
     logsDir,
     awayClose: awayClose(awayStore.get("after")),
+    adoptTerminal: adoptOn(),
     ...(await sshInfo(sshNow)),
   }));
   // A remote PC gets the probe a newly added one gets, in one SSH round:
@@ -6529,6 +6971,9 @@ app.whenReady().then(() => {
         awayStore.set("after", awayClose(value));
         if (awayClose(value) === "off") cancelAwayCountdown();
         break;
+      case "adoptTerminal":
+        outsideStore.set("adopt", value === "0" ? "0" : "");
+        break;
     }
   });
 
@@ -6570,7 +7015,7 @@ app.whenReady().then(() => {
    * the one an edit replaced, and its own. The first stop clears sessionExecutor, so each later one goes by its `known`.
    */
   const stopBot = async (bot: Bot, anyway = false): Promise<void> => {
-    const key = sessionKey(bot.nodeId, bot.repoId, false, bot.name);
+    const key = botKey(bot);
     for (const agent of new Set([sessionExecutor.get(key), bot.retired, bot.executor])) {
       if (agent !== undefined) await stopSessionKey(bot.nodeId, key, anyway, agent);
     }
@@ -6585,51 +7030,166 @@ app.whenReady().then(() => {
     void botScheduler.tick();
     return { ok: true };
   };
+  /** The one place a bot's misses settle, from any button: its runs in bots.json, then its items in 내가 볼 것. */
+  const settleMissed = async (id: string, run: boolean): Promise<void> => {
+    await botScheduler.settleMissed(id, run);
+    botFeed.settleWhere((item) => item.botId === id && item.kind === "missed");
+  };
+  // 세션으로 가기's opening, from main as a scheduled run's is: its own AI, no resume, its profile's line first, then `first`.
+  const openBotSession = (bot: Bot, first?: string) =>
+    openOrRestart(bot.nodeId, bot.repoId, 120, 40, false, bot.executor, false, false, false, firstPromptOf(bot.nodeId, bot.repoId, first, bot.slug), bot.slug);
   phoneHost = startPhoneHost({
-    userData, window, ipcMain, safeStorage, nodes, sessions, screens, sessionExecutor, shareOutages, lastInputAt,
-    readTokenStats, workflowOf, accountsOf, machineOf, stopSessionKey,
+    userData, window, ipcMain, safeStorage, nodes, sessions, screens, sessionExecutor, shareOutages, lastInputAt, lineSentAt,
+    readTokenStats, workflowOf, accountsOf, machineOf, stopSessionKey, repoOf,
     botName: botNameOf,
+    hooks: hookCards,
     // Called only once a phone asks, by when botScheduler (below) is made.
     bots: {
-      // As the 자동화 view lists them.
-      list: () => bots.list().map(botRow),
+      // As the 자동화 view lists them, less the hidden 만들기 도우미.
+      list: () => bots.list().filter((bot) => !bot.helper).map(botRow),
+      keyName: (id) => llmHost?.accountName("claude", id),
       busy: (id) => botScheduler.busy(id),
       run: (id, jobId) => botScheduler.runNow(id, jobId),
       pause: (id, paused) => void pauseBot(id, paused),
-      settleMissed: (id, run) => botScheduler.settleMissed(id, run),
-      // 세션으로 가기's opening, from main as a scheduled run's is: its own AI, no resume, its profile's line first.
+      settleMissed,
       // phone-host's openBot leaves one already up alone; one being opened is joined (openOrRestart).
-      open: (bot) => openOrRestart(bot.nodeId, bot.repoId, 120, 40, false, bot.executor, false, true, false, firstPromptOf(bot.nodeId, bot.repoId, undefined, bot.name), bot.name),
+      open: (bot) => openBotSession(bot),
       // The phone asked its own question (with its warning) before sending: no second one here, as the 자동화 form's.
       create: async (form) => {
         const node = nodes.list().find((each) => each.id === form.nodeId);
         const repo = node?.repos.find((each) => each.id === form.repoId);
         if (!node || !repo) return { ok: false, error: "unknown_repo" };
         const executor = isAgentKind(form.executor) && delegateAgents.includes(form.executor) ? form.executor : node.agent;
-        // What the 자동화 form checks before it saves: saveBot itself takes an empty role, list or job.
+        // What the 자동화 form checks before it saves: saveBot itself takes an empty role or job. No jobs is a bot to talk to.
         if (form.role.trim() === "") return { ok: false, error: "no_role: a bot needs a role" };
-        if (form.jobs.length === 0) return { ok: false, error: "no_jobs: a bot needs at least one job" };
         const empty = form.jobs.map((job) => scheduleTextProblem(job.instructions)).find((problem) => problem !== undefined);
         if (empty) return { ok: false, error: empty };
+        // A template gives its intro and browser, never its schedule: the phone makes none. An unknown id is ignored.
+        const tpl = TEMPLATES.find((one) => one.id === form.template);
         // A bot file of that name already in the folder holds another bot's memory: the phone never saw it, so not taken over.
         let found = false;
         const saved = await saveBotHere("phone", {
           name: form.name, nodeId: node.id, repoId: repo.id, folder: repo.path, executor, role: form.role, fresh: false, jobs: form.jobs,
+          ...(form.handle !== undefined ? { handle: form.handle } : {}),
+          ...(tpl ? { intro: tpl.intro, ...(tpl.browser ? { browser: true } : {}) } : {}),
         }, undefined, async (_bot, existing) => {
           found = existing !== undefined;
           return found ? "refused" : "allowed";
         });
         if (!saved.ok && found) return { ok: false, error: "same_name: a bot file of this name is already in this folder" };
-        return saved.ok ? { ok: true } : saved;
+        if (!saved.ok) return saved;
+        // Its first chat starts now, as the PC's 만들고 첫 대화 시작: it says hello and asks what to try first.
+        // firstChatPrompt adds "다른 일 말하기" itself.
+        const intro = Array.from(form.role.trim().split("\n")[0]!).slice(0, 60).join("");
+        const tasks = tpl?.firstTasks ?? [t("bots.make.blankFirst", { intro }), t("bots.make.blankLook")];
+        void openBotSession(saved.bot, firstChatPrompt(saved.bot.name, tasks)).catch(() => undefined);
+        return { ok: true };
       },
+      memory: async (id) => {
+        const host = memoryHost(id);
+        if (!host || host.bot.helper) return undefined;
+        const read = await readMemory(host.machine, host.bot).catch(() => undefined);
+        return read?.ok ? { role: host.bot.role, memory: read.lines } : undefined;
+      },
+      // Made if need be (ensureHelper, never asking on this PC), then opened as 세션으로 가기 opens a bot; one up or
+      // connecting is left as it is.
+      helper: async (nodeId, repoId) => {
+        const made = await ensureHelper(nodeId, repoId, false).catch(() => undefined);
+        if (made?.ok === false && made.error === "helper_file") return { error: "helper_file" as const };
+        if (!made?.ok) return undefined;
+        const key = botKey(made.bot);
+        const kind = sessions.get(key)?.state.kind;
+        if (kind !== "ready" && kind !== "connecting") void openBotSession(made.bot).catch(() => undefined);
+        return key;
+      },
+      // 내가 볼 것, newest first: cards, missed and failed runs, by the bot's id (a 지휘실 card too: it is answered in that
+      // bot's chat). A failed run's reason goes as its code, for the phone to word. Suggestions and handoffs stay on the
+      // PC; the helper's cards are answered in its own chat, and a removed bot's are left out. A job since edited away
+      // goes by the bot's name.
+      feed: () => {
+        const shown = new Map(bots.list().filter((bot) => !bot.helper).map((bot) => [bot.id, bot]));
+        const jobLine = (botId: string, jobId: string) => {
+          const bot = shown.get(botId);
+          return bot?.jobs.find((job) => job.id === jobId)?.instructions.trim().split("\n")[0] ?? bot?.name ?? "";
+        };
+        return botFeed.open().reverse().flatMap((item): PhoneFeedItem[] => {
+          if (!shown.has(item.botId)) return [];
+          const base = { id: item.id, bot: item.botId, at: Date.parse(item.at) };
+          if (item.kind === "decision") return [{ ...base, kind: "decision", text: item.question }];
+          if (item.kind === "missed") return [{ ...base, kind: "missed", text: jobLine(item.botId, item.jobId) }];
+          if (item.kind === "failed") return [{ ...base, kind: "failed", text: jobLine(item.botId, item.jobId), ...(item.reason ? { reason: item.reason } : {}) }];
+          return [];
+        });
+      },
+      // Each with the picture a bot made from it would wear, as the PC's template list previews it.
+      templates: () => {
+        const pictures = pickPictures(bots.list().filter((bot) => !bot.helper).map((bot) => bot.picture), TEMPLATES.length);
+        return TEMPLATES.map((one, i) => ({ id: one.id, name: one.name, handle: one.handle, picture: pictures[i]!, line: one.intro, role: one.role }));
+      },
+    },
+    // The 지휘실 (botCollab, made further down): bots by their 부르는 이름; a removed bot's lines are left out, and the
+    // helper's, as 내가 볼 것 leaves them. A failed turn goes as its reason code. A line from the phone is checked as
+    // bot:room-send checks the window's.
+    room: {
+      items: () => {
+        const record = botCollab?.room();
+        if (!record) return undefined;
+        const handles = new Map(bots.list().filter((bot) => !bot.helper).map((bot) => [bot.id, bot.handle]));
+        return record.flatMap((item): PhoneRoomItem[] => {
+          if (item.kind === "user") return [{ kind: "you", at: item.at, text: item.text }];
+          if (item.kind === "reply") {
+            const from = handles.get(item.bot);
+            return from && (item.text || item.failed) ? [{ kind: "bot", at: item.at, from, text: item.text ?? "", ...(item.failed ? { reason: item.failed } : {}) }] : [];
+          }
+          const from = handles.get(item.from);
+          const to = handles.get(item.to);
+          return from && to ? [{ kind: "handoff", at: item.at, from, to, text: item.text }] : [];
+        });
+      },
+      send: async (text) => (!botCollab ? NOT_READY : typeof text === "string" ? botCollab.roomSend(text) : { ok: false, error: "bad_request" }),
     },
     approvals: {
       current: () => approvals.current(),
       reply: (requestId, raw) => approvals.reply(requestId, raw),
       seen: (requestId) => approvals.editing(requestId),
     },
+    // A bot's open cards (botCollab, made further down), the helper's and 지휘실 ones too: each answered in that bot's chat.
+    decisions: () => (botCollab?.openDecisions() ?? []).flatMap((item) => {
+      const bot = bots.get(item.botId);
+      return bot ? [{ key: botKey(bot), name: bot.name, item }] : [];
+    }),
+    // The same call the window's bot:feed-answer makes.
+    feedAnswer: async (id, choice) => {
+      const collab = botCollab;
+      if (!collab) return NOT_READY;
+      return answerFeed(botFeed, id, choice, {
+        settleMissed, runNow: (botId, jobId) => botScheduler.runNow(botId, jobId),
+        decide: (itemId, answer) => collab.decide(itemId, answer), suggestion: (itemId, start) => collab.suggestion(itemId, start),
+      });
+    },
   });
   const twoFactor = phoneHost.twoFactor;
+  // The relay link dials at once on waking, unlocking or the network coming back, not when its backoff is over.
+  // Main has no network event: net.isOnline is a cached flag, read every 2 s for its false-to-true edge. How long the PC
+  // was away tells the client whether a phone's link died meanwhile (RelayClient.wake): asleep, the gap since the last
+  // 2 s tick -- which also catches a sleep with no resume event -- and offline, since the flag fell.
+  const host = phoneHost;
+  let tick = Date.now();
+  let offlineAt = net.isOnline() ? undefined : tick;
+  // The tick taken here too: the next 2 s tick would see the same gap and wake the link a second time.
+  powerMonitor.on("resume", () => {
+    host.relayWake("resume", Date.now() - tick);
+    tick = Date.now();
+  });
+  powerMonitor.on("unlock-screen", () => host.relayWake("unlock"));
+  setInterval(() => {
+    const now = Date.now();
+    const online = net.isOnline();
+    if (now - tick > 10_000) host.relayWake("resume", now - tick);
+    else if (online && offlineAt !== undefined) host.relayWake("online", now - offlineAt);
+    offlineAt = online ? undefined : offlineAt ?? now;
+    tick = now;
+  }, 2000).unref();
   void reportScheduleRuns();
   setInterval(() => void reportScheduleRuns(), 5 * 60_000).unref();
   llmHost = startLlmHost({ userData, ipcMain, nodes: () => nodes.list(), machineOf, sshOptions, vault: safeStorage, twoFactor });
@@ -6676,6 +7236,7 @@ app.whenReady().then(() => {
     return saved.ok ? { ok: true } : saved;
   });
   ipcMain.handle(channels.schedulePause, (_event, id: string, paused: boolean) => pauseSchedule(String(id), paused === true));
+  ipcMain.handle(channels.scheduleRunNow, (_event, id: string) => runScheduleHere(String(id)));
   ipcMain.handle(channels.scheduleRemove, async (_event, id: string): Promise<ScheduleDone> => {
     const removed = await deleteSchedule(String(id));
     return removed.ok ? { ok: true } : removed;
@@ -6699,24 +7260,115 @@ app.whenReady().then(() => {
   ipcMain.handle(channels.botSave, async (_event, form: BotForm): Promise<ScheduleDone> => {
     const kept = form.id ? bots.get(String(form.id)) : undefined;
     const node = nodes.list().find((each) => each.id === form.nodeId);
-    const repo = node?.repos.find((each) => each.id === form.repoId);
+    const repo = repoOf(node, form.repoId);
     if (!node || !repo) return { ok: false, error: "unknown_repo" };
-    const executor = isAgentKind(form.executor) && delegateAgents.includes(form.executor) ? form.executor : kept?.executor ?? node.agent;
+    const executor = typeof form.llmId === "string" ? "opencode" : isAgentKind(form.executor) && delegateAgents.includes(form.executor) ? form.executor : kept?.executor ?? node.agent;
+    const permit = (p: unknown) => (p === "auto" ? "auto" : "ask") as Permit;
     const local = nodes.list().find((each) => each.kind === "local");
     const saved = await saveBotHere(local ? machineLabel(local) : hostname(), {
       name: String(form.name ?? ""), nodeId: node.id, repoId: repo.id, folder: repo.path, executor, role: String(form.role ?? ""),
       fresh: form.fresh === true,
-      jobs: Array.isArray(form.jobs) ? form.jobs.map((job) => ({ ...(typeof job?.id === "string" ? { id: job.id } : {}), when: String(job?.when ?? ""), instructions: String(job?.instructions ?? "") })) : [],
+      jobs: Array.isArray(form.jobs) ? form.jobs.map((job) => ({
+        ...(typeof job?.id === "string" ? { id: job.id } : {}), when: String(job?.when ?? ""), instructions: String(job?.instructions ?? ""),
+        ...(typeof job?.paused === "boolean" ? { paused: job.paused } : {}),
+      })) : [],
       ...(Array.isArray(form.linked) ? { linked: form.linked.map(String) } : {}),
       ...(form.browser !== undefined ? { browser: form.browser === true } : {}),
       ...(form.desktop !== undefined ? { desktop: form.desktop === true } : {}),
+      ...(typeof form.handle === "string" ? { handle: form.handle } : {}),
+      ...(typeof form.picture === "string" ? { picture: form.picture } : {}),
+      ...(typeof form.intro === "string" ? { intro: form.intro } : {}),
+      ...(form.llmId !== undefined ? { llmId: typeof form.llmId === "string" ? form.llmId : undefined } : {}),
+      ...(form.account !== undefined ? { account: typeof form.account === "string" ? form.account : undefined } : {}),
+      ...(form.model !== undefined ? { model: typeof form.model === "string" ? form.model : undefined } : {}),
+      ...(form.permit && typeof form.permit === "object" ? { permit: { chat: permit(form.permit.chat), scheduled: permit(form.permit.scheduled) } } : {}),
+      ...(form.chief !== undefined ? { chief: form.chief === true } : {}),
+      ...(form.lookAround !== undefined ? { lookAround: form.lookAround === true } : {}),
     }, form.id ? String(form.id) : undefined);
     return saved.ok ? { ok: true } : saved;
   });
   // The profile file stays: it holds the bot's memory, and the user may want it back.
   // Its session is ended first, over tmux too, by the AI it runs: it skips permission questions.
-  ipcMain.handle(channels.botRemove, (_event, id: string): Promise<ScheduleDone> =>
-    removeBot(bots, String(id), (bot) => stopBot(bot)));
+  ipcMain.handle(channels.botRemove, async (_event, id: string): Promise<ScheduleDone> => {
+    const removed = await removeBot(bots, String(id), (bot) => stopBot(bot));
+    if (removed.ok) try { botFeed.dropBot(String(id)); } catch { /* the bot is gone either way; its items stay, as a removed bot's */ }
+    return removed;
+  });
+  const memoryHost = (id: unknown) => {
+    const bot = bots.get(String(id));
+    const node = bot && nodes.list().find((each) => each.id === bot.nodeId);
+    return bot && node ? { bot, machine: machineOf(node) } : undefined;
+  };
+  ipcMain.handle(channels.botMemory, async (_event, id: string): Promise<BotMemoryDone> => {
+    const host = memoryHost(id);
+    return host ? readMemory(host.machine, host.bot) : { ok: false, error: "unknown_bot" };
+  });
+  ipcMain.handle(channels.botMemorySave, async (_event, id: string, before: string[], after: string[]): Promise<BotMemoryDone> => {
+    const host = memoryHost(id);
+    if (!host) return { ok: false, error: "unknown_bot" };
+    const strings = (list: unknown): list is string[] => Array.isArray(list) && list.every((line) => typeof line === "string");
+    return strings(before) && strings(after) ? saveMemory(host.machine, host.bot, before, after) : { ok: false, error: "bad_memory: lines must be text" };
+  });
+  ipcMain.handle(channels.botExport, async (_event, id: string, withMemory: boolean): Promise<{ ok: true; path: string } | { ok: false; error: string }> => {
+    const bot = bots.get(String(id));
+    if (!bot) return { ok: false, error: "unknown_bot" };
+    let lines: string[] | undefined;
+    if (withMemory === true) {
+      const host = memoryHost(id);
+      const got = host ? await readMemory(host.machine, host.bot) : undefined;
+      if (!got?.ok) return { ok: false, error: got ? got.error : "unknown_bot" };
+      lines = got.lines;
+    }
+    // A file this Lepons would refuse to import is not written.
+    const text = botFileText(bot, lines);
+    const readBack = parseBotFile(text);
+    if (!readBack.ok) return readBack;
+    let dir: string;
+    try { dir = app.getPath("downloads"); } catch { dir = app.getPath("home"); }
+    const picked = await dialog.showSaveDialog({
+      title: t("bot.exportTitle"),
+      defaultPath: join(dir, `${bot.handle}${BOT_FILE_EXT}`),
+      filters: [{ name: t("bot.fileFilter"), extensions: [BOT_FILE_EXT.slice(1)] }],
+    });
+    if (picked.canceled || !picked.filePath) return { ok: false, error: "cancelled" };
+    try { await writeFile(picked.filePath, text); } catch (e) { return { ok: false, error: `write_failed: ${e instanceof Error ? e.message : String(e)}` }; }
+    return { ok: true, path: picked.filePath };
+  });
+  ipcMain.handle(channels.botImport, async (_event, nodeId: string, repoId: string): Promise<{ ok: true; id: string; warning?: string } | { ok: false; error: string }> => {
+    const node = nodes.list().find((each) => each.id === nodeId);
+    const repo = node?.repos.find((each) => each.id === repoId);
+    if (!node || !repo) return { ok: false, error: "unknown_repo" };
+    const picked = await dialog.showOpenDialog({
+      title: t("bot.importTitle"),
+      properties: ["openFile"],
+      filters: [{ name: t("bot.fileFilter"), extensions: [BOT_FILE_EXT.slice(1)] }],
+    });
+    const file = picked.filePaths[0];
+    if (picked.canceled || !file) return { ok: false, error: "cancelled" };
+    // The file is someone else's: its size is checked before it is read.
+    let text: string;
+    try {
+      const st = await stat(file);
+      if (!st.isFile()) return { ok: false, error: "not_a_bot_file: not a file" };
+      if (st.size > MAX_BOT_FILE) return { ok: false, error: `too_big: over ${MAX_BOT_FILE} bytes` };
+      text = await readFile(file, "utf8");
+    } catch (e) { return { ok: false, error: `read_failed: ${e instanceof Error ? e.message : String(e)}` }; }
+    const parsed = parseBotFile(text);
+    if (!parsed.ok) return parsed;
+    const memory = parsed.file.memory?.length ?? 0;
+    const source = t("bot.importSource", { file: basename(file), memory: memory > 0 ? t("bot.importMemory", { count: memory }) : "" });
+    // The memory is someone else's, and the bot will follow it: shown in the question before it goes in.
+    const saved = await saveBotHere(source, importInput(parsed.file, { nodeId: node.id, repoId: repo.id, folder: repo.path }, bots.list().map((b) => b.handle)),
+      undefined, askBotHere(source, importMemoryNote(parsed.file.memory ?? [])));
+    if (!saved.ok) return saved;
+    if (memory > 0) {
+      const host = memoryHost(saved.bot.id);
+      const before = host ? await readMemory(host.machine, host.bot) : undefined;
+      const done = host && before?.ok ? await saveMemory(host.machine, host.bot, before.lines, [...before.lines, ...parsed.file.memory!]) : before ?? { ok: false as const, error: "unknown_bot" };
+      if (!done.ok) return { ok: true, id: saved.bot.id, warning: `memory_not_saved: ${done.error}` };
+    }
+    return { ok: true, id: saved.bot.id };
+  });
   ipcMain.handle(channels.botPause, (_event, id: string, paused: boolean): ScheduleDone => pauseBot(String(id), paused === true));
   // Existing launchd/cron/systemd/Task Scheduler jobs (agent/os-jobs.ts): listed read-only, changed only after the question.
   const osJobHost = async (nodeId: unknown) => {
@@ -6820,43 +7472,148 @@ app.whenReady().then(() => {
   /** Where a bot's agent keeps its records: its machine, their format and the folder they are filed under. */
   const botRecords = (bot: Bot) => {
     const node = nodes.list().find((one) => one.id === bot.nodeId);
-    const repo = node?.repos.find((one) => one.id === bot.repoId);
+    const repo = repoOf(node, bot.repoId);
     return node && repo ? { machine: machineOf(node), format: agentSpec(bot.executor).can.transcript, folder: repo.path } : undefined;
   };
   const botScheduler = new BotScheduler({
-    bots, nodes: () => nodes.list(), sessions, lastInputAt, agentGone, agentUp: agentSettled, ipcMain,
+    bots, nodes: () => nodes.list(), sessions, lastInputAt, lineSentAt, lastEnterAt, agentGone, agentUp: agentSettled, ipcMain,
+    loginOk: (bot) => loginCache.get(bot.nodeId),
+    // What the bot's own status line kept (claudeStatusLineCommand), on its PC.
+    contextUsed: async (bot) => {
+      const node = nodes.list().find((one) => one.id === bot.nodeId);
+      const home = node && (node.kind === "local" ? homedir().replaceAll("\\", "/") : node.home).replace(/\/+$/, "");
+      if (!node || !home) return undefined;
+      const read = await machineOf(node).readText(`${home}/${contextFileOf(botKey(bot))}`);
+      return read.ok ? contextUsedIn(read.contents) : undefined;
+    },
+    // The tail typeWhenSettled also reads a start question from.
+    screen: (key) => screens.get(key)?.ring.bytes().subarray(-8000).toString("utf8"),
     snapshot: async (bot) => {
       const at = botRecords(bot);
       return at && recordsBefore(at.machine, at.format, at.folder);
     },
     answer: async (bot, before, startedAt) => {
       const at = botRecords(bot);
-      return at && answerOfRun(at.machine, at.format, at.folder, before, startedAt);
+      if (!at) return undefined;
+      // Several bots share a folder: only this bot's own records count toward its answer (owner.ts).
+      const names = [bot.slug, bot.name];
+      const local = nodes.list().find((one) => one.id === bot.nodeId)?.kind !== "ssh";
+      const mine = local
+        ? (id: string) => owns(id, names)
+        : async (id: string) => (await at.machine.run(`f=${posixQuote(id)}; ${ownsScript(names)}`, { timeoutMs: 15_000 }))?.code === 0;
+      return answerOfRun(at.machine, at.format, at.folder, before, startedAt, undefined, mine);
     },
-    open: async (node, bot, resume) => openOrRestart(node.id, bot.repoId, 120, 40, false, bot.executor, resume, true, false, undefined, bot.name),
+    open: async (node, bot, resume) => openOrRestart(node.id, bot.repoId, 120, 40, false, bot.executor, resume, false, false, undefined, bot.slug),
     restart: async (node, bot) => {
       // The AI an edit replaced has a tmux session of its own name, which the new one's restart leaves running.
-      if (bot.retired && node.kind === "ssh" && node.useTmux) {
-        await machineOf(node).run(tmuxKillCommand(sessionKey(node.id, bot.repoId, false, bot.name), bot.retired), { login: true }).catch(() => undefined);
-      }
-      return openOrRestart(node.id, bot.repoId, 120, 40, true, bot.executor, false, true, false, undefined, bot.name);
+      const kill = retiredKillCommand(bot, node);
+      if (kill) await machineOf(node).run(kill, { login: true }).catch(() => undefined);
+      return openOrRestart(node.id, bot.repoId, 120, 40, true, bot.executor, false, false, false, undefined, bot.slug);
     },
-    notify: (bot, body) => phoneHost?.scheduleRan(`bot-${bot.id}`, t("bot.pushTitle", { name: bot.name }), t(`bot.${body}`)),
+    notify: (bot, body, run) => {
+      phoneHost?.scheduleRan(`bot-${bot.id}`, t("bot.pushTitle", { name: bot.name }), t(`bot.${body}`));
+      try { noteRun(botFeed, bot.id, body, run); } catch { /* the push went; a feed file that cannot be written must not stop the run */ }
+    },
   });
+  botRuns = botScheduler;
   botScheduler.start();
+  const botRoom = new RoomStore(join(userData, "bot-room.json"));
+  // Feed changes reach the window through botFeed.onChange; this carries the 지휘실.
+  const pushCollab = () => {
+    if (!window.isDestroyed()) window.webContents.send(channels.botRoomChanged, botRoom.list());
+  };
+  window.webContents.on("did-finish-load", pushCollab);
+  const collab = new BotCollab({
+    bots: () => bots.list(), feed: botFeed, room: botRoom, looks: new TextMapStore(join(userData, "bot-look.json")),
+    send: (id, message) => botScheduler.send(id, message), busy: (id) => botScheduler.busy(id) !== undefined,
+    // Answers are read from Claude and Codex records only (bot-answer.ts); OpenCode keeps none to tell apart.
+    canAnswer: (bot) => agentSpec(bot.executor).can.transcript === "claude" || agentSpec(bot.executor).can.transcript === "codex",
+    look: runLook, changed: pushCollab,
+  });
+  botCollab = collab;
+  botScheduler.onTurn((event) => collab.turn(event));
+  // Each due bot looks around at most every 4 h (lookAroundDue); the timer only asks.
+  setInterval(() => collab.lookAround(), 10 * 60_000).unref();
+  setTimeout(() => collab.lookAround(), 60_000).unref();
+  powerMonitor.on("resume", () => collab.lookAround());
+  ipcMain.handle(channels.botRoomList, () => botRoom.list());
+  ipcMain.handle(channels.botRoomSend, (_event, text: unknown): ScheduleDone =>
+    typeof text === "string" ? collab.roomSend(text) : { ok: false, error: "bad_request" });
+  ipcMain.handle(channels.botHelper, async (_event, nodeId: unknown, repoId: unknown): Promise<{ ok: true; id: string } | { ok: false; error: string }> => {
+    if (typeof nodeId !== "string" || typeof repoId !== "string") return { ok: false, error: "bad_request" };
+    let made = await ensureHelper(nodeId, repoId);
+    // Joined the phone's call, which may not ask: this one may, so again.
+    if (!made.ok && made.error === "helper_file") made = await ensureHelper(nodeId, repoId, true);
+    return made.ok ? { ok: true, id: made.bot.id } : made;
+  });
+  // The first due run is gated too: each PC with a 내 LLM bot is asked once now.
+  for (const nodeId of new Set(bots.list().filter((one) => one.llmId !== undefined).map((one) => one.nodeId))) void loginCache.check(nodeId);
   // On waking, at once rather than at the next 30 s: the tick tells what the sleep missed and runs what is due now.
   powerMonitor.on("resume", () => void botScheduler.tick());
-  ipcMain.handle(channels.botRunNow, async (_event, id: string): Promise<ScheduleDone> => {
+  ipcMain.handle(channels.botRunNow, async (_event, id: string, jobId?: string): Promise<ScheduleDone> => {
     try {
-      await botScheduler.runNow(String(id));
+      await botScheduler.runNow(String(id), typeof jobId === "string" ? jobId : undefined);
       return { ok: true };
     } catch (error) {
       return { ok: false, error: error instanceof Error ? error.message : String(error) };
     }
   });
+  // One timetable on or off, without the whole-bot approval: it only stops or restarts a schedule. "run now" still runs it.
+  ipcMain.handle(channels.botJobPause, (_event, botId: string, jobId: string, paused: boolean): ScheduleDone => {
+    const bot = bots.get(String(botId));
+    if (!bot) return { ok: false, error: `unknown_bot: ${String(botId)}` };
+    if (!bot.jobs.some((job) => job.id === jobId)) return { ok: false, error: `unknown_job: ${String(jobId)}` };
+    bots.set({ ...bot, jobs: bot.jobs.map((job) => (job.id === jobId ? { ...job, paused: paused === true } : job)) });
+    return { ok: true };
+  });
+  // The window started a bot's session again for its edit: the next run need not close it again.
+  // Its replaced AI's own tmux session on an SSH PC is closed first, as the scheduler's restart closes it. Not when the AI
+  // stayed (a permit change): that name is the session just started again.
+  ipcMain.handle(channels.botRetiredDone, async (_event, id: unknown, retired: unknown): Promise<void> => {
+    if (typeof id !== "string" || !isAgentKind(retired)) return;
+    // A message typed into the session this restart replaced never ends: it fails now.
+    botScheduler.sessionRestarted(id);
+    const bot = bots.get(id);
+    // Saved meanwhile onto another AI: the window started the old one, so the next open restarts again; nothing is closed.
+    if (bot && sessionExecutor.get(botKey(bot)) !== bot.executor) return;
+    const node = bot && nodes.list().find((one) => one.id === bot.nodeId);
+    const kill = bot && node && bot.retired === retired && retired !== bot.executor ? retiredKillCommand(bot, node) : undefined;
+    if (kill) await machineOf(node!).run(kill, { login: true }).catch(() => undefined);
+    retiredDone(bots, id, retired);
+  });
+  // One timetable added, edited or removed: only a new job or new instructions ask, and then about that job alone.
+  const jobDeps = (): Parameters<typeof saveBotJob>[0] => ({
+    store: bots,
+    machine: (nodeId) => {
+      const node = nodes.list().find((each) => each.id === nodeId);
+      return node ? machineOf(node) : undefined;
+    },
+    watched: (nodeId) => nodes.list().some((each) => each.id === nodeId && (each.kind === "local" || each.useTmux === true)),
+    llmIds: () => llmHost?.llms().map((l) => l.id) ?? [],
+    subscription: (bot) => loginCache.check(bot.nodeId),
+    approve: async () => "refused",
+    approveJob: askToJob,
+  });
+  ipcMain.handle(channels.botJobSave, async (_event, botId: string, job: { id?: string; when: string; instructions: string; paused?: boolean }): Promise<ScheduleDone> => {
+    const saved = await saveBotJob(jobDeps(), String(botId), { job: {
+      ...(typeof job?.id === "string" ? { id: job.id } : {}), when: String(job?.when ?? ""), instructions: String(job?.instructions ?? ""),
+      ...(typeof job?.paused === "boolean" ? { paused: job.paused } : {}),
+    } });
+    return saved.ok ? { ok: true } : saved;
+  });
+  ipcMain.handle(channels.botJobRemove, async (_event, botId: string, jobId: string): Promise<ScheduleDone> => {
+    const saved = await saveBotJob(jobDeps(), String(botId), { remove: String(jobId) });
+    return saved.ok ? { ok: true } : saved;
+  });
+  ipcMain.handle(channels.botFeed, () => botFeed.list());
+  ipcMain.handle(channels.botFeedAnswer, (_event, id: string, choice: string): Promise<ScheduleDone> =>
+    answerFeed(botFeed, String(id), String(choice), {
+      settleMissed, runNow: (botId, jobId) => botScheduler.runNow(botId, jobId),
+      decide: (itemId, answer) => collab.decide(itemId, answer), suggestion: (itemId, start) => collab.suggestion(itemId, start),
+    }));
   ipcMain.handle(channels.botMissed, async (_event, id: string, run: boolean): Promise<ScheduleDone> => {
     try {
-      await botScheduler.settleMissed(String(id), run === true);
+      await settleMissed(String(id), run === true);
       return { ok: true };
     } catch (error) {
       return { ok: false, error: error instanceof Error ? error.message : String(error) };

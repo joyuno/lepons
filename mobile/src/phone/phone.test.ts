@@ -10,6 +10,8 @@ import { statusFrom } from "./status.ts";
 import { lampState, moods, sessionGlyph, type PhoneBot } from "./types.ts";
 import { accountsOf, commandsOf, filesOf, screenOf, stateOf, workflowChangeOf, workflowOf } from "./validate.ts";
 import { createDemo } from "../demo.ts";
+import { decisionAsk } from "../../../cockpit/src/main/phone-host.ts";
+import { heldAsk } from "../../../cockpit/src/phone/held.ts";
 // The checks that the phone's copies still match the cockpit, run from both apps.
 import "../../../cockpit/src/renderer/workflowmap/copies.test.ts";
 import { lampGlyph } from "../../../cockpit/src/shared/lamp-glyph.ts";
@@ -182,6 +184,35 @@ test("the whole question set is kept whole, or only it is dropped", () => {
   ]) assert.deepEqual(ask({ ...menu, form: bad }), menu, JSON.stringify(bad));
   // No tab line read (a lone question, or a narrow pane that wraps it): the form still comes.
   assert.deepEqual(ask({ id: "0a", options: [{ n: 1, label: "Apple" }], form })?.form, form);
+  // ★ is kept on a single-select, on one of its options; any other comes off, the form staying.
+  const single = { ...one, multiSelect: false };
+  const starred = (recommended: unknown) => ask({ ...menu, form: { ...form, questions: [{ ...single, recommended }] } })?.form?.questions[0];
+  assert.equal(starred(1)?.recommended, 1);
+  for (const bad of [2, -1, 0.5, "1", null]) assert.deepEqual(starred(bad), single, JSON.stringify(bad));
+  assert.deepEqual(ask({ ...menu, form: { ...form, questions: [{ ...one, recommended: 0 }] } })?.form, form, "no ★ on a multi-select");
+});
+
+test("a bot's open ask_you card, as the PC sends it, reaches the phone whole: its ask, its form and ★", () => {
+  const item = { id: "f-0a1b2c3d", botId: "b1", at: "2026-12-15T09:00:00Z", kind: "decision" as const, question: "어느 쪽으로 고칠까요?", options: [{ label: "A" }, { label: "B", detail: "느리지만 안전" }], recommended: 1 };
+  const sent = decisionAsk("정리봇", item)!;
+  const read = stateOf({ sessions: [{ id: "ab", pc: "p", folder: "f", mood: "waiting", agent: true, ask: sent }], pcs: [] })?.sessions[0]?.ask;
+  assert.deepEqual(read, sent);
+  assert.equal(read?.form?.id, "decision-f-0a1b2c3d", "the form keeps the card's id, which POST /api/answer takes");
+  assert.equal(read?.form?.questions[0]?.recommended, 1);
+});
+
+test("a question or permission the PC holds for Claude reaches the phone whole, a permission marked so", () => {
+  const words = { ask: (tool: string) => `${tool} 사용을 승인할까요?`, allow: "승인", always: "항상 승인", deny: "거절" };
+  const read = (card: Parameters<typeof heldAsk>[0]) => {
+    const sent = heldAsk(card, words);
+    return [sent, stateOf({ sessions: [{ id: "ab", pc: "p", folder: "f", mood: "waiting", agent: true, ask: sent }], pcs: [] })?.sessions[0]?.ask] as const;
+  };
+  const [ask, askRead] = read({ id: "6f1c2d3e-0000-4000-8000-000000000001", session: "k", kind: "ask", questions: [{ header: "Fruit", question: "Which?", multiSelect: true, options: [{ label: "A" }, { label: "B", description: "b" }] }] });
+  assert.deepEqual(askRead, ask);
+  const [perm, permRead] = read({ id: "6f1c2d3e-0000-4000-8000-000000000002", session: "k", kind: "permission", tool: "Bash", target: "npm test", always: "Bash(npm test)" });
+  assert.deepEqual(permRead, perm);
+  assert.equal(permRead?.form?.permission, true);
+  assert.equal(permRead?.form?.id, "hook-6f1c2d3e-0000-4000-8000-000000000002");
 });
 
 test("usage, PC ids and accounts are checked like the rest", () => {

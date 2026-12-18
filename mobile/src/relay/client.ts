@@ -35,7 +35,7 @@ export type RelayStatus =
   /** First pairing: show these digits until the PC says "paired". */
   | { kind: "confirm"; code: string }
   | { kind: "connected" }
-  /** 4000: another device took this phone's place. Reconnects only when asked: the button, or the app coming back (connection.tsx). */
+  /** 4000: another device took this phone's place. Reconnects only when asked: the button, the app coming back, or once 5 s after in front (connection.tsx). */
   | { kind: "replaced" }
   /** 1003/1009: the relay refused what we sent -- a bug. Reconnects only when asked. */
   | { kind: "error" }

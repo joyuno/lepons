@@ -9,7 +9,7 @@ import type { IpcMain } from "electron";
 
 import { isLlmPlatform, LLM_KEY_ENV, LLM_PLATFORMS, LLM_PORTS, llmBaseUrl, modelsFrom, opencodeLlm, platformHeaders, platformModels, validModel, type LlmPlatform, type LocalLlm } from "../agent/local-llm.ts";
 import type { Machine } from "../machine/machine.ts";
-import { CLAUDE_TOKEN, claudeOrder, CONFIG_ENV, isAccountAgent, isLoginAccount, LOGIN_AGENTS, loginDir, SIGN_IN_FILE, TOKEN_KIND, type AccountAgent, type ClaudeAccounts } from "../agent/claude-accounts.ts";
+import { BACK_KEEP_MS, CLAUDE_TOKEN, claudeOrder, CONFIG_ENV, isAccountAgent, isLoginAccount, LOGIN_AGENTS, loginDir, SIGN_IN_FILE, TOKEN_KIND, type AccountAgent, type ClaudeAccounts } from "../agent/claude-accounts.ts";
 import { posixQuote } from "../session/state.ts";
 import { channels, sessionKey, type LlmFound, type LlmSaved, type LlmState, type NodeConfig } from "../shared/ipc.ts";
 import type { ConnectOptions } from "../ssh/connect.ts";
@@ -32,6 +32,7 @@ function accountsRead(kept: Partial<ClaudeAccounts> | undefined): ClaudeAccounts
     names: record(kept.names, (one): one is string => typeof one === "string"),
     logins: strings(kept.logins).filter(isLoginAccount),
     spent: record(kept.spent, (one): one is number => typeof one === "number"),
+    back: record(kept.back, (one): one is number => typeof one === "number"),
     ...(kept.noDefault === true ? { noDefault: true } : {}),
   };
 }
@@ -65,19 +66,26 @@ export interface LlmHost {
   /**
    * The folder's connection, ready for a session on `node`: "" when it has
    * none, "unreachable" or "nokey" when it has one that cannot work from
-   * there -- never a quiet fall back to another model.
+   * there -- never a quiet fall back to another model. A bot's own `llmId`
+   * wins over the folder's; one no longer registered is "unreachable".
    */
-  launchFor(key: string, node: NodeConfig): Promise<LlmLaunch | "" | "unreachable" | "nokey">;
+  launchFor(key: string, node: NodeConfig, llmId?: string): Promise<LlmLaunch | "" | "unreachable" | "nokey">;
+  /** The registered connections, by id and name only: never a key or an address. */
+  llms(): Array<{ id: string; name: string }>;
   /** Claude's accounts as set in 설정 → AI 계정 (agent/claude-accounts.ts), tokens removed since left out. */
   claudeAccounts(): ClaudeAccounts;
   /** An AI's accounts (Claude's or Codex's), as claudeAccounts. */
   accounts(agent: AccountAgent): ClaudeAccounts;
+  /** Whether a login made inside Lepons (설정 → AI 계정) is signed in on this PC for that AI. */
+  hasSignedInLogin(agent: AccountAgent): boolean;
   /** An account skipped until `until` (epoch ms): at its limit, or its sign-in failed. Kept across restarts. */
   markSpent(agent: AccountAgent, id: string, until: number): void;
   /** An account's name to show: the one given, a token's key label, or undefined for the default wording. */
   accountName(agent: AccountAgent, id: string): string | undefined;
   /** A key from 내 API 키 in a session's variable `name`: in its environment here, through a key file on another PC. */
   secretLaunch(node: NodeConfig, keyId: string, name: string): Promise<LlmLaunch | "unreachable" | "nokey">;
+  /** The ids of 내 API 키's keys for `platform`. */
+  keyIds(platform: LlmKey["platform"]): string[];
   stop(): void;
 }
 
@@ -304,6 +312,7 @@ export function startLlmHost(deps: LlmHostDeps): LlmHost {
       names: kept?.names ?? {},
       logins,
       spent,
+      back: Object.fromEntries(Object.entries(kept?.back ?? {}).filter(([id, at]) => at > now - BACK_KEEP_MS && (id === "" || tokens.includes(id) || logins.includes(id)))),
       ...(kept?.noDefault === true ? { noDefault: true } : {}),
     };
   };
@@ -329,7 +338,11 @@ export function startLlmHost(deps: LlmHostDeps): LlmHost {
     // A limit mark is only ever taken off here (the operator saw it lifted), never put on: kept are those still given.
     const still = given.spent && typeof given.spent === "object" ? given.spent : undefined;
     const spent = still ? { spent: Object.fromEntries(Object.entries(accountsOf(which).spent ?? {}).filter(([id]) => id in still)) } : {};
-    return keep(which, { order, ...spent, ...(typeof given.auto === "boolean" ? { auto: given.auto } : {}), ...(typeof given.noDefault === "boolean" ? { noDefault: given.noDefault } : {}) });
+    // Taken off by hand (a mark dropped, or ↺ on an account full only by its reading): its older readings stop counting.
+    const gone = Object.keys(accountsOf(which).spent ?? {}).filter((id) => still && !(id in still));
+    const asked = given.back && typeof given.back === "object" ? Object.keys(given.back) : [];
+    const back = gone.length + asked.length > 0 ? { back: { ...accountsOf(which).back, ...Object.fromEntries([...gone, ...asked].map((id) => [id, Date.now()])) } } : {};
+    return keep(which, { order, ...spent, ...back, ...(typeof given.auto === "boolean" ? { auto: given.auto } : {}), ...(typeof given.noDefault === "boolean" ? { noDefault: given.noDefault } : {}) });
   });
   // A login of its own: made here, signed in on each PC the first time a session there starts with it.
   deps.ipcMain.handle(channels.accountAdd, (_event, agent: unknown, label: unknown): ClaudeAccounts => {
@@ -515,9 +528,10 @@ export function startLlmHost(deps: LlmHostDeps): LlmHost {
   });
 
   return {
-    launchFor: async (key, node) => {
-      const llm = saved.llms.find((one) => one.id === saved.folders[key]);
-      if (!llm) return "";
+    llms: () => saved.llms.map(({ id, name }) => ({ id, name })),
+    launchFor: async (key, node, llmId) => {
+      const llm = saved.llms.find((one) => one.id === (llmId ?? saved.folders[key]));
+      if (!llm) return llmId === undefined ? "" : "unreachable";
       const secret = secretOf(llm);
       if (llm.keyId && secret === undefined) return "nokey";
       let reach: string | undefined;
@@ -539,8 +553,10 @@ export function startLlmHost(deps: LlmHostDeps): LlmHost {
     },
     claudeAccounts: () => accountsOf("claude"),
     accounts: (agent) => accountsOf(agent),
+    hasSignedInLogin: (agent) => (accountsShown(agent).signedIn?.length ?? 0) > 0,
     markSpent: (agent, id, until) => {
-      keep(agent, { spent: { ...accountsOf(agent).spent, [id]: until } });
+      // until 0: taken off by hand, so the account's older readings stop counting too.
+      keep(agent, { spent: { ...accountsOf(agent).spent, [id]: until }, ...(until === 0 ? { back: { ...accountsOf(agent).back, [id]: Date.now() } } : {}) });
     },
     accountName,
     secretLaunch: async (node, keyId, name) => {
@@ -553,6 +569,7 @@ export function startLlmHost(deps: LlmHostDeps): LlmHost {
       const keyFile = await keyFileOn(node, dir, secret);
       return keyFile ? { flags: "", env: {}, keyFile, keyEnv: name } : "unreachable";
     },
+    keyIds: (platform) => keys.list().filter((key) => key.platform === platform).map((key) => key.id),
     stop: () => {
       for (const drop of [...pending.values()]) drop();
       for (const id of [...tunnels.keys()]) dropTunnel(id);

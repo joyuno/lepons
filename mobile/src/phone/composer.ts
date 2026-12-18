@@ -26,6 +26,29 @@ export interface FormAnswer { picks: number[]; text?: string }
 /** A question has its answer: a pick, a tick, or words. */
 export const formAnswered = (answer: FormAnswer | undefined): boolean => (answer?.picks.length ?? 0) > 0 || !!answer?.text?.trim();
 
-/** What 보내기 sends for a whole set (POST /api/answer), one per question: the PC types them and presses Submit. */
-export const formAnswers = (count: number, answers: ReadonlyArray<FormAnswer | undefined>): Array<{ picks: number[] } | { text: string }> =>
-  Array.from({ length: count }, (_, i) => (answers[i]?.text?.trim() ? { text: answers[i]!.text!.trim() } : { picks: [...(answers[i]?.picks ?? [])] }));
+/**
+ * Where words typed as a question's answer lead (Enter on the field, or a line sent from the bottom box): the next
+ * question still unanswered (forward, wrapping), "send" when every other one has its answer, nothing for empty words. A multi-select keeps
+ * its ticks open, so its words only move on (as the PC's card does) and never send by themselves.
+ */
+export function formNext(answers: ReadonlyArray<FormAnswer | undefined>, count: number, here: number, text: string, multiSelect: boolean): number | "send" | undefined {
+  if (!text.trim()) return undefined;
+  // Forward from this question and around, as the PC's card does.
+  for (let k = 1; k < count; k++) if (!formAnswered(answers[(here + k) % count])) return (here + k) % count;
+  return multiSelect ? undefined : "send";
+}
+
+/**
+ * What 보내기 sends for a whole set (POST /api/answer), one per question: the PC types them and presses Submit. Ticks
+ * with words go together: only a held card's multi-select has both (a single-select's words clear its pick).
+ */
+export const formAnswers = (count: number, answers: ReadonlyArray<FormAnswer | undefined>): Array<{ picks: number[] } | { text: string } | { picks: number[]; text: string }> =>
+  Array.from({ length: count }, (_, i) => {
+    const picks = [...(answers[i]?.picks ?? [])];
+    const text = answers[i]?.text?.trim();
+    return text ? (picks.length > 0 ? { picks, text } : { text }) : { picks };
+  });
+
+/** Each question's starting answer: its ★ option picked, on a single-select only and only when it is one of its options. */
+export const recommendedStart = (questions: ReadonlyArray<{ multiSelect: boolean; options: readonly unknown[]; recommended?: number }>): Array<FormAnswer | undefined> =>
+  questions.map((q) => (!q.multiSelect && Number.isInteger(q.recommended) && q.recommended! >= 0 && q.recommended! < q.options.length ? { picks: [q.recommended!] } : undefined));

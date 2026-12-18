@@ -82,7 +82,29 @@ var (
 	// 지워도 같다. 값 하나로 버킷을 나타내므로 따로 채워 줄 타이머가 없다.
 	full      = map[string]time.Time{}
 	lastSweep time.Time
+	// 거절 기록은 이유마다 1초에 한 줄만 남긴다(logRefused). 이유는 둘뿐이라 맵이 자라지 않는다.
+	refusedAt   = map[string]time.Time{}
+	refusedSkip = map[string]int{}
 )
+
+// logRefused는 거절을 한 줄 남긴다. 같은 이유로 1초 안에 또 오면 세기만 하고, 다음 줄에 skipped=N으로 붙인다.
+// 거절이 쏟아져도 하루 상한(logPerDay)을 채워 그날의 정상 기록을 밀어내지 못한다.
+func logRefused(short, role, why string, now time.Time) {
+	mu.Lock()
+	if now.Sub(refusedAt[why]) < time.Second {
+		refusedSkip[why]++
+		mu.Unlock()
+		return
+	}
+	skipped := refusedSkip[why]
+	refusedAt[why], refusedSkip[why] = now, 0
+	mu.Unlock()
+	if skipped > 0 {
+		log.Printf("refused room=%s role=%s why=%s skipped=%d", short, role, why, skipped)
+	} else {
+		log.Printf("refused room=%s role=%s why=%s", short, role, why)
+	}
+}
 
 // allow는 key에게 새 연결을 열 토큰이 있으면 하나 쓰고 true를 돌려준다.
 func allow(key string, now time.Time) bool {
@@ -246,14 +268,18 @@ func serveWS(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "bad request", http.StatusBadRequest)
 		return
 	}
+	short := id[:6] // 로그에는 방 ID 앞 6자리(128비트 중 24비트)만 남긴다.
 	ip := clientKey(r)
+	// 거절도 한 줄씩 남긴다. 폰이 서버까지 와서 막힌 일을 기록에서 볼 수 있게. IP는 남기지 않는다.
 	if !admit(ip) {
+		logRefused(short, role, "full", time.Now())
 		http.Error(w, "busy", http.StatusServiceUnavailable)
 		return
 	}
 	defer release(ip)
 	// 자리가 있을 때만 토큰을 쓴다. 한도에 막혀 다시 거는 동안 토큰까지 바닥나지 않게 한다.
 	if !allow(ip, time.Now()) {
+		logRefused(short, role, "rate", time.Now())
 		http.Error(w, "slow down", http.StatusTooManyRequests)
 		return
 	}
@@ -273,7 +299,6 @@ func serveWS(w http.ResponseWriter, r *http.Request) {
 	ws.SetReadLimit(maxMessage)
 
 	me := &conn{ws: ws, role: role}
-	short := id[:6] // 로그에는 방 ID 앞 6자리(128비트 중 24비트)만 남긴다.
 	log.Printf("conn room=%s role=%s", short, role)
 
 	peer, evicted := seat(id, me)

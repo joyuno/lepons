@@ -18,13 +18,19 @@ test("another PC's session, or one not open, is refused", () => {
 });
 
 test("no header, or one never expanded: one open session is it, two are unknown", () => {
-  for (const h of [undefined, "", "${LEPONS_SESSION}", "{env:LEPONS_SESSION}", "${env:LEPONS_SESSION}", "$LEPONS_SESSION"]) {
+  for (const h of [undefined, "", "{env:LEPONS_SESSION}", "${env:LEPONS_SESSION}", "$LEPONS_SESSION"]) {
     assert.deepEqual(callerSession(h, "local", ["local::r1"]), { ok: true, key: "local::r1" }, String(h));
     assert.deepEqual(callerSession(h, "local", ["local::r1", "local::r2"]), { ok: false, error: unknown }, String(h));
   }
   assert.deepEqual(callerSession(undefined, "local", []), { ok: false, error: unknown });
   // Another PC's open session does not make this PC's lone session ambiguous.
   assert.deepEqual(callerSession(undefined, "local", ["local::r1", "mac::r1"]), { ok: true, key: "local::r1" });
+});
+
+// Claude (and Grok) expand ${LEPONS_SESSION}: its text unexpanded is one started outside Lepons, e.g. typed in a terminal.
+test("Claude's header unexpanded is no Lepons session, even with one open", () => {
+  assert.deepEqual(callerSession("${LEPONS_SESSION}", "local", ["local::r1"]), { ok: false, error: unknown });
+  assert.deepEqual(callerSession(["${LEPONS_SESSION}"], "local", ["local::r1"]), { ok: false, error: unknown });
 });
 
 // A delegated or scheduled run sends NO_SESSION_KEY: it is no session, not the PC's only one.

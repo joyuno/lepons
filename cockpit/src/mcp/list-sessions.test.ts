@@ -10,7 +10,7 @@ import type { SessionRow } from "./sessions.ts";
 
 const catalog: RepoCatalog = { list: () => [], find: () => undefined };
 const nope = async () => ({ ok: false as const, error: "unused" });
-const hub: DelegationHub = { delegate: nope, check: nope, schedule: nope, schedules: nope, unschedule: nope, bot: nope, bots: nope, updateBot: nope };
+const hub: DelegationHub = { delegate: nope, check: nope, schedule: nope, schedules: nope, unschedule: nope, bot: nope, bots: nope, updateBot: nope, messageBot: nope, askYou: nope, suggest: nope };
 const rowA: SessionRow = { key: "local::a", pc: "PC", folder: "folder-a", agent: "Claude", mood: "working" };
 const rowB: SessionRow = { key: "local::b", pc: "PC", folder: "folder-b", agent: "Codex", mood: "done", goal: "ship it" };
 

@@ -12,6 +12,8 @@ export interface RemoteReadRequest {
   path: string;
   /** Per-repository salt for masking placeholders (spec section 8.5). */
   salt: string;
+  /** As LocalReadRequest's. */
+  maxBytes?: number;
 }
 
 const called = <T>(start: (done: (error: Error | null | undefined, value: T) => void) => void): Promise<T> =>

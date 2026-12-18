@@ -1,12 +1,17 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 
 import {
-  cronLine, installSchedule, parseLastRun, parseWhen, posixRunner, presetCron, presetOf, powershellLine, readSchedule, removeSchedule, runLog, runLogs, scheduleFiles,
-  launchdPlist, macLauncher, MAX_SCHEDULE_TEXT, NO_SESSION, runSession, scheduleTextProblem, setPaused, TASK_DENIED, windowsPause, windowsPrecheck, windowsRegister, windowsRunner, windowsUnregister, withCronLine, withCronPaused, withoutCronLine,
+  cronLine, describeWhen, installSchedule, scheduleInfo, parseLastRun, parseWhen, posixRunner, presetCron, presetOf, powershellLine, readSchedule, removeSchedule, runLog, runLogs, scheduleFiles,
+  launchdPlist, macLauncher, MAX_SCHEDULE_TEXT, NO_SESSION, runSession, runScheduleNow, scheduleTextProblem, setPaused, TASK_DENIED, windowsPause, windowsPrecheck, windowsRegister, windowsRunner, windowsUnregister, withCronLine, withCronPaused, withoutCronLine,
   type ScheduleMachine, type ScheduleSpec,
 } from "./schedule.ts";
 import { agentPath } from "./install.ts";
+import { currentLocale, setLocale } from "../i18n/i18n.ts";
 
 const cron = (when: string) => {
   const parsed = parseWhen(when);
@@ -456,4 +461,93 @@ test("a bootstrap that fails right after bootout is tried once more", async () =
   const { machine, calls } = fakeMachine(false, { text: "" }, "Darwin");
   await installSchedule(machine, "/home/me", spec, async () => true);
   assert.ok(calls.some((command) => /launchctl bootstrap [^|]*\|\| \{ sleep 1; launchctl bootstrap/.test(command)));
+});
+
+test("run now: Windows starts the task; POSIX starts run.sh detached, quoted; bad ids and missing schedules are refused", async () => {
+  const info = JSON.stringify({ name: "n", folder: "/f", cron: "0 9 * * *", executor: "claude", paused: true });
+  const last = (call: string) => Buffer.from(call.split(" ").at(-1)!, "base64").toString("utf16le").split("\n").at(-1);
+  const win = fakeMachine(true, { text: undefined });
+  win.files.set("C:/Users/me/.lepons/schedules/s-1/schedule.json", JSON.stringify({ ...JSON.parse(info), paused: undefined }));
+  assert.deepEqual(await runScheduleNow(win.machine, "C:/Users/me", "s-1"), { ok: true });
+  assert.equal(last(win.calls[0]!), "Start-ScheduledTask -TaskPath '\\Lepons\\' -TaskName 's-1'");
+  win.files.set("C:/Users/me/.lepons/schedules/s-1/schedule.json", info);
+  assert.deepEqual(await runScheduleNow(win.machine, "C:/Users/me", "s-1"), { ok: true });
+  assert.equal(last(win.calls[1]!), `Start-Process -FilePath 'powershell.exe' -ArgumentList '-NoProfile -NonInteractive -ExecutionPolicy Bypass -WindowStyle Hidden -File "C:\\Users\\me\\.lepons\\schedules\\s-1\\run.ps1"' -WindowStyle Hidden`, "a paused task is disabled: its action is started directly");
+
+  const run = (script: string) => `nohup /bin/sh '/home/my dir/.lepons/schedules/s-1/${script}' </dev/null >/dev/null 2>&1`;
+  const posix = fakeMachine(false, { text: "" });
+  const asked: unknown[] = [];
+  const record = posix.machine.run;
+  posix.machine.run = async (command, options) => { asked.push(options); return record(command, options); };
+  posix.files.set("/home/my dir/.lepons/schedules/s-1/schedule.json", info);
+  assert.deepEqual(await runScheduleNow(posix.machine, "/home/my dir", "s-1"), { ok: true });
+  assert.deepEqual(asked, [{ login: true }], "through the login shell, for Homebrew's tmux on a Mac");
+  assert.deepEqual(posix.calls, [`( if [ "$(uname -s)" = Darwin ]; then ${run("launch.sh")}; else ${run("run.sh")}; fi ) </dev/null >/dev/null 2>&1 &`], "a Mac starts launch.sh (the tmux session holds the keychain), the rest run.sh");
+
+  for (const id of ["s 1", "s'1", "s-1; rm -rf ~", "../x", ""]) {
+    assert.deepEqual(await runScheduleNow(posix.machine, "/home/me", id), { ok: false, error: `unknown_schedule: ${id} is not on that machine` });
+  }
+  assert.equal(posix.calls.length, 1, "a refused id runs nothing");
+  const gone = await runScheduleNow(posix.machine, "/home/me", "s-9");
+  assert.deepEqual(gone, { ok: false, error: "unknown_schedule: s-9 is not on that machine" });
+});
+
+test("run now: the POSIX command is valid sh and starts the runner", { skip: spawnSync("sh", ["-c", "true"]).error ? "no sh here" : false }, async () => {
+  const home = mkdtempSync(join(tmpdir(), "lepons-run-now-"));
+  try {
+    const folder = `${home}/.lepons/schedules/s-1`;
+    mkdirSync(folder, { recursive: true });
+    for (const script of ["run", "launch"]) writeFileSync(`${folder}/${script}.sh`, `sleep 2\necho ${script} > "$(dirname "$0")/marker"\n`);
+    writeFileSync(`${folder}/schedule.json`, JSON.stringify({ name: "n", folder: "/f", cron: "0 9 * * *", executor: "claude" }));
+    const { machine } = fakeMachine(false, { text: "" });
+    machine.readText = async (path) => ({ ok: true, contents: readFileSync(path, "utf8") });
+    machine.run = async (command) => { const ran = spawnSync("sh", ["-c", command]); return { code: ran.status ?? 1, output: String(ran.stderr) }; };
+    const began = Date.now();
+    assert.deepEqual(await runScheduleNow(machine, home, "s-1"), { ok: true });
+    assert.ok(Date.now() - began < 1000, "returns at once, not when the runner ends");
+    const expected = process.platform === "darwin" ? "launch" : "run";
+    for (let wait = 0; wait < 50 && !existsSync(`${folder}/marker`); wait++) await new Promise((resolve) => setTimeout(resolve, 100));
+    assert.equal(readFileSync(`${folder}/marker`, "utf8").trim(), expected);
+  } finally {
+    rmSync(home, { recursive: true, force: true });
+  }
+});
+
+test("weekday and weekly timetables are said in words, whichever way parseWhen was given them", () => {
+  const was = currentLocale();
+  setLocale("ko");
+  try {
+    const said = (input: string) => {
+      const parsed = parseWhen(input);
+      return parsed.ok ? describeWhen(parsed.when) : parsed.error;
+    };
+    assert.equal(said("weekdays 9:00"), "평일 09:00");
+    assert.equal(said("0 9 * * 1-5"), "평일 09:00");
+    assert.equal(said("weekly mon 9:00"), "매주 월 09:00");
+    assert.equal(said("0 9 * * 1"), "매주 월 09:00");
+    assert.equal(said("30 18 * * mon,fri"), "매주 월, 금 18:30");
+    assert.equal(said("daily 9:00"), "매일 09:00");
+    assert.equal(said("hourly"), "매시 00분");
+    setLocale("en");
+    assert.equal(said("weekdays 9:00"), "Weekdays at 09:00");
+    assert.equal(said("weekly mon 9:00"), "Every Mon at 09:00");
+    // zh's short weekday is already "周一": the phrase adds only "每", never a second 周.
+    setLocale("zh");
+    assert.equal(said("weekly mon 9:00"), "每周一 09:00");
+    assert.equal(said("30 18 * * mon,fri"), "每周一, 周五 18:30");
+  } finally {
+    setLocale(was);
+  }
+});
+
+test("a schedule a bot made carries the bot's key behind the no-session mark, in both runners and in schedule.json", () => {
+  const owner = "n1::r1::bot:리뷰어";
+  const value = "-n1%3A%3Ar1%3A%3Abot%3A%EB%A6%AC%EB%B7%B0%EC%96%B4";
+  assert.match(posixRunner("s-1", "/srv", "claude -p", owner), new RegExp(`\\nexport LEPONS_SESSION='${value}'\\n`));
+  assert.match(windowsRunner("s-1", "C:/x", "claude -p", owner), new RegExp(`\\n\\$env:LEPONS_SESSION = '${value}'\\n`));
+  const spec = { id: "s-1", folder: "/srv", cron: "0 9 * * *", executor: "claude", name: "n", when: { minute: 0, hour: 9 }, command: "claude -p", instructions: "x" };
+  assert.equal((JSON.parse(scheduleInfo({ ...spec, owner })) as { owner?: string }).owner, owner);
+  assert.equal("owner" in JSON.parse(scheduleInfo(spec)), false);
+  assert.match(scheduleFiles({ ...spec, owner }, false)["run.sh"]!, /LEPONS_SESSION='-n1/);
+  assert.match(scheduleFiles(spec, false)["run.sh"]!, /\nexport LEPONS_SESSION=-\n/);
 });

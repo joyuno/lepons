@@ -4,7 +4,7 @@
     <meta charset="utf-8" />
     <meta
       http-equiv="Content-Security-Policy"
-      content="default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; font-src 'self' data:; img-src data: blob: 'self'; frame-src data:"
+      content="default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; font-src 'self' data:; img-src data: blob: 'self'; media-src 'self'; frame-src data:"
     />
     <title>Lepons</title>
     <link rel="stylesheet" href="renderer.css" />
@@ -173,6 +173,7 @@
       .footRow[aria-checked="true"] .footSwitch::after { transform: translateX(12px); }
       .footRow[aria-busy="true"] .footSwitch { opacity: .5; }
       .footHint { padding-top: 0; }
+      .footWait { display: flex; align-items: center; gap: 8px; min-height: 30px; padding: 0 10px; color: var(--muted); }
       .footSep { height: 1px; margin: 4px 6px; background: var(--line); }
       .footRow:disabled { cursor: default; opacity: .7; }
       .footAct { flex: none; height: 24px; padding: 0 8px; border: 1px solid var(--line); border-radius: 6px; background: none; cursor: pointer; }
@@ -305,8 +306,8 @@
       /* Keyboard focus in the rail and the footer: the block's own fill, a step past hover's. A ring drawn
          around a tab lay over the next one and was cut by it. */
       :is(#railNav .railTab, .railListHead .iconBtn, .footItem, #usageToggle):focus-visible { outline: none; background: var(--line); color: var(--text); }
-      #workflowBadge { margin-left: auto; }
-      body.railCollapsed #workflowBadge { position: absolute; top: 0; right: 0; margin: 0; }
+      :is(#workflowBadge, #botsBadge) { margin-left: auto; }
+      body.railCollapsed :is(#workflowBadge, #botsBadge) { position: absolute; top: 0; right: 0; margin: 0; }
       .railTabIcon { flex: none; }
       #railToggle {
         border: 0; background: none; color: var(--muted); cursor: pointer;
@@ -561,9 +562,44 @@
          on Windows and Linux with no OS frame, the usual ─ □ ✕. */
       #titleBar { display: flex; align-items: center; height: var(--topBar); flex: 0 0 var(--topBar); }
       body:not(.winControls) #winControls { display: none; }
+      /* Search, dead centre of the window: the bar starts after the rail (but spans the window on macOS), so it is moved
+         back by half the rail. Its width is from the window's, clear of the buttons at either end. It opens the search window. */
+      #titleBar { position: relative; }
+      #titleSearch {
+        position: absolute; left: 50%; top: 50%; translate: -50% -50%; z-index: 1; width: 400px; max-width: calc(100vw - 600px); min-width: 120px; height: 24px;
+        display: flex; align-items: center; gap: 7px; padding: 0 6px 0 9px; margin: 0; border: 1px solid var(--line); border-radius: 6px;
+        background: var(--panel); color: var(--muted); font: 12px var(--sans); text-align: left; cursor: pointer; -webkit-app-region: no-drag; app-region: no-drag;
+        transition: border-color var(--t-fast) var(--ease), color var(--t-fast) var(--ease);
+      }
+      body:not(.trafficLights) #titleSearch { left: calc(50% - var(--rail) / 2); }
+      body.railCollapsed:not(.trafficLights) #titleSearch { left: calc(50% - 21px); }
+      #titleSearch:hover { border-color: var(--muted); color: var(--text); }
+      #titleSearch:focus-visible { border-color: var(--live); outline: none; }
+      #titleSearchText { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+      #titleSearch kbd { flex: none; font: 600 10px var(--sans); padding: 0 4px; border: 1px solid var(--line); border-radius: 3px; color: var(--muted); line-height: 15px; }
       .titleDrag { flex: 1; align-self: stretch; -webkit-app-region: drag; app-region: drag; }
       #titleBar .paneBtn { width: 28px; height: 24px; margin: 0 2px; -webkit-app-region: no-drag; app-region: no-drag; }
-      #titleBar .paneBtn .splitIcon { vertical-align: middle; }
+      /* 칸 배치: the board under its button, in the chat menu's look (.chatMenu); a cell is one pane of the grid. */
+      #paneLayoutWrap { position: relative; display: flex; }
+      #paneLayout { display: inline-grid; place-items: center; }
+      #layoutPicker {
+        position: absolute; top: calc(100% + 4px); right: 0; z-index: 7; padding: 8px; border: 1px solid var(--line); border-radius: 10px;
+        background: var(--panel); box-shadow: 0 10px 28px rgba(0, 0, 0, .3); -webkit-app-region: no-drag; app-region: no-drag;
+        animation: layoutPickerIn .12s var(--ease);
+      }
+      #layoutPicker[hidden] { display: none; }
+      /* Above a pane's find bar (6); on macOS the band is its own layer (4), lifted while the board is open. */
+      body.trafficLights #titleBar:has(#layoutPicker:not([hidden])) { z-index: 7; }
+      #layoutPicker:focus { outline: none; }
+      @keyframes layoutPickerIn { from { opacity: 0; transform: translateY(-4px); } }
+      @media (prefers-reduced-motion: reduce) { #layoutPicker { animation: none; } }
+      #layoutBoard { display: grid; grid-template-columns: repeat(6, 18px); gap: 3px; }
+      #layoutBoard button { width: 18px; height: 18px; padding: 0; border: 1px solid var(--line); border-radius: 3px; background: none; cursor: pointer; }
+      #layoutBoard button:focus-visible { outline: none; }
+      #layoutBoard button.now { box-shadow: inset 0 0 0 1px var(--live); }
+      #layoutBoard button.on { border-color: var(--live); background: color-mix(in srgb, var(--live) 35%, transparent); }
+      #layoutBoard.blocked button.on { border-color: var(--muted); background: var(--raise); cursor: default; }
+      #layoutNote { min-height: 15px; margin-top: 6px; font-size: 11.5px; color: var(--muted); white-space: nowrap; text-align: center; }
       #winControls { display: flex; align-self: stretch; margin-left: 6px; -webkit-app-region: no-drag; app-region: no-drag; }
       #winControls button {
         width: 46px; padding: 0; border: 0; border-radius: 0; background: none; color: var(--muted);
@@ -640,6 +676,9 @@
       /* A 2px band across the top, one colour per project; inset, so no size changes. */
       :root { --band-l: 58%; }
       :root[data-theme="light"] { --band-l: 42%; }
+      /* A bot's colour (bot-pictures.ts botColor): its picture's hue at these, as on the phone. */
+      :root { --bot-s: 75%; --bot-l: 70%; }
+      :root[data-theme="light"] { --bot-s: 70%; --bot-l: 28%; }
       .paneHeader { box-shadow: inset 0 2px 0 hsl(var(--band-h, 0) 65% var(--band-l) / var(--band-a, 0)); }
       .paneHeader[style*="--band-h"] { --band-a: 1; }
       /* The name takes what the buttons leave, and gives way first: buttons keep their size and their one line. */
@@ -715,7 +754,7 @@
       .paneHandle:hover { background: var(--line); }
       /* The read trail (read-trail.ts): a pane's AI reading another PC's shared folder. Values from the approved mockup
          (docs/superpowers/specs/assets/2026-12-11-read-trail-mock.html); --read-h is the read folder's band hue. */
-      .readBadge, .readTint, .readFlash, .paneLeaf.readSource, .readLayer > * { --pc: hsl(var(--read-h) 65% var(--band-l, 58%)); }
+      .readBadge, .readTint, .readFlash, .paneLeaf.readSource, .readLayer > *, .readLit { --pc: hsl(var(--read-h) 65% var(--band-l, 58%)); }
       .paneHeader { position: relative; }
       /* With badges the name stops taking the free space; the last badge takes it, so the buttons stay put. */
       .paneHeader:has(.readBadges) .name { flex-grow: 0; }
@@ -768,8 +807,16 @@
         content: ""; position: absolute; inset: 0; border-radius: 5px; border: 2px solid var(--live); pointer-events: none; z-index: 3; animation: readJump .9s var(--ease) forwards;
       }
       @keyframes readJump { 0% { opacity: 0; } 20% { opacity: 1; } 100% { opacity: 0; } }
-      /* The light tail, over the panel: once per request, through the gutters. */
-      .readLayer { position: fixed; z-index: 5; pointer-events: none; overflow: hidden; }
+      /* The light tail, over the window (it may leave from the side panel): once per request, through the gutters. */
+      .readLayer { position: fixed; inset: 0; z-index: 5; pointer-events: none; overflow: hidden; }
+      /* The side-panel row a tail leaves from, when its folder has no pane: lit once (read-trail.ts light()). */
+      .readLit { position: relative; }
+      .readLit::after {
+        content: ""; position: absolute; inset: 0; pointer-events: none;
+        background: color-mix(in srgb, var(--pc) 20%, transparent); box-shadow: inset 2px 0 0 var(--pc), inset 0 0 0 1px color-mix(in srgb, var(--pc) 45%, transparent);
+        opacity: 0; animation: readLit 1.6s var(--ease) forwards;
+      }
+      @keyframes readLit { 0% { opacity: 0; } 10% { opacity: 1; } 55% { opacity: 1; } 100% { opacity: 0; } }
       .readLayer > * { position: absolute; inset: 0; }
       .readSeg { position: absolute; height: 8px; transform-origin: 0 50%; overflow: hidden; }
       .readBeam {
@@ -865,7 +912,7 @@
       .chatAnswer mark { background: color-mix(in srgb, var(--live) 30%, transparent); color: inherit; border-radius: 2px; }
       .chatAnswer .wikilink { color: var(--link); }
       .chatCopy { width: 22px; height: 22px; margin-left: -4px; opacity: .6; }
-      .chatAgent:hover .chatCopy, .chatCopy:focus-visible { opacity: 1; }
+      .chatAgent:hover .chatCopy, .botRoomBot:hover .chatCopy, .chatCopy:focus-visible { opacity: 1; }
       .chatCopy.copied { color: var(--go); opacity: 1; }
       .chatCopy .lucide { display: block; margin: auto; }
       .chatWork { align-self: flex-start; max-width: 100%; }
@@ -938,6 +985,8 @@
       .chatAsk.sent { opacity: .6; }
       .chatAsk.settling { opacity: .85; }
       .chatAskQuestion { margin: 0; font-weight: 600; overflow-wrap: anywhere; }
+      .chatLepons { align-self: center; font-size: 12px; opacity: .7; }
+      .chatLepons p { margin: 4px 0 0; overflow-wrap: anywhere; white-space: pre-wrap; }
       .chatAskCode {
         max-width: 100%; max-height: 12em; overflow: auto; padding: 4px 8px; border-radius: 5px; background: var(--raise);
         font: .96em var(--code-font, var(--mono)); white-space: pre-wrap; overflow-wrap: anywhere;
@@ -1034,6 +1083,17 @@
       .chatSuggest.history .chatSuggestRow { padding: 5px 10px; }
       .chatSuggest.history .chatSuggestName { flex: 1; max-width: none; white-space: normal; overflow-wrap: anywhere; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 3; font-family: inherit; font-size: 11.5px; line-height: 1.45; }
       .chatSuggestDetail { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--muted); font-size: 12px; }
+      /* Opens 4px up and in (120ms), closes in 90ms: [hidden] is display: none, so display goes along discretely. */
+      .chatSuggest { transition: opacity 90ms var(--ease-out), transform 90ms var(--ease-out), display 90ms var(--ease-out) allow-discrete; }
+      .chatSuggest:not([hidden]) { transition-duration: 120ms; }
+      .chatSuggest[hidden] { opacity: 0; transform: translateY(4px); pointer-events: none; }
+      @starting-style { .chatSuggest:not([hidden]) { opacity: 0; transform: translateY(4px); } }
+      @media (prefers-reduced-motion: reduce) { .chatSuggest { transition: none; } }
+      /* The @ list's bots (chat-view.ts mentionRows): a head over them, each its picture before its name; a paused one dim. */
+      .chatSuggestHead { flex: none; padding: 6px 10px 2px; color: var(--muted); font-size: 11.5px; }
+      .chatSuggestRow:has(> [role="img"]) { align-items: center; gap: 8px; }
+      .chatSuggestRow > [role="img"] { flex: none; }
+      .chatSuggestRow.dim { opacity: .55; }
       .chatLost { flex: none; margin: 0; padding: 6px 12px; text-align: center; font-size: 12.5px; color: var(--live); background: var(--raise); border-bottom: 1px solid var(--line); }
       .chatLost[hidden], .chatLostRetry[hidden] { display: none; }
       .chatLostRetry { margin: 0 0 0 10px; padding: 2px 10px; border: 1px solid var(--line); border-radius: 6px; background: var(--panel); color: var(--text); font: inherit; cursor: pointer; }
@@ -1108,8 +1168,8 @@
       }
       .wmPill[hidden] { display: none; }
       #workflow { flex: 1; min-height: 0; min-width: 0; position: relative; overflow: hidden; background: var(--ground); }
-      /* --- the 자동화 view (automation.ts): today's line, bot cards, a quiet
-         paged job list whose buttons show on hover, Claude routines under it. */
+      /* --- the 예약 작업 view (automation.ts): today's line, the one schedule list (its rows below), a quiet
+         paged PC job list whose buttons show on hover, Claude routines under it. */
       #automation { flex: 1; min-height: 0; min-width: 0; overflow: auto; background: var(--panel); }
       .auto { display: flex; flex-direction: column; gap: 22px; min-height: 100%; box-sizing: border-box; padding: 22px 28px; font-size: 13px; }
       .autoSection { display: flex; flex-direction: column; gap: 10px; min-width: 0; }
@@ -1120,9 +1180,11 @@
       .autoFold::before { content: "▾"; display: inline-block; width: 14px; color: var(--muted); }
       .autoFold[aria-expanded="false"]::before { content: "▸"; }
       .autoMuted { color: var(--muted); font-size: 12px; }
+      .botPic { position: relative; display: inline-block; flex: none; }
+      .botPic img { position: absolute; inset: 0; width: 100%; height: 100%; }
+      .botPicBody { pointer-events: none; }
       .autoMuted.bad, .autoSaid { color: var(--stop); font-size: 12px; margin: 0; }
       p.autoMuted { margin: 0; }
-      .autoDim { color: var(--dim); }
       .autoGo { margin-left: auto; padding: 7px 14px; border-radius: 5px; border: 1px solid var(--live); background: var(--live); color: #21160a; font-size: 12.5px; font-weight: 600; cursor: pointer; }
       .autoBtn { padding: 7px 12px; border-radius: 5px; border: 1px solid var(--line); background: var(--raise); font-size: 12.5px; cursor: pointer; }
       .autoBtn:hover { border-color: var(--muted); }
@@ -1130,7 +1192,6 @@
       .autoLink:hover:not(:disabled) { color: var(--text); text-decoration: underline; }
       .autoLink:disabled { color: var(--dim); cursor: default; }
       .autoHead .autoLink { align-self: auto; }
-      .autoHead .autoCrumb { color: var(--muted); font-size: 12.5px; }
       .autoLine { position: relative; height: 64px; margin-top: 12px; }
       .autoTrack, .autoGone { position: absolute; left: 0; top: 18px; height: 2px; background: var(--line); }
       .autoTrack { right: 0; }
@@ -1139,7 +1200,6 @@
       .autoNowTag { position: absolute; top: -14px; transform: translateX(-50%); color: var(--live); font-size: 11px; font-weight: 600; }
       .autoDot { position: absolute; top: 15px; width: 8px; height: 8px; margin-left: -4px; padding: 0; border: 0; border-radius: 50%; background: var(--muted); cursor: pointer; }
       .autoDot:hover { background: var(--text); }
-      .autoHeadEnd { margin-left: auto; }
       /* Today's point tooltip: #hoverTip's surface, with a chip in it. */
       .autoTip {
         position: fixed; z-index: 99; max-width: 380px; pointer-events: none;
@@ -1156,26 +1216,8 @@
       .autoDot.next { border-color: var(--live); }
       .autoTicks { position: absolute; left: 0; right: 0; top: 30px; display: flex; justify-content: space-between; color: var(--dim); font-size: 11px; }
       .autoNextTag { position: absolute; top: 46px; transform: translateX(-50%); font-size: 11.5px; white-space: nowrap; }
-      .autoCards { display: grid; grid-template-columns: repeat(auto-fill, minmax(240px, 1fr)); gap: 12px; }
-      .autoCard { display: flex; flex-direction: column; gap: 10px; padding: 14px 16px; border: 1px solid var(--line); border-radius: 8px; background: var(--ground); cursor: pointer; }
-      .autoCard:hover, .autoCard:focus-visible { border-color: var(--muted); outline: none; }
-      .autoCard:has(.lamp[data-status="waiting"]) { border-color: var(--live-dim); }
-      .autoCardHead { display: flex; align-items: center; gap: 8px; }
-      .autoCardHead strong { font-size: 14px; font-weight: 600; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-      .autoCardHead .autoMuted { margin-left: auto; white-space: nowrap; }
-      .autoCard.paused strong, .autoCard.paused .autoCardBody { color: var(--muted); }
-      .autoCardBody { font-size: 12.5px; line-height: 1.55; display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; white-space: pre-line; }
-      .autoCardFoot { display: flex; align-items: center; gap: 8px; min-height: 28px; color: var(--muted); font-size: 12px; }
-      .autoCardFoot .autoActs { margin-left: auto; }
-      .autoCardWait { display: none; color: var(--live); }
-      .autoCard:has(.lamp[data-status="waiting"]) .autoCardWait { display: inline; }
-      .autoCard:has(.lamp[data-status="waiting"]) .autoCardNext { display: none; }
-      .autoMissed { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 8px; color: var(--live); font-size: 12px; }
-      .autoMissed > span { margin-right: auto; }
-      .autoMissed .autoBtn { padding: 4px 10px; font-size: 12px; }
       .lamp.fail { background: var(--stop); }
       .autoActs { display: flex; gap: 2px; justify-content: flex-end; visibility: hidden; }
-      .autoCard:hover .autoActs, .autoCard:focus-within .autoActs,
       .autoJob:hover .autoActs, .autoJob:focus-within .autoActs, .autoJob.hot .autoActs { visibility: visible; }
       .autoIb { width: 28px; height: 28px; display: inline-grid; place-items: center; border: 0; border-radius: 5px; background: none; color: var(--muted); cursor: pointer; }
       .autoIb:hover, .autoIb:focus-visible { background: var(--line); color: var(--text); outline: none; }
@@ -1212,53 +1254,9 @@
       .autoSet { display: flex; flex-direction: column; }
       .autoSection > .autoLog { margin: 0; }
       .autoSet .setSchedForm { margin: 6px 0 10px; }
-      /* A bot's head: 자동화 / name on one line, where it works under the name, the buttons right; a long name wraps beside them. */
-      .autoBotHead { display: grid; grid-template-columns: auto auto minmax(0, 1fr) auto; align-items: baseline; gap: 4px 10px; }
-      .autoBotHead h2 { margin: 0; font-size: 18px; font-weight: 600; line-height: 1.4; word-break: keep-all; overflow-wrap: anywhere; }
-      /* The lamp hangs before the name, so a wrapped name and the line under it start where the name does. */
-      .autoBotHead h2 { padding-left: 16px; text-indent: -16px; }
-      .autoBotHead h2 .lamp { display: inline-block; margin-right: 9px; vertical-align: 3px; text-indent: 0; }
-      .autoBotWhere { grid-column: 3; padding-left: 16px; }
-      .autoBotTools { grid-column: 4; grid-row: 1 / 3; align-self: center; display: flex; gap: 6px; margin-left: 16px; }
-      .autoMore { position: relative; display: flex; }
-      .autoMore .setMenu { min-width: 160px; }
-      .autoBotGrid { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.15fr); gap: 28px; }
-      .autoSide { display: flex; flex-direction: column; gap: 24px; min-width: 0; }
-      .autoProfile { padding: 16px 18px; border: 1px solid var(--line); border-radius: 8px; background: var(--ground); line-height: 1.75; white-space: pre-line; }
-      .autoProfile p { margin: 0 0 12px; }
-      .autoProfile .autoRule { margin: 0; color: var(--live); font-size: 12.5px; }
-      /* 하는 일 and 최근 실행 share one column for times, so their words start at the same line; an empty note lines up with them. */
-      .autoWork { display: grid; grid-template-columns: 136px minmax(0, 1fr) 28px; gap: 12px; align-items: baseline; padding: 8px 10px; border-radius: 6px; white-space: pre-line; line-height: 1.55; word-break: keep-all; overflow-wrap: anywhere; }
-      .autoSide > .autoSection > p.autoMuted { padding: 0 10px; }
-      .autoWork:hover { background: var(--raise); }
-      /* See-through, not hidden: closing the bot dialog gives the focus back to the pencil that opened it. */
-      .autoWork .autoIb { opacity: 0; margin-top: -4px; }
-      .autoWork:hover .autoIb, .autoWork .autoIb:focus-visible { opacity: 1; }
-      /* The bot form's linkable jobs: one grid, so names, chips and times line up across rows; a row is its label (display: contents). */
-      .autoLinks { display: grid; grid-template-columns: auto minmax(0, 1fr) auto minmax(0, auto); align-items: center; gap: 6px 10px; }
-      .autoLinks > .setNote { grid-column: 1 / -1; }
-      .autoLinkRow { display: contents; cursor: pointer; }
-      .autoLinkRow .autoSrc { margin-left: 0; justify-self: start; white-space: nowrap; }
-      .autoLinkRow .autoWhen { white-space: normal; text-align: right; }
-      .autoFormGroup { display: flex; flex-direction: column; gap: 8px; }
-      .autoFormGroup + .autoFormGroup { border-top: 1px solid var(--line); padding-top: 14px; margin-top: 6px; }
-      .autoAddJob { font-size: 13px; }
       .autoSub { margin: 6px 0 2px; font-size: 12px; font-weight: 600; color: var(--muted); }
-      .autoRun { display: grid; grid-template-columns: 136px minmax(0, 1fr); gap: 12px; align-items: baseline; padding: 6px 10px; line-height: 1.55; word-break: keep-all; overflow-wrap: anywhere; }
-      .autoRun > .autoMuted { white-space: nowrap; }
-      .autoRun .lamp { display: inline-block; margin-right: 9px; vertical-align: 1px; }
       .autoFormJobs { display: flex; flex-direction: column; gap: 12px; }
-      .autoFormJob { display: flex; gap: 8px; align-items: flex-start; padding: 2px 0; border-radius: 6px; }
-      .autoFormJob.dragging { opacity: .45; }
       .autoFormJobFields { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 6px; padding-left: 10px; border-left: 2px solid var(--line); }
-      .autoHandleSide { display: flex; flex-direction: column; align-items: center; gap: 2px; }
-      .autoHandle { width: 26px; height: 28px; border: 0; border-radius: 5px; background: none; color: var(--muted); font-size: 16px; line-height: 1; cursor: grab; }
-      .autoHandle:hover, .autoHandle[aria-expanded="true"] { background: var(--raise); color: var(--text); }
-      .autoHandleTools { display: flex; flex-direction: column; gap: 2px; }
-      .autoHandleTools[hidden] { display: none; }
-      .autoHandleTools .autoIb { width: 26px; height: 24px; font-size: 15px; }
-      .autoFormFold > summary { cursor: pointer; }
-      .autoFormFold[open] > summary { margin-bottom: 8px; }
       /* The new-schedule and bot dialogs: title, a body that scrolls, and a footer that stays on screen. */
       dialog.autoDialog { padding: 0; width: min(580px, calc(100vw - 48px)); max-height: 85vh; }
       dialog.autoDialog[open] { display: flex; flex-direction: column; }
@@ -1272,11 +1270,474 @@
       /* A dialog's form fills its width: the 440px caps are for the settings page's column. */
       :is(#settingsPanel, .autoSet).autoDialogBody :is(.setSchedForm, select) { max-width: none; }
       :is(#settingsPanel, .autoSet).autoDialogFoot .setButtons { margin: 0 0 0 auto; flex-direction: row-reverse; justify-content: flex-start; }
+      /* The chat's /permissions (and /config) dialogs: a section a settings file, a row a rule, and the add form. */
+      .permFile h3 { margin: 16px 0 6px; font-size: 12.5px; }
+      .permFile > .setNote { margin-bottom: 4px; }
+      .permRule { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; align-items: center; gap: 8px; padding: 2px 0; }
+      .permRule code { overflow-wrap: anywhere; font: 12px var(--mono); }
+      .permBadge { padding: 1px 6px; border: 1px solid var(--line); border-radius: 4px; color: var(--muted); font-size: 11px; white-space: nowrap; }
+      .permBadge.deny { color: var(--stop); border-color: color-mix(in srgb, var(--stop) 40%, var(--line)); }
+      .permAdd { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: 16px 0 4px; }
+      :is(#settingsPanel, .autoSet) .permAdd select { display: inline-block; width: auto; margin: 0; padding: 7px 10px; }
+      .permAdd input { flex: 1 1 200px; width: auto; min-width: 0; }
+      .permAdd .autoBtn[aria-disabled="true"] { opacity: .5; cursor: default; }
+      .cfgRow .switch[aria-checked="true"] { color: var(--text); }
+      .cfgRow .switch[aria-checked="true"] i { background: color-mix(in srgb, var(--live) 35%, transparent); }
+      .cfgRow .switch[aria-checked="true"] i::after { background: var(--live); }
+      /* /config: a row a setting, its name left and its control right, its notes under both. */
+      .cfgRow { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 4px 16px; padding: 12px 0; border-bottom: 1px solid var(--line); }
+      .cfgRow > .setNote, .cfgNext { grid-column: 1 / -1; }
+      :is(#settingsPanel, .autoSet) .cfgRow select { width: auto; margin: 0; padding: 7px 10px; }
+      .cfgRow :disabled { opacity: .55; cursor: default; }
+      .cfgPair { display: flex; align-items: center; gap: 8px; }
+      .cfgPair input[type="text"] { width: 140px; padding: 7px 10px; }
+      :is(.cfgPair, .cfgNext) .autoBtn { flex: none; white-space: nowrap; }
+      .cfgFootText { align-self: stretch; display: flex; flex-direction: column; gap: 4px; }
+      .cfgNext { display: flex; align-items: center; gap: 12px; margin-top: 6px; }
+      .cfgNext[hidden] { display: none; }
+      /* The chat's command popups: a long note (a hook's command, a path) wraps anywhere instead of crushing the row's name. */
+      .chatMenu .chatMenuName { min-width: 35%; }
+      .chatMenu .chatMenuNote { overflow-wrap: anywhere; }
       label.autoCheck { display: flex; align-items: center; gap: 8px; margin: 2px 0; color: var(--text); font-size: 12.5px; }
       /* An AI's request (renderer/approval.ts): a field is its label, with a 바뀜 badge, its control, and what it was. */
       .approvalField { display: flex; flex-direction: column; gap: 6px; }
       .approvalField[hidden], .approvalField [hidden] { display: none; }
-      @media (max-width: 760px) { .autoBotGrid { grid-template-columns: minmax(0, 1fr); } }
+      /* --- 예약 작업's one list (automation.ts, bot-schedules.ts): 봇 예약, 폴더의 AI 예약 and PC 예약 under one header.
+         A row's buttons show on its hover or focus; a paused row is faded; a missed bot run is a banner above the list. */
+      .schedMissed { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; padding: 12px 14px; border: 1px solid var(--live-dim); border-radius: 10px; background: color-mix(in srgb, var(--live) 7%, var(--panel)); }
+      .schedMissedChip { padding: 1px 8px; border-radius: 999px; background: color-mix(in srgb, var(--stop) 16%, transparent); color: var(--stop); font-size: 12px; }
+      .schedMissedText { flex: 1; min-width: 200px; }
+      .schedMissed :is(.autoGo, .autoBtn) { margin: 0; padding: 5px 12px; }
+      .schedNew { padding: 14px 16px; border: 1px solid var(--line); border-radius: 10px; background: var(--ground); }
+      .schedList { border: 1px solid var(--line); border-radius: 10px; overflow-x: auto; }
+      .schedHead, .schedRow { display: grid; grid-template-columns: minmax(0, 2.2fr) minmax(0, 1.6fr) minmax(0, 1.3fr) minmax(0, 1fr) 200px; gap: 12px; align-items: center; min-width: 760px; padding: 9px 14px; }
+      .schedHead { color: var(--muted); font-size: 12px; background: var(--ground); border-bottom: 1px solid var(--line); }
+      .schedGroup { padding: 12px 14px 2px; color: var(--muted); font-size: 12px; font-weight: 600; }
+      .schedRow { padding: 10px 14px; }
+      .schedRow:hover, .schedRow:focus-within { background: var(--raise); }
+      .schedRow.paused { opacity: .55; }
+      .schedRow:hover .autoActs, .schedRow:focus-within .autoActs { visibility: visible; }
+      .schedRow .autoActs { align-items: center; gap: 6px; }
+      .schedWhat, .schedWho { display: flex; align-items: center; gap: 8px; min-width: 0; padding: 0; border: 0; background: none; color: inherit; font: inherit; text-align: left; cursor: pointer; }
+      .schedWho { color: var(--link); }
+      .schedWho.schedFolder { flex-direction: column; align-items: flex-start; gap: 0; color: inherit; cursor: default; }
+      .schedFolder > .schedName { max-width: 100%; }
+      .schedArrow { flex: none; color: var(--link); }
+      .schedName { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+      .schedWhen { display: flex; flex-direction: column; min-width: 0; }
+      .schedLast { display: flex; align-items: center; gap: 6px; min-width: 0; }
+      /* The bot's session lamp is unseen: while it works, 실행 중 shows in place of the last result. */
+      .schedLast > .lamp, .schedRunning { display: none; }
+      .schedRow:has(.lamp[data-status="working"]) .schedRunning { display: inline; color: var(--live); }
+      .schedRow:has(.lamp[data-status="working"]) .schedTone { display: none; }
+      .schedTone.good { color: var(--go); }
+      .schedTone.bad { color: var(--stop); }
+      .schedTone.wait { color: var(--live); }
+      .schedBtn { padding: 4px 10px; border: 1px solid var(--line); border-radius: 7px; background: none; color: var(--text); font-size: 12px; white-space: nowrap; cursor: pointer; }
+      .schedBtn:hover:not(:disabled), .schedBtn:focus-visible { border-color: var(--muted); }
+      .schedBtn:disabled { opacity: .5; cursor: default; }
+      .schedRuns { display: flex; flex-direction: column; gap: 4px; padding: 0 14px 12px 36px; }
+      .schedRuns .autoLink { padding: 0; font-size: 13px; }
+      .schedRuns > .setLink { align-self: flex-start; }
+      .schedSaid { padding: 0 14px 8px 36px; }
+      .schedEmpty { padding: 12px 14px; }
+      .schedForm { padding: 0 14px 4px 36px; }
+      .schedPc { padding: 12px 14px; border-top: 1px solid var(--line); }
+      /* --- the 봇 view (bots-view.ts): the bot list with 내가 볼 것 on top, the 지휘실 or a bot's chat, and the info panel.
+         Its band under ‹ 터미널 is a border, as the automation page's is. */
+      :root { --ease-out: cubic-bezier(0.3, 0, 1, 1); }
+      #bots { flex: 1; min-height: 0; min-width: 0; border-top: 44px solid var(--panel); background: var(--ground); }
+      /* List | middle | info panel. The panel is kept on or off (Ctrl+I); a narrow window has no room for it, so it
+         slides in over the middle as a drawer. */
+      .botPage { position: relative; overflow: clip; display: grid; grid-template-columns: 256px minmax(0, 1fr) 304px; flex: 1; height: 100%; min-height: 0; min-width: 0; }
+      .botPage:is(.noPanel, :has(> .botAside[hidden])) { grid-template-columns: 256px minmax(0, 1fr); }
+      .botPage.noPanel > .botAside { display: none; }
+      .botScrim { display: none; }
+      .botSide { display: flex; flex-direction: column; min-height: 0; overflow: hidden; background: var(--panel); border-right: 1px solid var(--line); }
+      .botSideTop { display: flex; align-items: center; gap: 6px; padding: 12px 8px 8px 16px; }
+      .botSideTitle { flex: 1; margin: 0; font-size: 14px; font-weight: 600; }
+      .botKbtn { display: flex; align-items: center; gap: 6px; height: 26px; padding: 0 7px; border: 1px solid var(--line); border-radius: 6px; background: none; color: var(--muted); font: inherit; font-size: 12px; cursor: pointer; }
+      .botKbtn:hover { border-color: var(--muted); color: var(--text); }
+      .botKbtn .lucide svg, .botSideLink .lucide svg { display: block; width: 13px; height: 13px; }
+      :is(.botKbtn, .botSwitch) kbd { font: 600 10.5px var(--sans); padding: 0 4px; border: 1px solid var(--line); border-radius: 3px; background: var(--raise); color: var(--muted); line-height: 15px; }
+      .botCreate { height: 26px; padding: 0 6px; border: 0; border-radius: 6px; background: none; color: var(--link); font: inherit; font-size: 12.5px; white-space: nowrap; cursor: pointer; }
+      .botCreate:hover { background: var(--raise); color: var(--text); }
+      .botSideScroll { display: flex; flex-direction: column; flex: 1; min-height: 0; overflow: auto; padding-bottom: 8px; }
+      .botSecHead { display: flex; align-items: center; gap: 6px; margin: 0; padding: 14px 16px 6px; color: var(--muted); font-size: 12px; font-weight: 600; }
+      .botSecHead.ask { color: var(--live); }
+      .botSecCount { min-width: 16px; height: 16px; padding: 0 4px; border-radius: 8px; background: var(--live); color: #21160a; font-size: 10.5px; display: grid; place-items: center; }
+      :root[data-theme="light"] .botSecCount { color: #fff; }
+      .botNeeds { display: flex; flex-direction: column; gap: 6px; padding: 0 8px; }
+      p.botNeedsNone { margin: 0; padding: 0 8px; font-size: 12px; }
+      /* The rows share the list's columns (subgrid), so the state column is as wide as its longest word and the lamps line up. */
+      .botSideList { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; row-gap: 1px; }
+      .botSideList > .botSideRow { display: grid; grid-column: 1 / -1; grid-template-columns: subgrid; width: auto; }
+      .botSideRow {
+        position: relative; display: flex; align-items: center; gap: 10px; width: calc(100% - 16px); margin: 1px 8px; padding: 8px; border: 0; border-radius: 6px;
+        background: none; color: var(--text); font: inherit; text-align: left; cursor: pointer;
+        transition: background var(--t-fast) var(--ease), box-shadow var(--t-fast) var(--ease), scale var(--t-fast) var(--ease);
+      }
+      .botSideRow:hover { background: var(--raise); }
+      .botSideRow.active { background: var(--raise); box-shadow: inset 2px 0 0 var(--live); }
+      .botSideRow.paused { opacity: .55; }
+      /* An answer dragged over a bot: that bot's colour, a little nearer. */
+      .botSideRow.drop { background: color-mix(in srgb, var(--bot) 14%, var(--panel)); box-shadow: inset 0 0 0 1.5px var(--bot); scale: 1.02; }
+      .botNames { display: flex; flex-direction: column; flex: 1; min-width: 0; line-height: 1.35; }
+      .botName, .botSub { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+      .botName { display: flex; align-items: center; gap: 6px; font-weight: 500; }
+      .botNameText { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+      .botRoomRow .botName { font-weight: 600; }
+      .botSub { color: var(--muted); font-size: 12px; }
+      .botSub.go { color: var(--go); }
+      .botSub.ask { color: var(--live); }
+      .botRowEnd { display: flex; flex-direction: column; align-items: flex-end; gap: 3px; flex: none; }
+      .botState { display: flex; align-items: center; gap: 5px; flex: none; color: var(--muted); font-size: 11.5px; white-space: nowrap; }
+      .botState.ask { color: var(--live); }
+      .botState.working { color: var(--go); }
+      .botUnread { min-width: 18px; height: 18px; padding: 0 5px; border-radius: 9px; background: var(--text); color: var(--ground); font-size: 11px; font-weight: 700; display: grid; place-items: center; animation: botPop .4s cubic-bezier(.34, 1.56, .64, 1) both; }
+      /* Bots overlapping: their pictures are transparent, so nothing is drawn behind them. */
+      .botStack { display: flex; flex: none; }
+      .botStack > .botPic + .botPic { margin-left: -10px; }
+      .botSideFoot { display: flex; flex-direction: column; gap: 2px; padding: 8px 8px 10px; border-top: 1px solid var(--line); }
+      .botSideLink { display: flex; align-items: center; gap: 8px; padding: 6px 8px; border: 0; border-radius: 6px; background: none; color: var(--link); font: inherit; font-size: 12.5px; text-align: left; cursor: pointer; }
+      .botSideLink:hover { background: var(--raise); color: var(--text); }
+      .botSideNote { margin: 0; padding: 2px 8px 0; font-size: 11.5px; }
+      .botMain { position: relative; display: flex; flex-direction: column; min-width: 0; min-height: 0; }
+      .botHead { display: flex; align-items: center; gap: 12px; min-height: 56px; padding: 8px 16px 8px 20px; border-bottom: 1px solid var(--line); }
+      .botHead[hidden] { display: none; }
+      .botHeadWho { display: flex; align-items: center; gap: 10px; min-width: 0; margin-left: -4px; padding: 4px 8px 4px 4px; border: 0; border-radius: 8px; background: none; color: var(--text); font: inherit; text-align: left; }
+      button.botHeadWho { cursor: pointer; }
+      button.botHeadWho:hover { background: var(--raise); }
+      .botHeadWho .botName { font-size: 15px; font-weight: 600; gap: 4px; }
+      .botHeadWho .botName .lucide { color: var(--muted); }
+      .botHeadWho .botName .lucide svg { display: block; width: 13px; height: 13px; }
+      .botHeadSub { display: flex; align-items: center; gap: 6px; color: var(--muted); font-size: 12px; white-space: nowrap; }
+      .botHeadChips { display: flex; gap: 6px; flex: none; }
+      .botHeadActs { display: flex; align-items: center; gap: 2px; margin-left: auto; }
+      .botIconBtn[aria-expanded="true"] { background: var(--raise); color: var(--text); }
+      .botBody { display: flex; flex-direction: column; flex: 1; min-height: 0; overflow: auto; }
+      p.botSoon { margin: 24px; min-height: 1lh; }
+      .botAside { display: flex; flex-direction: column; min-height: 0; overflow: hidden; background: var(--panel); border-left: 1px solid var(--line); }
+      .botAside[hidden] { display: none; }
+      .botAsideIn { display: flex; flex-direction: column; gap: 20px; flex: 1; min-height: 0; overflow: auto; padding: 16px 16px 18px; }
+      .botAsideSection { display: flex; flex-direction: column; gap: 8px; }
+      .botAsideSection h3 { display: flex; align-items: center; gap: 6px; margin: 0; color: var(--muted); font-size: 12px; font-weight: 600; }
+      .botAsideSection h3 .botMemLink { margin-left: auto; font-size: 12px; font-weight: 500; }
+      .botAsideFoot { display: flex; align-items: center; gap: 8px; padding: 10px 16px; border-top: 1px solid var(--line); }
+      .botAsideFoot .botMemLink { display: flex; align-items: center; gap: 5px; margin-left: auto; align-self: center; font-size: 12.5px; }
+      .botAsideFoot .autoBtn { padding: 4px 10px; font-size: 12px; }
+      .botWho { display: flex; align-items: center; gap: 12px; }
+      .botWhoWords { display: flex; flex-direction: column; min-width: 0; }
+      .botWhoWords b { font-size: 17px; font-weight: 700; line-height: 1.25; overflow-wrap: anywhere; }
+      .botWhoWords small { font-size: 12.5px; font-weight: 600; }
+      p.botWhere { margin: -12px 0 0; color: var(--muted); font-size: 12px; overflow-wrap: anywhere; }
+      .botFields { display: grid; grid-template-columns: 56px minmax(0, 1fr); align-items: center; gap: 6px 10px; font-size: 12.5px; }
+      .botField { display: contents; }
+      .botField > span:first-child { color: var(--muted); }
+      .botFields select { height: 28px; padding: 0 8px; border: 1px solid var(--line); border-radius: 6px; background: var(--ground); color: var(--text); font: inherit; }
+      .botFields select:focus { border-color: var(--live); outline: none; }
+      .botSeg { display: flex; padding: 2px; border: 1px solid var(--line); border-radius: 7px; background: var(--ground); }
+      .botSeg button { flex: 1; height: 24px; padding: 0 6px; border: 0; border-radius: 5px; background: none; color: var(--muted); font: inherit; font-size: 12px; white-space: nowrap; cursor: pointer; }
+      .botSeg button[aria-pressed="true"] { background: var(--raise); color: var(--text); font-weight: 600; }
+      .botAside input.botAddMem { width: 100%; height: 28px; padding: 0 10px; border: 1px dashed var(--line); border-radius: 6px; background: none; color: var(--text); font: inherit; font-size: 12px; }
+      .botAside input.botAddMem::placeholder { color: var(--muted); }
+      .botAside input.botAddMem:focus { border-style: solid; border-color: var(--live); outline: none; }
+      .botJob { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 8px 10px; border: 1px solid var(--line); border-radius: 8px; background: var(--ground); }
+      .botJob.paused { opacity: .65; }
+      .botJobText { display: flex; flex-direction: column; flex: 1 1 160px; min-width: 0; font-size: 12.5px; line-height: 1.4; overflow-wrap: anywhere; }
+      .botJobText small, .botNextRow small { color: var(--muted); font-size: 11.5px; }
+      :is(.botJobText, .botNextRow) small.ok { color: var(--go); }
+      :is(.botJobText, .botNextRow) small.bad { color: var(--stop); }
+      .botJobActs { display: flex; gap: 4px; margin-left: auto; }
+      .botJobActs .autoBtn { display: flex; align-items: center; gap: 4px; height: 24px; padding: 0 8px; font-size: 11.5px; }
+      .botJobActs .lucide svg { display: block; width: 11px; height: 11px; }
+      .botOften { display: flex; flex-wrap: wrap; gap: 6px; }
+      p.botInfoSaid { margin: 0; color: var(--stop); font-size: 12px; overflow-wrap: anywhere; }
+      p.botInfoSaid:empty { display: none; }
+      .botNextRow { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; align-items: center; gap: 4px 8px; padding: 6px 0; border-bottom: 1px solid var(--line); font-size: 12.5px; }
+      .botNextRow:last-child { border-bottom: 0; }
+      .botNextText { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+      .botNextRow small { white-space: nowrap; }
+      .botNeed {
+        display: flex; flex-direction: column; gap: 6px; padding: 8px 10px; border: 1px solid var(--live-dim); border-radius: 8px;
+        background: color-mix(in srgb, var(--live) 6%, var(--panel));
+      }
+      /* Only a card not drawn before rises in: a redraw does not replay it. */
+      .botNeed.fresh { animation: rise var(--t-mid) var(--ease); }
+      .botNeedOpen { display: flex; align-items: flex-start; gap: 8px; padding: 0; border: 0; background: none; color: var(--text); font: inherit; text-align: left; cursor: pointer; }
+      .botNeedText { display: flex; flex-direction: column; min-width: 0; font-size: 12.5px; line-height: 1.45; overflow-wrap: anywhere; }
+      .botNeedText .botSub { font-size: 11.5px; }
+      .botNeedActs { display: flex; justify-content: flex-end; gap: 6px; }
+      .botNeed > p.botSub { margin: 0; white-space: normal; }
+      .botNeed > p.botSub:empty { display: none; }
+      .botNeedActs .autoBtn { padding: 4px 10px; font-size: 12px; }
+      .botNeedActs .botNeedStart { border-color: var(--live); color: var(--live); }
+      .botWork { display: flex; align-items: flex-start; gap: 10px; font-size: 12.5px; }
+      .botWorkWords { display: flex; flex-direction: column; flex: 1; min-width: 0; line-height: 1.45; }
+      .botWorkWords small { color: var(--muted); font-size: 11.5px; }
+      .botWorkText { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+      .botWorkFor { flex: none; color: var(--go); font-size: 11.5px; font-variant-numeric: tabular-nums; }
+      /* Ctrl+K: the bots to switch to, in the search window's look. */
+      .botSwitch { position: absolute; top: 72px; left: 50%; z-index: 9; width: min(520px, calc(100% - 32px)); translate: -50% 0; border: 1px solid var(--line); border-radius: 12px; background: var(--panel); box-shadow: 0 24px 60px rgba(0, 0, 0, .25); overflow: hidden; animation: botSwitchIn 160ms var(--ease) both; }
+      .botSwitchField { display: flex; align-items: center; gap: 10px; padding: 12px 14px; border-bottom: 1px solid var(--line); color: var(--muted); }
+      .botSwitchField input[type="text"] { flex: 1; min-width: 0; padding: 0; border: 0; outline: 0; background: none; color: var(--text); font: 14px var(--sans); }
+      .botSwitchList { display: flex; flex-direction: column; gap: 1px; max-height: 420px; overflow: auto; padding: 6px; }
+      .botSwitchHead { padding: 8px 10px 4px; color: var(--muted); font-size: 11.5px; font-weight: 600; }
+      .botSwitchRow { display: flex; align-items: center; gap: 10px; padding: 7px 10px; border-radius: 7px; font-size: 13px; cursor: pointer; }
+      .botSwitchRow:hover, .botSwitchRow[aria-selected="true"] { background: var(--raise); }
+      .botSwitchRow[aria-selected="true"] { box-shadow: inset 2px 0 0 var(--live); }
+      .botSwitchName { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+      .botSwitchHandle { flex: none; font-size: 12px; }
+      .botSwitchRow .botSub { margin-left: auto; flex: none; }
+      p.botSwitchNone { margin: 0; padding: 10px; }
+      .botSwitchFoot { padding: 8px 14px; border-top: 1px solid var(--line); color: var(--muted); font-size: 11.5px; }
+      @keyframes botSwitchIn { from { opacity: 0; transform: scale(.98) translateY(-4px); } }
+      /* Moving between the 지휘실 and a bot: the middle and the panel come in from the right. */
+      .swapIn { animation: botSwapIn var(--t-mid) var(--ease) both; }
+      @keyframes botSwapIn { from { opacity: 0; transform: translateX(10px); } }
+      @keyframes botPop { from { transform: scale(0); } }
+      .botSecCount.pop { animation: botPop .4s cubic-bezier(.34, 1.56, .64, 1) both; }
+      /* A narrow window: a slimmer list, and the panel as a drawer over the middle. */
+      @media (max-width: 1180px) {
+        .botPage, .botPage:is(.noPanel, :has(> .botAside[hidden])) { grid-template-columns: 232px minmax(0, 1fr); }
+        .botPage > .botAside { display: none; position: absolute; top: 0; right: 0; bottom: 0; z-index: 8; width: 300px; box-shadow: -16px 0 40px rgba(0, 0, 0, .14); }
+        .botPage.drawerOn > .botAside:not([hidden]) { display: flex; animation: botDrawerIn var(--t-mid) var(--ease) both; }
+        .botPage.drawerOn > .botScrim { display: block; position: absolute; inset: 0; z-index: 7; padding: 0; border: 0; background: rgba(17, 22, 29, .18); cursor: default; }
+      }
+      @keyframes botDrawerIn { from { transform: translateX(100%); } }
+      /* A bot's chat (bots-view.ts drawChat), and the bot cards in a chat (bot-cards.ts). */
+      .botChip { padding: 1px 8px; border: 1px solid var(--line); border-radius: 999px; color: var(--muted); font-size: 11px; font-weight: 400; white-space: nowrap; }
+      .botSideRow .botChip { padding: 0 6px; font-size: 10.5px; line-height: 16px; }
+      .botIconBtn { display: grid; place-items: center; flex: none; width: 30px; height: 30px; padding: 0; border: 0; border-radius: 6px; background: none; color: var(--muted); cursor: pointer; }
+      .botIconBtn .lucide svg { display: block; width: 16px; height: 16px; }
+      .botIconBtn:hover { background: var(--raise); color: var(--text); }
+      .botChatFrame { display: flex; flex-direction: column; flex: 1; min-height: 0; }
+      .botNotice { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; margin: 12px max(12px, calc((100% - 760px) / 2)) 0; padding: 8px 12px; border: 1px solid var(--live-dim); border-radius: 8px; font-size: 13px; }
+      .botChatFail { display: flex; flex-direction: column; gap: 8px; margin: 32px auto; padding: 16px 20px; max-width: 480px; border: 1px solid var(--line); border-radius: 10px; background: var(--panel); }
+      .botChatFail p { margin: 0; overflow-wrap: anywhere; }
+      .botChatFailTitle { font-weight: 600; }
+      .botChatFailActs { display: flex; gap: 8px; }
+      .botAsideRole { margin: 0; font-size: 13px; line-height: 1.5; white-space: pre-line; overflow-wrap: anywhere; }
+      .botAsideMem { margin: 0; font-size: 12.5px; overflow-wrap: anywhere; }
+      .botAsideMem::before { content: "· "; color: var(--muted); }
+      .botAskBy { margin: 0; color: var(--live); font-size: 12px; font-weight: 500; }
+      .botAskToggle { padding: 0; border: 0; background: none; color: var(--text); font: inherit; font-weight: 600; text-align: left; cursor: pointer; }
+      .chatAsk .chatAskOption.picked { border-color: var(--live); background: color-mix(in srgb, var(--live) 14%, var(--panel)); }
+      .botAsk.collapsed > :not(.botAskBy, .botAskToggle) { display: none; }
+      .botAskNote[hidden] { display: none; }
+      .botAsk.folded { padding: 6px 12px; }
+      .botAskDone { margin: 0; color: var(--muted); font-size: 12.5px; overflow-wrap: anywhere; }
+      .botHandoff {
+        align-self: flex-start; display: flex; flex-wrap: wrap; align-items: center; gap: 8px; max-width: 100%; padding: 4px 12px 4px 6px;
+        border: 1px solid var(--line); border-radius: 999px; color: var(--muted); font-size: 12px;
+      }
+      .botHandoff i { width: 16px; height: 1px; background: var(--muted); transform-origin: left; }
+      .botHandoffText { overflow-wrap: anywhere; }
+      .botHandoffLink { padding: 0; border: 0; background: none; color: var(--link); font: inherit; cursor: pointer; }
+      .botHandoffLink:hover { text-decoration: underline; }
+      .botRun { align-self: flex-start; display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; max-width: 100%; color: var(--muted); font-size: 12.5px; }
+      .botRunDot { flex: none; width: 7px; height: 7px; border-radius: 50%; background: var(--live); }
+      .botRun.fail .botRunDot { background: var(--stop); }
+      .botRunText { color: var(--text); overflow-wrap: anywhere; }
+      .botRunWhy { overflow-wrap: anywhere; }
+      .botRunWhy:empty { display: none; }
+      .botRunActs { display: flex; gap: 6px; }
+      .botRunActs .autoBtn { padding: 3px 10px; font-size: 12px; }
+      /* Motion: a card or pill not drawn before (`fresh`) rises in; the pill's line draws, then its second face shows. */
+      /* Not chat-view's own ask card: each redraw moves it to the list's end, which would start the rise again. */
+      .botAsk.fresh, .botHandoff.fresh { animation: rise 220ms var(--ease-out); }
+      .botHandoff.fresh i { animation: botLine 220ms 80ms var(--ease-out) both; }
+      .botHandoff.fresh i + * { animation: botFace 120ms 260ms var(--ease-out) both; }
+      .botAsk.folded.fresh { animation: botFold 220ms var(--ease-out); }
+      @keyframes botLine { from { scale: 0 1; } }
+      @keyframes botFace { from { opacity: 0; } }
+      @keyframes botFold { from { opacity: .4; } }
+      @media (prefers-reduced-motion: reduce) { .chatAsk, .botHandoff, .botHandoff * { animation: none !important; } }
+      /* The 지휘실 tab (bot-room.ts): the record as chat rows, a bot's picture beside its words, the 총괄's plan, the composer with who answers. */
+      .botRoom { display: flex; flex-direction: column; flex: 1; min-height: 0; }
+      /* Read out, not shown. */
+      .srOnly { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+      .botRoomBot { position: relative; display: flex; gap: 12px; min-width: 0; }
+      .botRoomBot > .chatAsk { flex: 1; min-width: 0; margin: 0; }
+      .botRoomCol { display: flex; flex-direction: column; gap: 8px; flex: 1; min-width: 0; }
+      .botRoomName { font-weight: 700; }
+      .botRoomTime { color: var(--muted); font-size: 12px; font-variant-numeric: tabular-nums; }
+      .botRoomAnswered { margin: 0; color: var(--muted); font-size: 12.5px; overflow-wrap: anywhere; }
+      .botRoomFailed { overflow-wrap: anywhere; }
+      .botPlanHead { margin: 0; }
+      .botPlan { display: flex; flex-direction: column; gap: 2px; margin: 0; padding: 8px; list-style: none; border: 1px solid var(--line); border-radius: 10px; background: var(--panel); }
+      .botPlanStep { display: flex; align-items: center; gap: 10px; padding: 6px; }
+      .botPlanN { width: 20px; flex: none; color: var(--muted); font-size: 12px; font-variant-numeric: tabular-nums; }
+      .botPlanWho { flex: none; color: var(--link); }
+      .botPlanTask { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+      .botPlanState { flex: none; color: var(--muted); font-size: 12px; }
+      .botPlanState.done { color: var(--go); }
+      .botPlanState.working { color: var(--live); }
+      .botPlanState.failed { color: var(--stop); }
+      .botRoom .chatComposer { padding-bottom: 16px; }
+      .botRoomNoChief { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: 0; color: var(--muted); font-size: 12.5px; }
+      .botRoomNoChief[hidden] { display: none; }
+      .botRoomMakeChief { padding: 0; border: 0; background: none; color: var(--link); font: inherit; cursor: pointer; }
+      .botRoomMakeChief:hover { text-decoration: underline; }
+      /* The empty 지휘실: the bots standing together (a looping clip, a still picture with less motion), what the room is for. */
+      .botRoomEmpty { display: flex; flex-direction: column; align-items: center; gap: 6px; max-width: 420px; animation: rise var(--t-slow) var(--ease) both; }
+      .botRoomEmpty p { margin: 0; line-height: 1.55; }
+      .botGroup { display: block; width: 320px; max-width: 100%; height: auto; aspect-ratio: 16 / 9; margin-bottom: 4px; pointer-events: none; }
+      p.botRoomEmptyTitle { color: var(--text); font-size: 15px; font-weight: 600; }
+      /* A bot still owing an answer, at work: its name and three dots. */
+      .botThink { align-items: center; color: var(--muted); font-size: 12px; animation: rise var(--t-mid) var(--ease) both; }
+      .botDots { display: inline-flex; gap: 4px; padding: 6px 10px; border-radius: 10px; background: var(--raise); }
+      .botDots i { width: 6px; height: 6px; border-radius: 3px; background: var(--muted); animation: botDot 1.2s ease-in-out infinite; }
+      .botDots i:nth-child(2) { animation-delay: .16s; }
+      .botDots i:nth-child(3) { animation-delay: .32s; }
+      @keyframes botDot { 0%, 100% { opacity: .3; transform: translateY(0) scale(.85); } 40% { opacity: 1; transform: translateY(-3px) scale(1); } }
+      /* A bot's answer: its picture and name drag it onto a bot in the list; copy and 넘기기 are the session chat's buttons. */
+      .botGrip { cursor: grab; }
+      .botRoomBot.dragging { opacity: .45; }
+      .botRoomActs { display: flex; gap: 2px; margin-top: -6px; }
+      /* The words just sent rise into place, and each @name in them flashes in its bot's colour. */
+      .chatUser.sent .chatBubble { animation: botSent .3s cubic-bezier(.2, .8, .2, 1) both; transform-origin: 100% 100%; }
+      .chatUser.sent .chatBubble span[style] { border-radius: 4px; animation: botTok .9s cubic-bezier(.2, .8, .2, 1) .2s; }
+      @keyframes botSent { from { opacity: 0; transform: translateY(18px) scale(.94); } }
+      @keyframes botTok { 25% { background: color-mix(in srgb, currentColor 28%, transparent); box-shadow: 0 0 12px color-mix(in srgb, currentColor 45%, transparent); } }
+      /* A bot's 기억 tab (bot-memory.ts): the lines, their hover controls, the add box, the side box and the undo toast. */
+      .botMem { display: flex; flex-direction: column; flex: 1; }
+      .botMemHead { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; padding: 16px 28px; border-bottom: 1px solid var(--line); }
+      .botMemNames { flex: 1; min-width: 200px; }
+      .botMemTitle { font-size: 15px; font-weight: 700; }
+      .botMemSub { color: var(--muted); font-size: 12px; }
+      .botMemSearch { display: flex; align-items: center; gap: 8px; flex: 0 1 260px; padding: 6px 12px; border: 1px solid var(--line); border-radius: 8px; background: var(--panel); color: var(--muted); }
+      .botMemSearch:focus-within { border-color: var(--live); }
+      .botMemSearch input[type="search"] { flex: 1; padding: 0; min-width: 0; border: 0; outline: 0; background: none; color: var(--text); font: inherit; }
+      .botMemCols { display: flex; flex-wrap: wrap; gap: 28px; flex: 1; padding: 24px 28px; }
+      .botMemMain { display: flex; flex-direction: column; gap: 16px; flex: 999 1 420px; min-width: 0; max-width: 780px; }
+      .botMemBusy { display: flex; align-items: center; gap: 10px; margin: 0; padding: 10px 14px; border: 1px solid var(--line); border-radius: 10px; background: var(--panel); color: var(--muted); font-size: 13px; }
+      .botMemDot { flex: none; width: 8px; height: 8px; border-radius: 50%; background: var(--go); }
+      .botMemError { margin: 0; color: var(--stop); font-size: 13px; overflow-wrap: anywhere; }
+      .botMemBusy[hidden], .botMemError[hidden] { display: none; }
+      .botMemList { display: flex; flex-direction: column; gap: 6px; }
+      .botMemList h2 { margin: 0 0 4px; color: var(--muted); font-size: 13px; font-weight: 600; }
+      .botMemList h2:not(:first-child) { margin-top: 14px; }
+      .botMemCount { font-weight: 400; }
+      .botMemList > .autoBtn { align-self: flex-start; }
+      .botMemLine { display: flex; align-items: flex-start; gap: 10px; padding: 8px 8px 8px 12px; border: 1px solid var(--line); border-radius: 8px; background: var(--panel); transition: opacity 120ms var(--ease-out); }
+      .botMemLine.leaving { opacity: 0; }
+      .botMemDate { flex: none; color: var(--muted); font-size: 11px; line-height: 20px; font-variant-numeric: tabular-nums; }
+      .botMemText { flex: 1; min-width: 0; line-height: 1.5; overflow-wrap: anywhere; }
+      .botMemActs { display: flex; gap: 2px; opacity: 0; }
+      .botMemLine:hover .botMemActs, .botMemLine:focus-within .botMemActs { opacity: 1; }
+      .botMemIcon { display: grid; place-items: center; padding: 3px 5px; border: 0; border-radius: 4px; background: none; color: var(--muted); cursor: pointer; }
+      .botMemIcon:hover { background: var(--raise); color: var(--text); }
+      .botMemLine .botMemEdit { flex: 1; min-width: 0; padding: 2px 6px; border: 1px solid var(--muted); border-radius: 4px; background: var(--ground); color: var(--text); font: inherit; }
+      .botMemAdd { display: flex; align-items: flex-end; gap: 10px; padding: 10px 12px; border: 1px dashed var(--line); border-radius: 10px; }
+      .botMemAdd textarea { flex: 1; padding: 0; border-radius: 0; min-width: 0; border: 0; outline: 0; resize: vertical; background: none; color: var(--text); font: inherit; }
+      .botMemHow { display: flex; flex-direction: column; gap: 12px; flex: 1 1 220px; max-width: 300px; font-size: 13px; }
+      .botMemHow h2 { margin: 0; color: var(--muted); font-size: 13px; font-weight: 600; }
+      .botMemHow p { margin: 0; }
+      .botMemLink { align-self: flex-start; padding: 0; border: 0; background: none; color: var(--link); font: inherit; text-align: left; cursor: pointer; }
+      .botMemLink:hover { text-decoration: underline; }
+      .botMemToast {
+        position: sticky; bottom: 20px; align-self: center; display: flex; align-items: center; gap: 14px; margin-bottom: 20px; padding: 10px 16px;
+        border: 1px solid var(--line); border-radius: 10px; background: var(--raise); box-shadow: 0 8px 24px rgba(0, 0, 0, .35); animation: rise var(--t-mid) var(--ease);
+      }
+      .botMemToast:empty { display: none; }
+      .botMemUndo { padding: 0; border: 0; background: none; color: var(--link); font: inherit; font-weight: 700; cursor: pointer; }
+      .botMemSecs { color: var(--muted); font-size: 12px; }
+      /* A bot's 설정 tab (bot-settings.ts): contents on the left, the form, a foot that stays at the bottom. */
+      .botSet { display: flex; flex: 1 0 auto; min-width: 0; }
+      .botSetToc { position: sticky; top: 0; align-self: flex-start; display: flex; flex-direction: column; gap: 2px; flex: 0 0 210px; padding: 16px 10px; }
+      .botSetBack { display: flex; align-items: center; gap: 10px; margin-bottom: 10px; padding: 6px 8px; border: 0; border-radius: 6px; background: none; color: var(--text); font: inherit; text-align: left; cursor: pointer; }
+      .botSetBack:hover { background: var(--raise); }
+      .botSetBackText { display: flex; flex-direction: column; min-width: 0; }
+      .botSetBackText .botName { font-weight: 700; }
+      .botSetBackText .botSub { color: var(--muted); font-size: 12px; }
+      .botSetTocItem { padding: 7px 10px; border: 0; border-radius: 6px; background: none; color: var(--text); font: inherit; text-align: left; cursor: pointer; }
+      .botSetTocItem:hover { background: var(--raise); }
+      .botSetMain { display: flex; flex-direction: column; flex: 1; min-width: 0; padding: 24px 32px 0; border-left: 1px solid var(--line); }
+      .botSetPage { display: flex; flex-direction: column; gap: 30px; width: 100%; max-width: 720px; padding-bottom: 24px; }
+      .botSetTitle { margin: 0; font-size: 20px; }
+      .botSetSection { display: flex; flex-direction: column; gap: 12px; scroll-margin-top: 16px; }
+      .botSetSection h2 { margin: 0; font-size: 15px; }
+      .botSetRow { display: flex; flex-wrap: wrap; gap: 14px; }
+      .botSetRow.botSetInline { align-items: center; gap: 10px; }
+      .botSetField { display: flex; flex-direction: column; gap: 6px; min-width: 0; }
+      /* The account or model field not for the AI picked: the flex above would win over [hidden]. */
+      .botSetField[hidden] { display: none; }
+      .botSetRow > .botSetField { flex: 1 1 220px; }
+      .botSetLabel { color: var(--muted); font-size: 13px; }
+      .botSetField :is(input[type="text"], textarea, select), .botSetAt { padding: 9px 12px; border: 1px solid var(--line); border-radius: 8px; background: var(--panel); color: var(--text); font: inherit; }
+      .botSetField textarea { resize: vertical; }
+      /* The global input:focus border loses to the border above: given back here (a problem's red still wins). */
+      .botSetField :is(input[type="text"], textarea, select):focus:not([aria-invalid="true"]) { border-color: var(--live); }
+      .botSetField :is(input, textarea, select)[aria-invalid="true"], .botSetAt:has(input[aria-invalid="true"]) { border-color: var(--stop); }
+      .botSetAt { display: flex; align-items: center; padding: 0 0 0 12px; }
+      .botSetAtSign { color: var(--link); }
+      .botSetField .botSetAt input { flex: 1; min-width: 0; padding: 9px 12px 9px 4px; border: 0; outline: 0; background: none; color: var(--text); font: inherit; }
+      .botSetAt:focus-within { outline: 2px solid var(--live); outline-offset: 2px; }
+      .botSetValue { padding: 9px 0; }
+      .botSetHint { margin: 0; color: var(--muted); font-size: 12px; }
+      .botSetProblem { margin: 0; color: var(--stop); font-size: 12px; }
+      .botSetProblem[hidden], .botSetHint[hidden], .botSetLook[hidden] { display: none; }
+      .botSetPics { display: flex; flex-wrap: wrap; gap: 10px; }
+      .botSetPic { position: relative; display: grid; place-items: center; padding: 5px; border: 2px solid transparent; border-radius: 14px; background: var(--panel); cursor: pointer; transition: border-color var(--t-fast) var(--ease); }
+      .botSetPic:hover { border-color: var(--line); }
+      .botSetPic[aria-checked="true"] { border-color: var(--live); }
+      .botSetPicDot { position: absolute; top: 4px; right: 4px; width: 8px; height: 8px; border-radius: 50%; background: var(--live); box-shadow: 0 0 0 2px var(--panel); }
+      .botSetRadios { display: flex; flex-direction: column; gap: 8px; margin: 0; padding: 12px 14px; border: 1px solid var(--line); border-radius: 10px; }
+      .botSetRadios legend { padding: 0 6px; color: var(--muted); font-size: 13px; }
+      .botSetRadio { display: flex; align-items: baseline; gap: 10px; margin: 0; color: var(--text); font-size: 13.5px; cursor: pointer; }
+      label.botSetField { margin: 0; font-size: inherit; color: var(--text); }
+      .botSetRadio:has(input:disabled) { color: var(--dim); }
+      .botSetPermit { display: flex; flex-direction: column; gap: 12px; }
+      .botSetChecks, .botSetLook { display: flex; flex-direction: column; gap: 4px; }
+      .botSetOften { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+      .botSetChip { display: flex; align-items: center; gap: 6px; padding: 3px 10px 3px 4px; border: 1px solid var(--line); border-radius: 999px; font-size: 12px; }
+      .botSetFold summary { color: var(--muted); font-size: 13px; cursor: pointer; }
+      .botSetFold[open] summary { margin-bottom: 6px; }
+      .botSetLinks { display: flex; flex-direction: column; gap: 2px; margin-top: 6px; }
+      .botSetRemove { align-self: flex-start; border-color: color-mix(in srgb, var(--stop) 45%, transparent); background: none; color: var(--stop); }
+      .botSetSaid { flex: 1; margin: 0; color: var(--muted); font-size: 12.5px; overflow-wrap: anywhere; }
+      .botSetSaid.bad { color: var(--stop); }
+      .botSetFoot { position: sticky; bottom: 0; display: flex; align-items: center; gap: 10px; margin: auto -32px 0; padding: 12px 32px; border-top: 1px solid var(--line); background: var(--panel); }
+      /* 봇 만들기 (bot-create.ts): the head with its four ways, then the way's panel; the helper's chat fills the height. */
+      .botMake { display: flex; flex-direction: column; gap: 18px; width: 100%; max-width: 760px; margin: 0 auto; padding: 18px 24px 24px; }
+      .botMake.botMakeFill { flex: 1; min-height: 0; padding-bottom: 0; }
+      .botMakeHead { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; }
+      .botMakeTitle { margin: 0; font-size: 18px; }
+      .botMakeTabs { margin-left: auto; }
+      .botMakePanel { display: flex; flex-direction: column; gap: 14px; min-height: 0; }
+      .botMakeFill .botMakePanel { flex: 1; }
+      .botMakeNote { margin: 0; color: var(--muted); font-size: 13px; line-height: 1.5; }
+      .botMakeList { display: flex; flex-direction: column; gap: 6px; }
+      .botMakeTpl { display: flex; align-items: center; gap: 12px; padding: 10px 12px; border: 1px solid var(--line); border-radius: 10px; background: var(--panel); color: var(--text); font: inherit; text-align: left; cursor: pointer; transition: border-color var(--t-fast) var(--ease); }
+      .botMakeTpl:hover { border-color: var(--muted); }
+      .botMakeTpl.open { border-color: var(--live); }
+      .botMakeTplWords { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+      .botMakeTplWords .botName { font-weight: 600; }
+      .botMakeSched { color: color-mix(in srgb, var(--live) 70%, var(--text)); font-size: 12px; }
+      .botMakeForm { display: flex; flex-direction: column; gap: 14px; padding: 14px 16px; border: 1px solid var(--line); border-radius: 10px; animation: rise var(--t-mid) var(--ease); }
+      .botMakeList .botMakeForm { margin: -2px 0 6px 24px; }
+      .botMakeBlank { padding: 18px; }
+      .botMakeFoot { display: flex; align-items: center; gap: 10px; }
+      .botMakeFoot .go { margin-left: auto; flex: none; }
+      .botMakeHelper { display: flex; flex-direction: column; gap: 12px; flex: 1; min-height: 0; }
+      .botMakeHelper > .botSetSaid:empty { display: none; }
+      .botMakeHello { display: flex; align-items: flex-start; gap: 10px; padding: 12px 14px; border: 1px solid var(--line); border-radius: 10px; background: var(--panel); }
+      .botMakeHelloPic:empty { display: none; }
+      .botMakeHelloText { display: flex; flex-direction: column; gap: 4px; font-size: 13.5px; line-height: 1.5; }
+      .botMakeHelloText .botName { font-weight: 600; }
+      .botMakeHelper .botChatFrame { margin: 0 -24px; border-top: 1px solid var(--line); }
+      /* The helper's proposal: one card a bot, rising 40ms apart; a made one green with a check and 대화 열기. */
+      .botPropose { display: flex; flex-direction: column; gap: 10px; }
+      .botProposeHead { margin: 0; font-weight: 600; }
+      .botProposeCard { display: flex; align-items: center; gap: 12px; padding: 12px 14px; border: 1px solid var(--line); border-radius: 10px; background: var(--panel); transition: border-color var(--t-fast) var(--ease); }
+      .botProposeCard.fresh { animation: rise 220ms var(--ease) both; }
+      .botProposeCard.made { border-color: var(--go); }
+      .botProposeWords { display: flex; flex-direction: column; gap: 4px; flex: 1; min-width: 0; }
+      .botProposeIntro { margin: 0; color: var(--muted); font-size: 13px; overflow-wrap: anywhere; }
+      .botProposeMade { display: grid; place-items: center; flex: none; color: var(--go); animation: botFace 120ms var(--ease); }
+      .botAll { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 8px; }
+      @media (prefers-reduced-motion: reduce) { .botPage *, .botPage *::before, .botPage *::after { animation: none !important; transition: none !important; } }
       /* --- the workflow map (workflowmap/): a canvas with its strip, zoom bar,
          focus bar and right panel over it. Every colour is a theme variable:
          the canvas reads the same ones (paint.ts themeFrom). */
@@ -1457,7 +1918,6 @@
       .qrFrame > img:first-child:not([src]) { visibility: hidden; }
       .qrMark { position: absolute; left: 50%; top: 50%; width: 22%; height: 22%; transform: translate(-50%, -50%); box-sizing: border-box; padding: 3px; border-radius: 22%; background: #fff; }
       .qrMark svg { width: 100%; height: 100%; }
-      .qrMark.shield { color: var(--link); display: flex; }
       .qrChip { display: inline-flex; align-items: center; gap: 7px; padding: 6px 12px; border-radius: 999px; border: 1px solid var(--line); background: var(--ground); color: var(--text); font-size: 12.5px; }
       .qrChip.teal { border-color: var(--link); background: color-mix(in srgb, var(--link) 9%, var(--ground)); }
       .qrChip.amber { border-color: var(--live); background: color-mix(in srgb, var(--live) 9%, var(--ground)); }
@@ -2161,6 +2621,19 @@
       .gitHead > .gitAuthor { flex: 0 1 auto; min-width: 0; display: block; height: 22px; line-height: 22px; margin-left: auto; overflow: hidden; text-overflow: ellipsis; }
       .gitHead > .gitAuthor + .paneBtn { margin-left: 2px; }
       .gitCompose > .gitMeta { display: block; margin-top: 6px; white-space: normal; word-break: keep-all; overflow-wrap: anywhere; }
+      /* The first read's placeholders: a soft sheen from --raise to --line and back; still under reduced motion. */
+      .gitSkel {
+        flex: none; display: block; height: 10px; border-radius: 4px;
+        background: linear-gradient(90deg, var(--raise), var(--line), var(--raise)) 0 0 / 200% 100%;
+        animation: gitShimmer 1.4s linear infinite;
+      }
+      @keyframes gitShimmer { from { background-position: 100% 0; } to { background-position: -100% 0; } }
+      @media (prefers-reduced-motion: reduce) { .gitSkel { animation: none; background: var(--raise); } }
+      .gitHead > .gitSkel { width: 96px; }
+      .gitSecHead > .gitSkelCount { width: 14px; height: 8px; }
+      .gitRow > .gitSkelBox { flex: 0 0 12px; height: 12px; margin-inline: 2px; border-radius: 3px; }
+      .gitSkelRow > .gitSkelMeta { width: 40px; height: 8px; margin-left: auto; }
+      .gitSkelRow:hover { background: none; }
       @container (max-width: 519px) {
         .gitActs .gitLbl { display: none; }
         .gitHead { gap: 4px; padding-left: 8px; }
@@ -2243,7 +2716,6 @@
         overflow: auto; padding: 12px;
       }
       .fileImage img { max-width: 100%; max-height: 100%; }
-      .splitIcon { display: block; }
       dialog h2 { margin: 0 0 4px; font-size: 15px; }
       dialog .sub { color: var(--muted); font-size: 12px; margin: 0 0 14px; }
       /* Details carry paragraphs and raw error text. */
@@ -2365,14 +2837,41 @@
       .mapEmpty { color: var(--muted); padding: 26px 28px; }
       .mapLines { position: absolute; inset: 0; pointer-events: none; overflow: visible; }
       .mapEdge {
-        fill: none; stroke: var(--muted); stroke-width: 1.75; opacity: .8;
+        fill: none; stroke: var(--c, var(--muted)); stroke-width: 1.75; opacity: .8;
         pointer-events: stroke; cursor: pointer; stroke-linecap: round;
         transition: opacity var(--t-fast) var(--ease), stroke-width var(--t-fast) var(--ease);
       }
       /* Head swapped with the line so a hovered edge is one colour end to end. */
-      .mapEdge:hover { stroke: var(--live); stroke-width: 3; opacity: 1; marker-end: url(#mapArrowHot); }
+      .mapEdge:hover { stroke: var(--live); stroke-width: 3; opacity: 1; }
+      .mapEdge[marker-end]:hover { marker-end: url(#mapArrowHot); }
       /* Not a share yet: dashed until a click makes it one. */
       .mapEdge.suggested { stroke-dasharray: 6 5; opacity: .55; }
+      /* A folder line: one trunk per PC pair, a branch per folder that PC may
+         read, in the reader's colour (--c). */
+      .mapTrunk { stroke-width: 2.2; }
+      .mapBranch { stroke-width: 1.6; opacity: 1; }
+      /* A fan's hub is grabbed to move where the trunk splits: a wider
+         transparent ring to hit, and it grows under the pointer. */
+      .mapHub { fill: var(--c); stroke: transparent; stroke-width: 8; pointer-events: all; cursor: move; }
+      .mapHub:hover { r: 5; }
+      .mapFan {
+        font: 600 11px var(--sans); fill: var(--c); pointer-events: none;
+        paint-order: stroke; stroke: var(--ground); stroke-width: 3px; stroke-linejoin: round;
+      }
+      .mapHub, .mapFan, .mapRepo { transition: opacity var(--t-fast) var(--ease); }
+      /* A hovered folder lights its lines; everything else steps back. */
+      #map.mapHot :is(.mapEdge, .mapHub, .mapFan):not(.hot) { opacity: .12; }
+      #map.mapHot .mapRepo:not(.hot) { opacity: .3; }
+      .mapEdge.hot { stroke-width: 2.6; opacity: 1; }
+      /* A line's bend handle, at its middle: there while the line or it is
+         hovered, grabbed to reshape the line. */
+      .mapBend {
+        fill: var(--ground); stroke: var(--c, var(--muted)); stroke-width: 1.75; opacity: 0;
+        pointer-events: none; cursor: move; transition: opacity var(--t-fast) var(--ease);
+      }
+      /* Takes the pointer only once shown, so an unseen one never catches a press meant for the line. */
+      /* .armed: just tapped, so it takes a second tap (a reset) wherever :hover went. */
+      .mapEdge:hover + .mapBend, .mapBend:hover, .mapBend.armed { opacity: 1; pointer-events: all; }
       /* Pinned to the view's bottom-left while the board scrolls under it; no
          height of its own, so the board's geometry is unchanged. The line is
          lifted above that zero height, inside the view. */
@@ -2443,18 +2942,22 @@
         background: var(--ground); border: 1px solid var(--line);
         border-radius: 6px; padding: 6px 9px; margin-top: 6px; cursor: grab; font: 12px var(--sans);
       }
-      .mapRepo:hover { border-color: var(--muted); }
+      .mapRepo:hover, .mapRepo.hot { border-color: var(--muted); }
+      .mapRepo { display: flex; align-items: center; gap: 8px; }
+      .mapRepoName { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+      .mapNoShare { display: none; font-size: 10.5px; color: var(--dim); white-space: nowrap; }
+      /* No PC reads it -- or, while a trunk is hovered, that trunk's reader cannot. */
+      .mapRepo.off, .mapRepo.offFor { opacity: .42; }
+      .mapRepo:is(.off, .offFor) .mapNoShare { display: inline; }
+      .mapRepo:is(.off, .offFor) .mapRepoName { color: var(--muted); }
       .mapRepo.dragging { opacity: .35; }
-      /* Agent session data is not a folder the operator picked, so it reads as
-         a different kind of chip at a glance. */
-      .mapRepo-agentData { border-style: dashed; color: var(--muted); }
       .mapNoRepo { color: var(--muted); font-size: 11px; }
       .notifyBadge {
         display: inline-block; margin-left: 6px; min-width: 15px; padding: 0 5px;
         border-radius: 8px; background: var(--live); color: #21160a;
         font-size: 10px; line-height: 15px; text-align: center; font-weight: 600;
       }
-      #workflowBadge[hidden] { display: none; }
+      :is(#workflowBadge, #botsBadge)[hidden] { display: none; }
       /* The session detail's vertical timeline, newest step lit amber. */
       .wfSteps {
         list-style: none; margin: 2px 0 0 9px; padding: 0 0 0 13px;
@@ -2643,14 +3146,15 @@
       </div>
       <!-- The views, stacked under the head. Collapsed, only the icons stay. -->
       <nav id="railNav">
-        <button class="railBtn railTab" id="openSearch">
-          <svg class="railTabIcon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m21 21-4.34-4.34"/><circle cx="11" cy="11" r="8"/></svg><span data-i18n="rail.search"></span>
-        </button>
         <button class="railBtn railTab" id="openMap">
           <svg class="railTabIcon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect width="8" height="8" x="3" y="3" rx="2"/><path d="M7 11v4a2 2 0 0 0 2 2h4"/><rect width="8" height="8" x="13" y="13" rx="2"/></svg><span data-i18n="rail.map"></span>
         </button>
         <button class="railBtn railTab" id="openBots">
           <svg class="railTabIcon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 8V4H8"/><rect width="16" height="12" x="4" y="8" rx="2"/><path d="M2 14h2"/><path d="M20 14h2"/><path d="M15 13v2"/><path d="M9 13v2"/></svg><span data-i18n="rail.bots"></span>
+          <span id="botsBadge" class="notifyBadge" hidden></span>
+        </button>
+        <button class="railBtn railTab" id="openSchedules">
+          <svg class="railTabIcon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="10"/><path d="M12 6v6l4 2"/></svg><span data-i18n="rail.schedules"></span>
         </button>
         <button class="railBtn railTab" id="openWorkflow">
           <svg class="railTabIcon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="5" r="2.5"/><circle cx="5" cy="18.5" r="2.5"/><circle cx="19" cy="18.5" r="2.5"/><path d="M10.8 7.3 6.2 16.2M13.2 7.3l4.6 8.9M7.5 18.5h9" stroke-dasharray="1.5 2.5"/></svg><span data-i18n="workflow.toggle"></span>
@@ -2662,13 +3166,14 @@
     </aside>
 
     <main>
-      <div id="titleBar"><span class="titleDrag"></span><button class="wmPill" id="waitingPill" type="button" hidden></button><button class="paneBtn" id="splitRight" data-direction="row"></button><button class="paneBtn" id="splitDown" data-direction="column"></button><div id="winControls"><button id="winMin">─</button><button id="winMax">□</button><button id="winClose">✕</button></div></div>
+      <div id="titleBar"><span class="titleDrag"></span><button id="titleSearch" type="button" aria-haspopup="dialog"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m21 21-4.34-4.34"/><circle cx="11" cy="11" r="8"/></svg><span id="titleSearchText"></span><kbd id="titleSearchKey"></kbd></button><button class="wmPill" id="waitingPill" type="button" hidden></button><span id="paneLayoutWrap"><button class="paneBtn" id="paneLayout" type="button" aria-haspopup="dialog" aria-expanded="false"></button><div id="layoutPicker" role="dialog" tabindex="-1" hidden><div id="layoutBoard"></div><div id="layoutNote" aria-live="polite"></div></div></span><div id="winControls"><button id="winMin">─</button><button id="winMax">□</button><button id="winClose">✕</button></div></div>
       <div id="contentRow">
         <div id="terminal"></div>
         <div id="map" hidden></div>
         <div id="guide" hidden></div>
         <div id="workflow" hidden></div>
         <div id="automation" hidden></div>
+        <div id="bots" hidden></div>
         <div id="zoomBar" hidden>
           <button id="zoomOut" type="button" title="−">−</button>
           <span id="zoomPct">100%</span>
@@ -3098,9 +3603,9 @@
           <div class="qrBox">
             <div class="qrFrame teal">
               <img id="setupTotpQr" alt="" />
-              <span class="qrMark shield"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 13c0 5-3.5 7.5-7.66 8.95a1 1 0 0 1-.67-.01C7.5 20.5 4 18 4 13V6a1 1 0 0 1 1-1c2 0 4.5-1.2 6.24-2.72a1.17 1.17 0 0 1 1.52 0C14.51 3.81 17 5 19 5a1 1 0 0 1 1 1z"/></svg></span>
+              <span class="qrMark" title="Google Authenticator"><svg viewBox="64 64 384 384" aria-hidden="true"><path fill="#1A73E8" d="M440,255.99997v0.00006C440,273.12085,426.12085,287,409.00003,287H302l-46-93.01001l49.6507-85.9951 c8.56021-14.82629,27.51834-19.9065,42.34518-11.34724l0.00586,0.0034c14.82776,8.55979,19.90875,27.51928,11.34857,42.34682 L309.70001,225h99.30002C426.12085,225,440,238.87917,440,255.99997z"/> <path fill="#EA4335" d="M348.00174,415.34897l-0.00586,0.00339c-14.82684,8.55927-33.78497,3.47903-42.34518-11.34723L256,318.01001 l-49.65065,85.99509c-8.5602,14.82629-27.51834,19.90652-42.34517,11.34729l-0.00591-0.00342 c-14.82777-8.55978-19.90875-27.51929-11.34859-42.34683L202.29999,287L256,285l53.70001,2l49.6503,86.00214 C367.91049,387.82968,362.8295,406.78918,348.00174,415.34897z"/> <path fill="#FBBC04" d="M256,193.98999L242,232l-39.70001-7l-49.6503-86.00212 c-8.56017-14.82755-3.47919-33.78705,11.34859-42.34684l0.00591-0.00341c14.82683-8.55925,33.78497-3.47903,42.34517,11.34726 L256,193.98999z"/> <path fill="#34A853" d="M248,225l-36,62H102.99997C85.87916,287,72,273.12085,72,256.00003v-0.00006 C72,238.87917,85.87916,225,102.99997,225H248z"/> <polygon fill="#185DB7" points="309.70001,287 202.29999,287 256,193.98999 "/></svg></span>
             </div>
-            <span class="qrChip teal"><span class="lucide"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 13c0 5-3.5 7.5-7.66 8.95a1 1 0 0 1-.67-.01C7.5 20.5 4 18 4 13V6a1 1 0 0 1 1-1c2 0 4.5-1.2 6.24-2.72a1.17 1.17 0 0 1 1.52 0C14.51 3.81 17 5 19 5a1 1 0 0 1 1 1z"/></svg></span><span data-i18n="setup.totpChip"></span></span>
+            <span class="qrChip teal"><span class="lucide"><svg width="14" height="14" viewBox="64 64 384 384" aria-hidden="true"><path fill="#1A73E8" d="M440,255.99997v0.00006C440,273.12085,426.12085,287,409.00003,287H302l-46-93.01001l49.6507-85.9951 c8.56021-14.82629,27.51834-19.9065,42.34518-11.34724l0.00586,0.0034c14.82776,8.55979,19.90875,27.51928,11.34857,42.34682 L309.70001,225h99.30002C426.12085,225,440,238.87917,440,255.99997z"/> <path fill="#EA4335" d="M348.00174,415.34897l-0.00586,0.00339c-14.82684,8.55927-33.78497,3.47903-42.34518-11.34723L256,318.01001 l-49.65065,85.99509c-8.5602,14.82629-27.51834,19.90652-42.34517,11.34729l-0.00591-0.00342 c-14.82777-8.55978-19.90875-27.51929-11.34859-42.34683L202.29999,287L256,285l53.70001,2l49.6503,86.00214 C367.91049,387.82968,362.8295,406.78918,348.00174,415.34897z"/> <path fill="#FBBC04" d="M256,193.98999L242,232l-39.70001-7l-49.6503-86.00212 c-8.56017-14.82755-3.47919-33.78705,11.34859-42.34684l0.00591-0.00341c14.82683-8.55925,33.78497-3.47903,42.34517,11.34726 L256,193.98999z"/> <path fill="#34A853" d="M248,225l-36,62H102.99997C85.87916,287,72,273.12085,72,256.00003v-0.00006 C72,238.87917,85.87916,225,102.99997,225H248z"/> <polygon fill="#185DB7" points="309.70001,287 202.29999,287 256,193.98999 "/></svg></span><span data-i18n="setup.totpChip"></span></span>
           </div>
           <label for="setupCode" data-i18n="setup.code"></label>
           <input id="setupCode" type="text" inputmode="numeric" maxlength="7" autocomplete="off" />

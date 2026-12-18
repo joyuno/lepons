@@ -3,6 +3,7 @@ import { formatDate } from "../i18n/i18n.ts";
 import type { PcState } from "../shared/status.ts";
 import type { AgentAccount, DesktopState, LlmSaved, PhoneSettingsView, SettingsAction, SettingsInfo } from "../shared/ipc.ts";
 import type { TokenStats } from "../agent/token-stats.ts";
+import type { Usage } from "../agent/usage.ts";
 import { compactTokens, modelLabel, modelStacks, modelTotals, NAMED_MODELS, tokenDates, tokenTotals, usdCeiling, usdDays, usdText, usdTick } from "./token-totals.ts";
 import { agentKinds, agents, type AgentKind } from "../agent/agents.ts";
 import { accountAction } from "../agent/install.ts";
@@ -14,7 +15,7 @@ import { desktopSwitch, FONT_FAMILIES, FONT_SIZE, SETTINGS_GROUPS, settingsTabs,
 import { isLlmPlatform, LLM_PLATFORMS, type LlmPlatform } from "../agent/local-llm.ts";
 import type { LlmKey } from "../main/llm-keys.ts";
 import { agentLogos, platformLogos } from "./agent-logos.ts";
-import { DEFAULT_LOGIN, firstReady, isLoginAccount, LOGIN_AGENTS, moveAccount, spentNow, TOKEN_KIND, tokenDaysLeft, type AccountAgent, type ClaudeAccounts } from "../agent/claude-accounts.ts";
+import { accountsToSkip, DEFAULT_LOGIN, firstReady, fullUntil, isLoginAccount, LOGIN_AGENTS, moveAccount, readingsSince, TOKEN_KIND, tokenDaysLeft, type AccountAgent, type ClaudeAccounts } from "../agent/claude-accounts.ts";
 import { buttons, line } from "./automation.ts";
 import { lucideIcon } from "./lucide.ts";
 import { FIREWALLD_LAN, UFW_LAN, WINDOWS_SSH_SERVER } from "./guide.ts";
@@ -94,6 +95,8 @@ const checked = new Map<string, Promise<AgentAccount[]>>();
 const checkedSeen = new Map<string, AgentAccount[]>();
 /** Each AI's accounts and the keys as last read (accountsPanel): drawn at once on the next draw. */
 const accountsSeen = new Map<AccountAgent, [ClaudeAccounts, LlmSaved]>();
+/** Claude's readings per account, as last read here: an account full by its own is skipped as main skips it. */
+let readingsSeen: Usage["claudeByAccount"];
 /**
  * Per AI, an order dragged or arrowed into place and not yet applied: shown, but nothing uses it -- new sessions,
  * a limit's next account, open sessions -- until 적용. Closing the window lets it go.
@@ -743,9 +746,11 @@ function accountsPanel(deps: SettingsDeps, agent: AccountAgent): HTMLElement[] {
   let guide: HTMLDetailsElement | undefined;
   let drawn = false;
   // This list only, from what main says now: the rest of the window stays where it is.
-  const redraw = () => void Promise.all([cockpit.claudeAccounts(agent), cockpit.llmList()]).then((read) => {
-    accountsSeen.set(agent, read);
-    fill(...read, true);
+  // This PC's usage files read too (another PC's kept as last read): right after launch no session has read them yet.
+  const redraw = () => void Promise.all([cockpit.claudeAccounts(agent), cockpit.llmList(), agent === "claude" ? cockpit.usage("local").catch(() => undefined) : undefined]).then(([accounts, saved, usage]) => {
+    if (usage) readingsSeen = usage.claudeByAccount;
+    accountsSeen.set(agent, [accounts, saved]);
+    fill(accounts, saved, true);
   });
   // Seen on the click, saved after: the list moves at once, and is read again once main has it.
   const save = (change: Partial<ClaudeAccounts>) => {
@@ -797,7 +802,9 @@ function accountsPanel(deps: SettingsDeps, agent: AccountAgent): HTMLElement[] {
       if (days <= 30) badges.push(badge(t(days <= 0 ? "accounts.expired" : "accounts.expiresIn", { days: String(days) }), "bad"));
       if (accounts.signedIn?.includes(id)) badges.push(badge(t("accounts.signedInHere"), "good"));
       const until = accounts.spent?.[id];
-      if (until && until > now) badges.push(badge(t("accounts.spentUntil", { time: formatDate(until, { weekday: "short", hour: "numeric", minute: "2-digit" }) }), "warn"));
+      // Full by its own reading, with no mark: shown the same, but there is no mark to take off.
+      const shownUntil = until && until > now ? until : agent === "claude" ? fullUntil(readingsSince(readingsSeen, accounts.back)?.[id], now) : undefined;
+      if (shownUntil) badges.push(badge(t("accounts.spentUntil", { time: formatDate(shownUntil, { weekday: "short", hour: "numeric", minute: "2-digit" }) }), "warn"));
       const button = (glyph: string | HTMLElement, label: string, focus: string, act: () => void, off = false) => {
         const b = document.createElement("button");
         b.type = "button";
@@ -845,8 +852,9 @@ function accountsPanel(deps: SettingsDeps, agent: AccountAgent): HTMLElement[] {
           ? [button("×", t("accounts.dropDefault"), "dropDefault", () => save({ noDefault: true, order: order.filter((one) => one !== DEFAULT_LOGIN) }))]
           : [];
       // Its limit lifted before the mark says (the plan's own reset): taken off by hand, so it is first again.
-      const unspend = until && until > now
-        ? [button("↺", t("accounts.unspend"), "unspend", () => save({ spent: Object.fromEntries(Object.entries(accounts.spent ?? {}).filter(([one]) => one !== id)) }))]
+      // Shown with the badge, so an account full only by its reading can be taken off too (main notes when: "back").
+      const unspend = shownUntil
+        ? [button("↺", t("accounts.unspend"), "unspend", () => save({ spent: Object.fromEntries(Object.entries(accounts.spent ?? {}).filter(([one]) => one !== id)), back: { ...accounts.back, [id]: Date.now() } }))]
         : [];
       row.append(place, logo, name, hint, ...badges, ...unspend, rename,
         button("↑", t("claude.up"), "move:-1", () => setDraft(moveAccount(order, id, -1)), at === 0),
@@ -904,7 +912,7 @@ function accountsPanel(deps: SettingsDeps, agent: AccountAgent): HTMLElement[] {
     const active = document.activeElement as HTMLElement | null;
     const focus = active && list.contains(active) ? active.dataset.focus : undefined;
     // Open sessions go on with the account they started on: moved to the new top only when asked, here.
-    const top = firstReady(order, spentNow(accounts.spent, Date.now()));
+    const top = firstReady(order, accountsToSkip(agent, accounts.spent, readingsSeen, Date.now(), accounts.back));
     const off = drafted ? 0 : deps.offTop(agent, top);
     const moveAll = (agentTop: string) => {
       const moved = deps.moveAllToTop(agent, agentTop);
@@ -1586,7 +1594,20 @@ const panels: Record<SettingsSection, (deps: SettingsDeps, info: SettingsInfo) =
     const awayHint = document.createElement("p");
     awayHint.className = "setNote";
     awayHint.textContent = t("settings.startup.awayHint");
-    return [row, autoRow, waitRow, autoHint, line(t("settings.startup.away")), ...away, awayHint];
+    // Kept by main, which moves a terminal's Claude in while it is on (agent/outside-claude.ts).
+    const adoptRow = document.createElement("label");
+    const adoptBox = document.createElement("input");
+    adoptBox.type = "checkbox";
+    adoptBox.checked = info.adoptTerminal;
+    adoptBox.addEventListener("change", () => {
+      info.adoptTerminal = adoptBox.checked;
+      cockpit.settingsAction("adoptTerminal", adoptBox.checked ? "1" : "0");
+    });
+    adoptRow.append(adoptBox, t("settings.startup.adoptTerminal"));
+    const adoptHint = document.createElement("p");
+    adoptHint.className = "setNote";
+    adoptHint.textContent = t("settings.startup.adoptHint");
+    return [row, autoRow, waitRow, autoHint, adoptRow, adoptHint, line(t("settings.startup.away")), ...away, awayHint];
   },
   claudeAccounts: (deps) => accountsPanel(deps, "claude"),
   codexAccounts: (deps) => accountsPanel(deps, "codex"),

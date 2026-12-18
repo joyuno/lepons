@@ -1,26 +1,27 @@
 import "@/phone/xterm-shim";
 import { Terminal } from "@xterm/headless";
 import { router, useFocusEffect, useLocalSearchParams } from "expo-router";
-import { setStringAsync } from "expo-clipboard";
 import { SymbolView } from "expo-symbols";
-import { createContext, Fragment, memo, useCallback, useContext, useEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactElement, type ReactNode } from "react";
-import { ActivityIndicator, Alert, AppState, FlatList, Image, Keyboard, KeyboardAvoidingView, LayoutAnimation, Linking, Modal, Platform, Pressable, RefreshControl, ScrollView, Share, StyleSheet, Text, TextInput, View, type ScrollViewInstance, type TextInputInstance, type ViewInstance, useWindowDimensions } from "react-native";
-import { SafeAreaView, useSafeAreaInsets } from "react-native-safe-area-context";
+import { Fragment, memo, useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactElement } from "react";
+import { ActivityIndicator, Alert, AppState, FlatList, Image, Keyboard, KeyboardAvoidingView, LayoutAnimation, Linking, Modal, Platform, Pressable, RefreshControl, ScrollView, StyleSheet, Text, TextInput, View, type ScrollViewInstance, type TextInputInstance, type ViewInstance, useWindowDimensions } from "react-native";
+import { SafeAreaView } from "react-native-safe-area-context";
 
 import { pick, previewPicked, upload, type Picked } from "@/attach";
-import { ApprovalBanner } from "@/bots-ui";
-import { shownUploads, splitUploads, uploadedName, withUploads } from "@/phone/attachments";
+import { ApprovalBanner, BotPicture, knownBots, pcOf, useBots } from "@/bots-ui";
+import { AnswerActions, AnswerCard, ChatHeader, ChatInput, ComposerBar, ComposerNote, InputCard, LeponsLine, lineWords, PathOpen, SendButton, SuggestionList, UserBubble, useKeyboardUp, useSessionTheme, type SuggestRow } from "@/chat-parts";
+import { splitUploads, uploadedName, withUploads } from "@/phone/attachments";
 import type { Connection } from "@/connection";
-import { useConnection, useTermSize } from "@/connection";
+import { useConnection } from "@/connection";
 import { fmt, t } from "@/i18n";
-import { Appear, Crossfade, ms, Press, TypingDots, useReducedMotion } from "@/motion";
+import { Appear, ms, Press, TypingDots, useReducedMotion } from "@/motion";
 import { chatFrom, type ChatItem } from "@/phone/chat";
 import { unpasted } from "@/phone/pasted";
 import { firstDrawn, sameRow, stillAtBottom, type Flow } from "@/phone/chat-rows";
 import { LinkNotice, useStillLoading } from "@/link-notice";
 import { fetchFile, openInViewer, openPrinted, printedFolder } from "@/open-file";
-import { findPaths } from "../../../../cockpit/src/shared/term-paths.ts";
-import { composerAction, formAnswered, formAnswers, menuKeys, type FormAnswer } from "@/phone/composer";
+import { composerAction, formAnswered, formAnswers, formNext, menuKeys, recommendedStart, type FormAnswer } from "@/phone/composer";
+import { botLine, leponsWords, withoutMentionNote } from "@/phone/lepons-line";
+import { botMentions } from "@/phone/mention";
 import { documentKind } from "@/phone/document-kind";
 import { inputFor, MAX_INPUT, reflow } from "@/phone/copied";
 import { navigate } from "@/phone/file-history";
@@ -30,7 +31,7 @@ import { stillWaiting } from "@/phone/outbox";
 import { isFresh } from "@/phone/motion";
 import { CHAT_PAGE, chatKeys, flowPoller, recentChat } from "@/phone/recent-chat";
 import { toolDoing, toolLabels } from "@/phone/tool-labels";
-import { replyBlocks, replyRuns, typedEvents } from "@/phone/reply";
+import { typedEvents } from "@/phone/reply";
 import { cursorOnSubmit } from "@/phone/submit-row";
 import { menuFrom, menuQuestion, menuTabs, type MenuOption, type MenuTab } from "@/phone/menu";
 import { statusFrom } from "@/phone/status";
@@ -39,7 +40,7 @@ import { playSend, prepareSend } from "@/sound";
 import { chats, drafts, saved, sends } from "@/store";
 import { folderName, lampState, type CommandSuggestion, type PhoneSessionView } from "@/phone/types";
 import { commandsOf, olderOf, screenOf, withChange, withOlder, workflowChangeOf } from "@/phone/validate";
-import { DemoBadge, font, groupRow, mono, monoSizes, radius, Segments, SelectableText, SessionLamp, size, Skeleton, space, useTheme, Waiting } from "@/ui";
+import { font, groupRow, mono, radius, Segments, SelectableText, SessionLamp, size, Skeleton, space, Waiting } from "@/ui";
 
 type Sub = "chat" | "term" | "docs";
 /** A photo or file for the next message: on its way to the PC from the moment it is picked; `path` once it is there. */
@@ -59,17 +60,12 @@ const sentFormBySession = new Map<string, { form: string; ask?: string; at: numb
 const SENT_STALE_MS = 5000;
 /** When a chat in memory was last received, by "pc/session": read from disk, or the PC's last answer for it. */
 const receivedAt = new Map<string, number>();
-/** Opens a file path the agent printed (open-file.ts openPrinted), or a folder in the files tab; the chat's, so a tap on one goes there. */
-const PathOpen = createContext<((path: string, folder?: boolean) => void) | undefined>(undefined);
 const q = encodeURIComponent;
 const noLabels: string[] = [];
 /** How strong a message is until the transcript shows it. */
 const PENDING = 0.7;
 /** From a sent bubble's foot down to the answer bar: the typing line under it and the list's padding. */
 const FROM_COMPOSER = 40;
-/** Between one block of a new answer and the next, and the most that can add up to. */
-const BLOCK_DELAY = 40;
-const BLOCK_DELAY_MAX = 160;
 
 /**
  * One session, as the phone page shows it: the conversation from the
@@ -78,12 +74,6 @@ const BLOCK_DELAY_MAX = 160;
  * The PC's screen is replayed into a terminal that is never drawn -- only
  * read for the menu the agent is showing and its status line.
  */
-/** The theme, with terminal/mono text at the size picked in settings (this phone only). */
-function useSessionTheme() {
-  const theme = useTheme();
-  const termSize = useTermSize();
-  return { ...theme, s: { ...theme.s, mono: [theme.s.mono, monoSizes[termSize]] } };
-}
 
 export default function SessionScreen() {
   const params = useLocalSearchParams<{ id: string; tab?: string; opening?: string }>();
@@ -91,6 +81,9 @@ export default function SessionScreen() {
   const c = useConnection();
   const { c: p, s } = useSessionTheme();
   const session = c.phone?.sessions.find((one) => one.id === id);
+  const bot = knownBots(pcOf(c)).find((one) => one.sessionId === id);
+  // ReadBots stops after a few reads: a helper's chat (never in the list) or a deleted bot would poll for as long as it is open.
+  const [botsRead, setBotsRead] = useState(0);
   const [sub, setSub] = useState<Sub>(params.tab === "docs" ? "docs" : "chat");
   /** undefined while loading; null when the session has no transcript. */
   // What the phone saw last shows at once; the ask below brings it up to date.
@@ -335,41 +328,28 @@ export default function SessionScreen() {
     // With the answer bar shown, it fills the home-indicator strip itself (Composer):
     // a bottom edge here left an empty band under it.
     <SafeAreaView style={s.safe} edges={sub === "chat" && session ? ["top", "left", "right"] : ["top", "bottom", "left", "right"]}>
-      {/* Drawn here, not by the stack: a native header centres its title on iOS. */}
-      <View style={{ borderBottomWidth: 1, borderBottomColor: p.line, paddingHorizontal: space.sm, paddingBottom: space.md, gap: space.md }}>
-        <View style={[s.row, { gap: space.xs }]}>
-          <Pressable
-            accessibilityRole="button"
-            accessibilityLabel={t.back}
-            onPress={() => (router.canGoBack() ? router.back() : router.replace("/home"))}
-            style={({ pressed }) => ({ width: 44, height: 44, alignItems: "center", justifyContent: "center", opacity: pressed ? 0.5 : 1 })}
-          >
-            <SymbolView name={{ ios: "chevron.left", android: "chevron_left" }} tintColor={p.text} size={24} />
-          </Pressable>
-          <View style={{ flex: 1, paddingHorizontal: space.xs }}>
-            <View style={[s.row, { gap: space.sm }]}>
-              <Text style={{ ...font.bold, color: p.text, fontSize: size.headline, flexShrink: 1 }} numberOfLines={1}>{session ? folderName(session) : ""}</Text>
-              {c.demo ? <DemoBadge label={t.demo} /> : null}
-            </View>
-            {session ? (
-              <View style={[s.row, { gap: space.xs + space.xxs }]}>
-                <SessionLamp session={session} size={8} />
-                <Text style={{ ...font.regular, color: p.muted, fontSize: size.caption, flexShrink: 1 }} numberOfLines={1}>{`${session.pc} · ${t[`mood_${lampState(session)}`]}`}</Text>
-              </View>
-            ) : null}
-          </View>
-        </View>
+      {session?.bot && !bot && botsRead < 3 ? <ReadBots onRead={() => setBotsRead((n) => n + 1)} /> : null}
+      {/* A bot's chat: its picture and @handle, and a tap opens its page. */}
+      <ChatHeader
+        title={session ? folderName(session) : ""}
+        picture={bot ? <BotPicture picture={bot.picture} size={28} /> : null}
+        lamp={session ? <SessionLamp session={session} size={8} /> : null}
+        sub={session ? `${bot?.handle ? `@${bot.handle} · ` : ""}${session.pc} · ${t[`mood_${lampState(session)}`]}` : undefined}
+        onOpen={bot ? () => router.push({ pathname: "/bot/[id]", params: { id: bot.id, from: "chat" } }) : undefined}
+        openHint={t.mapBotOpen}
+        fallback="/home"
+      >
         <View style={{ marginHorizontal: space.md }}>
           <Segments role="tab" items={[["chat", session?.agentName || t.chat], ["term", t.terminal], ["docs", t.docs]]} value={sub} onChange={(next) => { setDocsAt(undefined); setSub(next); }} />
         </View>
-      </View>
+      </ChatHeader>
       <View style={{ paddingHorizontal: space.lg }}><LinkNotice savedAt={sub === "chat" ? chatSavedAt : undefined} /></View>
       {/* An AI asks to make a bot or a schedule: answered on the 봇 tab. */}
       {c.phone?.approval ? <View style={{ paddingHorizontal: space.lg, paddingTop: space.sm }}><ApprovalBanner approval={c.phone.approval} /></View> : null}
       <KeyboardAvoidingView style={{ flex: 1 }} behavior="padding">
         {openingNow ? <View style={{ padding: space.md }}><ChatSkeleton note={t.sessionOpening} /></View>
           : c.phone && !session ? <Text style={s.empty}>{params.opening ? t.openFolderFailed : t.sessionGone}</Text> : null}
-        {sub === "chat" && !openingNow ? <PathOpen.Provider value={openPath}><ChatView key={id} id={id} flow={flow} loading={loading} working={session?.mood === "working"} statusLine={statusLine} limit={limit} refresh={refreshControl} loadOlder={loadOlder} /></PathOpen.Provider> : null}
+        {sub === "chat" && !openingNow ? <PathOpen.Provider value={openPath}><ChatView key={id} id={id} bot={Boolean(session?.bot)} flow={flow} loading={loading} working={session?.mood === "working"} statusLine={statusLine} limit={limit} refresh={refreshControl} loadOlder={loadOlder} /></PathOpen.Provider> : null}
         {sub === "term" ? <TerminalView key={id} id={id} /> : null}
         {sub === "docs" ? <DocsView key={id} id={id} root={session?.folder} start={docsAt} list={list} request={c.request} canAsk={c.canAsk} /> : null}
         {/* The menu as the PC read it, when it sends one (cockpit/src/phone/ask.ts); this phone's own reading of the screen otherwise. */}
@@ -383,9 +363,21 @@ export default function SessionScreen() {
   );
 }
 
+/**
+ * A bot's chat opened before any bot list was read (a cold start): the 봇 tab's read (saved copy, then the PC), so the
+ * header and the lines know the bot. Drawn only until the bot is found, so it stops reading then.
+ */
+function ReadBots({ onRead }: { onRead(): void }) {
+  const { bots } = useBots();
+  useEffect(() => {
+    if (bots) onRead();
+  }, [bots]);
+  return null;
+}
+
 // --- the conversation ------------------------------------------------------------
 
-function ChatView(props: { id: string; flow: Flow | undefined; loading: boolean; working: boolean; statusLine: string; limit: string | undefined; refresh: ReactElement; loadOlder: () => Promise<boolean> }) {
+function ChatView(props: { id: string; bot: boolean; flow: Flow | undefined; loading: boolean; working: boolean; statusLine: string; limit: string | undefined; refresh: ReactElement; loadOlder: () => Promise<boolean> }) {
   const { c: p, s } = useSessionTheme();
   const scroll = useRef<ScrollViewInstance>(null);
   const atBottom = useRef(true);
@@ -398,9 +390,21 @@ function ChatView(props: { id: string; flow: Flow | undefined; loading: boolean;
   const [anchor, setAnchor] = useState<string | undefined>();
   const { items, runs } = useMemo(() => {
     const events = props.flow ? typedEvents(props.flow.events) : [];
-    // The prompt as typed, not as Claude Code filed a paste (pasted.ts): drawn so, and matched to its bubble so.
-    return { items: chatFrom(events).map((item) => (item.kind === "user" ? { ...item, text: unpasted(item.text) } : item)), runs: toolLabels(events) };
-  }, [props.flow]);
+    // The prompt as typed, not as Claude Code filed a paste (pasted.ts): drawn so, and matched to its bubble so. A long
+    // line Lepons typed was filed as a paste too: read again once unpasted. Only a bot's chat has Lepons lines; in any
+    // other a person's "[레폰스:…]" is their own bubble. chatFrom makes one user or lepons row per prompt, in order.
+    const prompts = events.flatMap((event) => (event.kind === "prompt" ? [event.text] : []));
+    let n = 0;
+    return {
+      items: chatFrom(events).map((item) => {
+        if (item.kind !== "user" && item.kind !== "lepons") return item;
+        const typed = unpasted(prompts[n++] ?? "");
+        const text = props.bot ? withoutMentionNote(typed) : typed;
+        return (props.bot ? botLine(text, item.at) : undefined) ?? { kind: "user" as const, text, at: item.at };
+      }),
+      runs: toolLabels(events),
+    };
+  }, [props.flow, props.bot]);
   const keys = useMemo(() => chatKeys(items), [items]);
   const start = firstDrawn(keys, anchor, CHAT_PAGE);
   // Older rows just came from the PC: the next page of them shows at once, as the press asked.
@@ -503,11 +507,13 @@ function ChatView(props: { id: string; flow: Flow | undefined; loading: boolean;
       ) : null}
       {recent.rows.map(({ item, labels }, i) => <ChatRow key={keys[recent.hidden + i]!} item={item} labels={labels} fresh={isFresh(item.at, seen.current)} />)}
       {/* Starts as the send sound does, from the same press; going back into a chat puts it in place without the rise. */}
-      {waiting.map(({ item }) => (
+      {waiting.map(({ item, held }) => (
         <Appear key={`waiting-${item.at}`} skip={!isFresh(item.at, opened)} rise={FROM_COMPOSER}>
           <View style={{ opacity: PENDING }}>
             <ChatBubble item={item} labels={noLabels} />
           </View>
+          {/* Kept at the PC (outbox accepted): said under it until it is typed or comes back. */}
+          {held ? <Text style={[s.dim, { alignSelf: "flex-end", fontSize: size.caption }]}>{t.heldAtPc}</Text> : null}
         </Appear>
       ))}
       {(props.working || waiting.length > 0) && !props.limit ? (
@@ -570,159 +576,14 @@ function ToolsLine({ item, labels }: { item: Extract<ChatItem, { kind: "tools" }
 }
 
 function ChatBubble({ item, labels, fresh }: { item: ChatItem; labels: string[]; fresh?: boolean }) {
-  const { c: p, s } = useSessionTheme();
-  const [open, setOpen] = useState(false);
-  // A block added to an answer already on screen is as new as a new answer.
-  const drawn = useRef(false);
-  useEffect(() => {
-    drawn.current = true;
-  }, []);
-  // Parsed again only when its text changed.
-  const reply = item.kind === "agent" ? item.text : "";
-  const groups = useMemo(() => flowGroups(replyBlocks(reply)), [reply]);
-  if (item.kind === "user") {
-    // A long paste folds to 10 lines so the answer under it stays in reach; a tap unfolds it, and unfolded it can be selected.
-    const long = item.text.length > 500 || item.text.split("\n").length > 10;
-    const words = { ...font.regular, color: p.onInk, fontSize: size.callout, lineHeight: 22 };
-    return (
-      <View style={{ alignSelf: "flex-end", backgroundColor: p.ink, borderRadius: radius.lg, borderBottomRightRadius: radius.xs, borderCurve: "continuous", paddingHorizontal: space.md, paddingVertical: space.sm, maxWidth: "80%", gap: space.xs }}>
-        {long && !open ? <Text style={words} numberOfLines={10} onPress={() => setOpen(true)}>{shownUploads(item.text)}</Text> : <SelectableText style={words}>{shownUploads(item.text)}</SelectableText>}
-        {long ? <Text style={{ ...font.semibold, color: p.onInk, opacity: 0.7, fontSize: size.caption }} onPress={() => setOpen(!open)}>{open ? t.showLess : t.showMore}</Text> : null}
-      </View>
-    );
-  }
+  const { s } = useSessionTheme();
+  if (item.kind === "user") return <UserBubble text={item.text} />;
   if (item.kind === "tools") return <ToolsLine item={item} labels={labels} />;
   if (item.kind === "subagent") {
     return <Text style={[s.dim, { fontSize: size.footnote, paddingHorizontal: space.xs }]}>{`↳ ${t.subagent} · ${item.text}`}</Text>;
   }
-  // The agent's words on a card the width of the page, so they read apart from the page and from what the reader sent.
-  const body = [s.text, { fontSize: size.callout, lineHeight: 23 }];
-  return (
-    <View style={{ backgroundColor: p.card, borderRadius: radius.lg, borderBottomLeftRadius: radius.xs, borderCurve: "continuous", paddingHorizontal: space.md, paddingVertical: space.sm, gap: space.sm }}>
-      {/* Block by block, never letter by letter. */}
-      {groups.map((group, i) => <Appear key={i} skip={!fresh && !drawn.current} delay={Math.min(i * BLOCK_DELAY, BLOCK_DELAY_MAX)}>{flows(group[0]!) ? <FlowText blocks={group} body={body} /> : <ReplyBlock block={group[0]!} body={body} />}</Appear>)}
-    </View>
-  );
-}
-
-type Block = ReturnType<typeof replyBlocks>[number];
-/** Words, not a box: what runs together in one selectable text. */
-const flows = (block: Block) => block.type !== "code" && block.type !== "table" && block.type !== "hr";
-/** Blocks in a row that flow, as one group; a code box, a table or a rule on its own. */
-function flowGroups(blocks: Block[]): Block[][] {
-  const groups: Block[][] = [];
-  for (const block of blocks) {
-    const last = groups.at(-1);
-    if (last && flows(block) && flows(last[0]!)) last.push(block);
-    else groups.push([block]);
-  }
-  return groups;
-}
-
-/**
- * Paragraphs, headings, lists and quotes in one text, so a drag selects across
- * them (a selection never leaves its own text view, SelectableText). A list
- * item's wrapped lines start under its bullet, not past it; a quote's bar is a character.
- */
-function FlowText({ blocks, body }: { blocks: Block[]; body: object[] }) {
-  const { c: p } = useSessionTheme();
-  return (
-    <SelectableText style={body}>
-      {blocks.map((block, i) => (
-        <Fragment key={i}>
-          {/* Between blocks a short empty line: about the gap the boxes had, not a whole line's. */}
-          {i > 0 ? <>{"\n"}<Text style={{ fontSize: 4, lineHeight: 8 }}>{"\n"}</Text></> : null}
-          {block.type === "list" ? block.items.map((text, j) => (
-            <Fragment key={j}>
-              {j > 0 ? "\n" : null}
-              <Text style={{ color: p.muted }}>{block.ordered ? `${(block.start ?? 1) + j}. ` : "•  "}</Text>
-              <Runs text={text} />
-            </Fragment>
-          ))
-          : block.type === "quote" ? <Text style={{ color: p.muted }}><Text style={{ color: p.line }}>{"▎ "}</Text><Runs text={block.text} /></Text>
-          : block.type === "h" ? <Text style={{ ...font.bold, fontSize: size.headline }}><Runs text={block.text} /></Text>
-          : block.type === "p" ? <Runs text={block.text} /> : null}
-        </Fragment>
-      ))}
-    </SelectableText>
-  );
-}
-
-/** Under an answer, at its left: copy all of it, or share it; on iOS, the files and folders it names to open. */
-function AnswerActions({ text }: { text: string }) {
-  const { c: p, s } = useSessionTheme();
-  const open = useContext(PathOpen);
-  const paths = useMemo(() => (Platform.OS === "ios" && open ? [...new Map(findPaths(text).map((match) => [match.path, match.folder === true])).entries()].slice(0, 4) : []), [text, open]);
-  const [copied, setCopied] = useState(false);
-  const timer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
-  useEffect(() => () => clearTimeout(timer.current), []);
-  // 32 points and 6 of slop all round: a 44-point target that looks small.
-  const button = ({ pressed }: { pressed: boolean }) => [{ width: 32, height: 32, borderRadius: 16, alignItems: "center", justifyContent: "center" } as const, pressed && { backgroundColor: p.raise }];
-  return (
-    <View style={{ flexDirection: "row", flexWrap: "wrap", gap: space.xs, marginLeft: space.xs }}>
-      <Press
-        accessibilityRole="button"
-        accessibilityLabel={copied ? t.copied : t.copy}
-        hitSlop={6}
-        onPress={() => {
-          void setStringAsync(text).then(() => {
-            setCopied(true);
-            clearTimeout(timer.current);
-            timer.current = setTimeout(() => setCopied(false), 1500);
-          }, () => undefined);
-        }}
-        style={button}
-      >
-        <SymbolView name={copied ? { ios: "checkmark", android: "check" } : { ios: "doc.on.doc", android: "content_copy" }} tintColor={p.muted} size={16} />
-      </Press>
-      <Press accessibilityRole="button" accessibilityLabel={t.share} hitSlop={6} onPress={() => void Share.share({ message: text }).catch(() => undefined)} style={button}>
-        <SymbolView name={{ ios: "square.and.arrow.up", android: "share" }} tintColor={p.muted} size={16} />
-      </Press>
-      {paths.map(([path, folder]) => (
-        <Press key={path} accessibilityRole="button" accessibilityLabel={fmt(t.openPath, { name: path })} hitSlop={6} onPress={() => open!(path, folder)}
-          style={({ pressed }) => [{ height: 32, maxWidth: 160, flexDirection: "row", alignItems: "center", gap: space.xxs, paddingHorizontal: space.sm, borderRadius: 16, borderWidth: StyleSheet.hairlineWidth, borderColor: p.line }, pressed && { backgroundColor: p.raise }]}>
-          <SymbolView name={folder ? { ios: "folder", android: "folder" } : { ios: "doc", android: "description" }} tintColor={p.muted} size={13} />
-          <Text style={[s.dim, { fontSize: size.caption, flexShrink: 1 }]} numberOfLines={1} ellipsizeMode="head">{path.slice(path.lastIndexOf("/") + 1)}</Text>
-        </Press>
-      ))}
-    </View>
-  );
-}
-
-function ReplyBlock({ block, body }: { block: Block; body: object[] }) {
-  const { c: p, s } = useSessionTheme();
-  if (block.type === "code") {
-    // A plain box that wraps: a horizontal ScrollView here measured one
-    // line of code as several, leaving a tall empty box.
-    return (
-      <View style={{ backgroundColor: p.raise, borderRadius: radius.sm, borderCurve: "continuous", paddingHorizontal: space.md, paddingVertical: space.sm }}>
-        <SelectableText style={s.mono}>{block.text}</SelectableText>
-      </View>
-    );
-  }
-  if (block.type === "table") return <Table head={block.head} rows={block.rows} />;
-  if (block.type === "hr") return <View style={{ height: StyleSheet.hairlineWidth, backgroundColor: p.line, marginVertical: space.xs }} />;
-  if (block.type === "list") {
-    return (
-      <View style={{ gap: space.xs }}>
-        {block.items.map((text, j) => (
-          <View key={j} style={{ flexDirection: "row", gap: space.sm }}>
-            <Text style={[body, { color: p.muted }]}>{block.ordered ? `${(block.start ?? 1) + j}.` : "•"}</Text>
-            <Inline text={text} style={[body, { flex: 1 }]} />
-          </View>
-        ))}
-      </View>
-    );
-  }
-  if (block.type === "quote") {
-    // The bar on a View: a multiline input draws no one-sided border.
-    return (
-      <View style={{ borderLeftWidth: 3, borderLeftColor: p.line, paddingLeft: space.md }}>
-        <Inline text={block.text} style={[body, { color: p.muted }]} />
-      </View>
-    );
-  }
-  return <Inline text={block.text} style={[body, block.type === "h" && { ...font.bold, fontSize: size.headline }]} />;
+  if (item.kind === "lepons") return <LeponsLine {...leponsWords(item.tag, item.text, lineWords)} />;
+  return <AnswerCard text={item.text} fresh={fresh} />;
 }
 
 /** One row of the chat. Drawn again only when what it shows changed (sameRow): the answers come every few seconds, and redrawing 30 rows is what stuttered. */
@@ -739,70 +600,6 @@ const ChatRow = memo(function ChatRow({ item, labels, fresh }: { item: ChatItem;
   );
 }, sameRow);
 
-/** `code` and **bold** as styled runs, everything else as text: never markup. */
-function Runs({ text }: { text: string }) {
-  const { c: p } = useSessionTheme();
-  // A file or folder path opens on a tap, on Android: iOS's selectable text takes no nested press, so there the paths are buttons under the answer (AnswerActions).
-  const tap = useContext(PathOpen);
-  const open = Platform.OS === "android" ? tap : undefined;
-  const pathStyle = { textDecorationLine: "underline", textDecorationStyle: "dotted", color: p.link } as const;
-  const withPaths = (words: string, key: number) => {
-    const found = open ? findPaths(words) : [];
-    if (found.length === 0) return words;
-    let at = 0;
-    const pieces: ReactNode[] = [];
-    for (const match of found) {
-      pieces.push(words.slice(at, match.index), <Text key={`${key}-${match.index}`} style={pathStyle} onPress={() => open!(match.path, match.folder)}>{match.text}</Text>);
-      at = match.index + match.text.length;
-    }
-    pieces.push(words.slice(at));
-    return <Fragment key={key}>{pieces}</Fragment>;
-  };
-  return replyRuns(text).map((run, i) =>
-    run.kind === "text" ? withPaths(run.text, i)
-    : run.kind === "code" ? <CodeRun key={i} text={run.text} open={open} style={pathStyle} />
-    // A web link opens in the browser. In iOS's selectable text a nested press never fires; the text view's own link detection opens it there (SelectableText).
-    // Words that are not the address are followed by the host they open, dimmed: "문서 (evil.example)".
-    : run.kind === "link" ? <Text key={i} style={{ textDecorationLine: "underline", color: run.url ? p.link : undefined }} onPress={run.url ? () => void Linking.openURL(run.url!) : undefined}>{run.text}{run.host ? <Text style={{ color: p.muted, textDecorationLine: "none" }}> ({run.host})</Text> : null}</Text>
-    : <Text key={i} style={font.bold}>{run.text}</Text>);
-}
-
-/** `code`: a tap opens it when the whole of it is a file or folder path (`src/a.ts:12`, `src/app/`). */
-function CodeRun({ text, open, style }: { text: string; open: ((path: string, folder?: boolean) => void) | undefined; style: object }) {
-  const { c: p } = useSessionTheme();
-  const [found] = open ? findPaths(text) : [];
-  const path = found?.text === text ? found.path : undefined;
-  return <Text style={[{ fontFamily: mono, fontSize: size.footnote, backgroundColor: p.raise }, path !== undefined && style]} onPress={path !== undefined ? () => open!(path, found!.folder) : undefined}>{text}</Text>;
-}
-
-function Inline({ text, style }: { text: string; style: object }) {
-  return <SelectableText style={style}><Runs text={text} /></SelectableText>;
-}
-
-/** About how wide a cell's text runs at 14 pt: wide (CJK) characters count double. */
-const cellWidth = (text: string) => Math.min(240, Math.max(56, [...text].reduce((sum, ch) => sum + (ch.charCodeAt(0) > 0x2e7f ? 14 : 8), 0) + 2 * space.sm));
-
-/** A Markdown table as a grid: each column as wide as its text (240 at most, then it wraps), sideways scroll past the bubble. */
-function Table({ head, rows }: { head: string[]; rows: string[][] }) {
-  const { c: p, s } = useSessionTheme();
-  const all = [head, ...rows];
-  const widths = Array.from({ length: Math.max(...all.map((row) => row.length)) }, (_, j) => Math.max(...all.map((row) => cellWidth(row[j] ?? ""))));
-  return (
-    // scrollsChildToFocus off for the same reason as the chat's own list: a long-press on a half-shown cell slid the table under the finger.
-    <ScrollView horizontal scrollsChildToFocus={false} style={{ flexGrow: 0 }} showsHorizontalScrollIndicator={false}>
-      <View style={{ borderWidth: StyleSheet.hairlineWidth, borderColor: p.line, borderRadius: radius.sm, borderCurve: "continuous", overflow: "hidden" }}>
-        {all.map((row, i) => (
-          <View key={i} style={{ flexDirection: "row", backgroundColor: i === 0 ? p.raise : undefined, borderTopWidth: i === 0 ? 0 : StyleSheet.hairlineWidth, borderTopColor: p.line }}>
-            {widths.map((width, j) => (
-              // A plain Text: a table holds many short cells, and on iOS a cell copies whole (SelectableText).
-              <Text key={j} selectable style={[s.text, { width, fontSize: size.sub, lineHeight: 20, paddingHorizontal: space.sm, paddingVertical: space.xs }, i === 0 && font.semibold]}><Runs text={row[j] ?? ""} /></Text>
-            ))}
-          </View>
-        ))}
-      </View>
-    </ScrollView>
-  );
-}
 
 // --- the project's terminal -----------------------------------------------------
 
@@ -1217,19 +1014,24 @@ type AskFormData = NonNullable<NonNullable<PhoneSessionView["ask"]>["form"]>;
  * types them into its terminal, each key once its screen took the one before, then presses Submit.
  * `onBusy`: the set while it is on its way, so the card stays while the PC's screen changes under it.
  */
-function AskForm({ form, session, onBusy, onSent, onOldPc }: {
+function AskForm({ form, session, words, onBusy, onSent, onOldPc, onAnswered }: {
   form: AskFormData;
   session: string;
+  /** While 직접 입력 is open, the bottom box's send goes in here (set by this card, read by Composer). */
+  words: { current: ((text: string) => boolean) | undefined };
   onBusy(form: AskFormData | undefined): void;
   onSent(): void;
+  /** A question the PC held for Claude was answered on the PC first: nothing went, the card goes. */
+  onAnswered(): void;
   /** The PC answered 404: one older than the route, typed into question by question instead. */
   onOldPc(): void;
 }) {
   const c = useConnection();
   const { c: p, s } = useSessionTheme();
   const { height: windowHeight } = useWindowDimensions();
-  const [answers, setAnswers] = useState<Array<FormAnswer | undefined>>([]);
-  const [at, setAt] = useState(0);
+  // Each ★ option starts picked: one tap on 보내기 sends them. It opens at the first question still to answer.
+  const [answers, setAnswers] = useState<Array<FormAnswer | undefined>>(() => recommendedStart(form.questions));
+  const [at, setAt] = useState(() => Math.max(0, answers.findIndex((one) => !one)));
   const [note, setNote] = useState("");
   const [busy, setBusy] = useState(false);
   const here = Math.min(at, form.questions.length - 1);
@@ -1242,25 +1044,30 @@ function AskForm({ form, session, onBusy, onSent, onOldPc }: {
   });
   const left = form.questions.filter((_, i) => !formAnswered(answers[i])).length;
   const go = (to: number) => setAt(Math.max(0, Math.min(to, form.questions.length - 1)));
+  // A question the PC holds for Claude (not a permission) takes 직접 입력 on a multi-select too, with its ticks, as the PC's card does.
+  const wordsWithTicks = form.id.startsWith("hook-") && !form.permission;
   const choose = (i: number) => {
     const picks = answer?.picks ?? [];
-    if (question.multiSelect) return setAnswer({ picks: picks.includes(i) ? picks.filter((one) => one !== i) : [...picks, i].sort((a, b) => a - b) });
+    if (question.multiSelect) return setAnswer({ ...answer, picks: picks.includes(i) ? picks.filter((one) => one !== i) : [...picks, i].sort((a, b) => a - b) });
     setAnswer({ picks: [i] });
     // As Claude does: one pick, and on to the next question.
     go(here + 1);
   };
-  const submit = async () => {
-    if (busy || left > 0) return;
+  const submit = async (all = answers) => {
+    if (busy || form.questions.some((_, i) => !formAnswered(all[i]))) return;
     setBusy(true);
     onBusy(form);
     setNote("");
     try {
       // The PC waits for its screen at every key: a few seconds for four questions, longer over a slow SSH link.
-      const reply = await c.request("POST", "/api/answer", { body: { s: session, form: form.id, answers: formAnswers(form.questions.length, answers) }, timeoutMs: 60_000 });
+      const reply = await c.request("POST", "/api/answer", { body: { s: session, form: form.id, answers: formAnswers(form.questions.length, all) }, timeoutMs: 60_000 });
       const result = typeof reply.body === "object" && reply.body !== null ? (reply.body as { ok?: unknown; step?: unknown }) : {};
       if (reply.status === 200 && result.ok === true) return onSent();
       if (reply.status === 404 && (reply.body as { error?: unknown } | undefined)?.error === "not found") return onOldPc();
-      setNote(reply.status === 409 ? t.formStale
+      // 409: "stale" (or none) is a changed question; any other code is a PC's refusal reason this phone has no words for.
+      const refusal = (reply.body as { error?: unknown } | undefined)?.error;
+      if (reply.status === 409 && refusal === "answered") return onAnswered();
+      setNote(reply.status === 409 ? (refusal === "paused" ? t.botAnswerPaused : typeof refusal === "string" && refusal !== "stale" ? t.botWhy_other : t.formStale)
         : reply.status === 200 && typeof result.step === "number" ? (result.step >= form.questions.length ? t.formStoppedSubmit : t.formStopped.replace("{n}", String(result.step + 1)))
         : t.errorInput);
     } catch {
@@ -1270,6 +1077,30 @@ function AskForm({ form, session, onBusy, onSent, onOldPc }: {
       onBusy(undefined);
     }
   };
+  const typing = (!question.multiSelect || wordsWithTicks) && answer?.text !== undefined;
+  const scroller = useRef<ScrollViewInstance>(null);
+  // Enter or the arrow: this answer is in, so on to the next question, or send the set (formNext).
+  const enter = (text: string, all: Array<FormAnswer | undefined>) => {
+    if (busy || !c.canAsk) return;
+    const next = formNext(all, form.questions.length, here, text, question.multiSelect);
+    if (next === "send") void submit(all);
+    else if (next !== undefined) go(next);
+    else if (text.trim()) setNote(t.formTapSend);
+  };
+  useEffect(() => {
+    words.current = typing ? (text) => {
+      // Busy: the set is on its way, so these words stay in the box.
+      if (busy || !c.canAsk) return false;
+      const all = [...answers];
+      all[here] = { picks: question.multiSelect ? answer?.picks ?? [] : [], text };
+      setAnswers(all);
+      enter(text, all);
+      return true;
+    } : undefined;
+    return () => {
+      words.current = undefined;
+    };
+  });
   const sep = { borderTopWidth: 1, borderTopColor: p.line } as const;
   const arrow = (by: number) => (
     <Pressable accessibilityRole="button" accessibilityLabel={by < 0 ? t.menuPrev : t.menuNext} onPress={() => go(here + by)} hitSlop={6}
@@ -1277,17 +1108,18 @@ function AskForm({ form, session, onBusy, onSent, onOldPc }: {
       <SymbolView name={by < 0 ? { ios: "chevron.left", android: "chevron_left" } : { ios: "chevron.right", android: "chevron_right" }} tintColor={p.link} size={16} />
     </Pressable>
   );
-  const typing = !question.multiSelect && answer?.text !== undefined;
   // A single-select's picks look round, a multi-select's ticks square; the "직접 입력" row is a single-select's only.
+  // An option's key is its index: the ★ one (a bot's suggestion) says so, and is read out as 추천.
   const row = (key: string, on: boolean, mark: string, label: string, detail: string | undefined, onPress: () => void) => (
     <Pressable key={key} accessibilityRole={question.multiSelect ? "checkbox" : "radio"} accessibilityState={question.multiSelect ? { checked: on } : { selected: on }}
+      accessibilityLabel={key === String(question.recommended) ? `${label}, ${t.recommended}` : undefined}
       disabled={busy} onPress={onPress}
       style={({ pressed }) => [{ flexDirection: "row", gap: space.md, alignItems: "center", minHeight: 44, paddingHorizontal: space.lg, paddingVertical: space.md }, pressed && { backgroundColor: p.raise }]}>
       <View style={{ width: 24, height: 24, borderRadius: question.multiSelect ? radius.xs + space.xxs : 12, borderCurve: "continuous", backgroundColor: on ? p.link : p.raise, alignItems: "center", justifyContent: "center" }}>
         <Text style={{ ...font.semibold, fontFamily: mono, color: on ? p.bg : p.text, fontSize: size.caption, fontVariant: ["tabular-nums"] }}>{on ? "✓" : mark}</Text>
       </View>
       <View style={{ flex: 1 }}>
-        <Text style={[s.text, { fontSize: size.callout, lineHeight: 22 }]}>{label}</Text>
+        <Text style={[s.text, { fontSize: size.callout, lineHeight: 22 }]}>{key === String(question.recommended) ? `★ ${label}` : label}</Text>
         {detail && detail !== label ? <Text style={[s.dim, { fontSize: size.caption }]} numberOfLines={2}>{detail}</Text> : null}
       </View>
     </Pressable>
@@ -1300,23 +1132,34 @@ function AskForm({ form, session, onBusy, onSent, onOldPc }: {
           <TabStrip tabs={form.questions.map((one, i) => ({ label: one.header, done: formAnswered(answers[i]) }))} here={here} go={go} />
           {arrow(1)}
         </View>
-        <ScrollView style={[sep, { maxHeight: Math.round(windowHeight * 0.45), flexShrink: 1 }]} keyboardShouldPersistTaps="handled" nestedScrollEnabled>
+        <ScrollView ref={scroller} style={[sep, { maxHeight: Math.round(windowHeight * 0.45), flexShrink: 1 }]} keyboardShouldPersistTaps="handled" nestedScrollEnabled>
           <Text style={[s.text, font.semibold, { paddingHorizontal: space.lg, paddingTop: space.md, paddingBottom: space.sm }]}>{question.questionFull ?? question.question}</Text>
           {question.options.map((option, i) => row(String(i), answer?.picks.includes(i) ?? false, String(i + 1), option.label, option.description, () => choose(i)))}
-          {question.multiSelect ? null : row("text", typing, String(question.options.length + 1), `✎ ${t.freeText}`, undefined, () => setAnswer({ picks: [], text: answer?.text ?? "" }))}
+          {form.permission || (question.multiSelect && !wordsWithTicks) ? null : row("text", typing, String(question.options.length + 1), `✎ ${t.freeText}`, undefined,
+            () => setAnswer(!question.multiSelect ? { picks: [], text: answer?.text ?? "" } : typing ? { picks: answer?.picks ?? [] } : { picks: answer?.picks ?? [], text: "" }))}
           {typing ? (
-            <TextInput
-              style={[s.input, { minHeight: 44, marginHorizontal: space.lg, marginBottom: space.md, borderRadius: radius.lg, paddingHorizontal: space.lg, paddingVertical: space.sm, fontSize: size.callout }]}
-              value={answer?.text ?? ""}
-              onChangeText={(text) => setAnswer({ picks: [], text })}
-              placeholder={t.freeTextHint}
-              placeholderTextColor={p.muted}
-              maxLength={MAX_INPUT}
-              autoFocus
-              autoCapitalize="none"
-              autoCorrect={false}
-              editable={!busy}
-            />
+            <View style={{ flexDirection: "row", alignItems: "center", gap: space.sm, marginHorizontal: space.lg, marginBottom: space.md }}>
+              <TextInput
+                style={[s.input, { flex: 1, minHeight: 44, borderRadius: radius.lg, paddingHorizontal: space.lg, paddingVertical: space.sm, fontSize: size.callout }]}
+                value={answer?.text ?? ""}
+                onChangeText={(text) => setAnswer({ picks: question.multiSelect ? answer?.picks ?? [] : [], text })}
+                onFocus={() => setTimeout(() => scroller.current?.scrollToEnd({ animated: true }), 100)}
+                onSubmitEditing={() => enter(answer?.text ?? "", answers)}
+                returnKeyType="send"
+                submitBehavior="submit"
+                placeholder={t.freeTextHint}
+                placeholderTextColor={p.muted}
+                maxLength={MAX_INPUT}
+                autoFocus
+                autoCapitalize="none"
+                autoCorrect={false}
+                editable={!busy}
+              />
+              <Pressable accessibilityRole="button" accessibilityLabel={t.send} disabled={busy || !c.canAsk || !answer?.text?.trim()} onPress={() => enter(answer?.text ?? "", answers)} hitSlop={6}
+                style={({ pressed }) => ({ width: 44, height: 44, borderRadius: 22, backgroundColor: p.ink, alignItems: "center", justifyContent: "center", opacity: busy || !c.canAsk || !answer?.text?.trim() ? 0.4 : pressed ? 0.7 : 1 })}>
+                <SymbolView name={{ ios: "arrow.up", android: "arrow_upward" }} weight="bold" tintColor={p.onInk} size={18} />
+              </Pressable>
+            </View>
           ) : null}
         </ScrollView>
         <View style={[sep, { flexDirection: "row", alignItems: "center", gap: space.md, minHeight: 52, paddingHorizontal: space.lg, paddingVertical: space.sm }]}>
@@ -1419,25 +1262,14 @@ function Composer({ id, session, atSubmit, menu, tabs, question, tab, list, afte
   /** Where the clip is on screen, while its menu is open. */
   const [picker, setPicker] = useState<{ x: number; y: number } | undefined>();
   const clipBox = useRef<ViewInstance>(null);
-  const [rows, setRows] = useState<Array<{ insert: string; label: string; detail?: string }>>([]);
+  const [rows, setRows] = useState<SuggestRow[]>([]);
   const input = useRef<TextInputInstance>(null);
   /** Fetched once per session view, then filtered here as the operator types. */
   const commands = useRef<Promise<CommandSuggestion[]> | undefined>(undefined);
   const answerable = session.agent && !session.agentGone && session.mood !== "idle" && session.mood !== "failed";
   /** The PC cannot be asked: typing and the draft go on; sending, picks, stop and attaching wait for the link. */
   const offline = !c.canAsk;
-  const insets = useSafeAreaInsets();
-  /** Up: the bar sits on the keyboard. Down: it runs to the screen's edge, over the home indicator. */
-  const [keyboard, setKeyboard] = useState(false);
-  useEffect(() => {
-    const ios = Platform.OS === "ios";
-    const shown = Keyboard.addListener(ios ? "keyboardWillShow" : "keyboardDidShow", () => setKeyboard(true));
-    const hidden = Keyboard.addListener(ios ? "keyboardWillHide" : "keyboardDidHide", () => setKeyboard(false));
-    return () => {
-      shown.remove();
-      hidden.remove();
-    };
-  }, []);
+  const keyboard = useKeyboardUp();
 
   // The draft survives leaving (drafts.ts): back on screen the saved text shows; every change is kept; leaving writes it now.
   useFocusEffect(
@@ -1463,6 +1295,9 @@ function Composer({ id, session, atSubmit, menu, tabs, question, tab, list, afte
     setText(words);
     setNote({ text: why, bad: true });
   }), [id]);
+  // Lines the PC kept and then dropped: their words come back to the box (onReturned above), with why.
+  const dropped = session.dropped?.join(" ");
+  useEffect(() => sends.dropped(id, session.dropped ?? [], t.heldDropped), [id, dropped]);
   useEffect(prepareSend, []);
   useEffect(() => {
     const listener = AppState.addEventListener("change", (state) => {
@@ -1492,13 +1327,15 @@ function Composer({ id, session, atSubmit, menu, tabs, question, tab, list, afte
         next = (await commands.current).filter((command) => command.name.slice(1).toLowerCase().includes(query)).slice(0, 40)
           .map((command) => ({ insert: `${command.name} `, label: command.name, detail: command.description }));
       } else if (at) {
+        // Bots first (a typed path gets none), then the folder's files.
+        const mentions = botMentions(knownBots(pcOf(c)).filter((one) => one.sessionId !== id), at[1]!, text);
         const folder = at[1]!.slice(0, at[1]!.lastIndexOf("/") + 1);
         const typed = at[1]!.slice(folder.length);
         const entries = await list(folder.slice(0, -1)).catch(() => []);
-        next = entries.filter((entry) => entry.name.toLowerCase().includes(typed.toLowerCase())).slice(0, 40).map((entry) => ({
+        next = [...mentions, ...entries.filter((entry) => entry.name.toLowerCase().includes(typed.toLowerCase())).slice(0, 40).map((entry) => ({
           insert: `${text.slice(0, text.length - typed.length)}${entry.name}${entry.directory ? "/" : " "}`,
           label: `@${folder}${entry.name}${entry.directory ? "/" : ""}`,
-        }));
+        }))];
       }
       if (live) setRows(next);
     })();
@@ -1507,16 +1344,23 @@ function Composer({ id, session, atSubmit, menu, tabs, question, tab, list, afte
     };
   }, [text, id]);
 
-  /** What the PC said no with; undefined when it took it. */
-  const send = async (body: { key: string } | { text: string }): Promise<string | undefined> => {
+  const formWords = useRef<((text: string) => boolean) | undefined>(undefined);
+
+  /** What the PC said no with; undefined when it took it. Kept there to be typed later: `kept.id`, its id at the PC. */
+  const send = async (body: { key: string } | { text: string }, kept?: { id?: string }): Promise<string | undefined> => {
     // Said at once when the PC would refuse it anyway; the PC checks again.
     const local = refusedHere(body);
     if (local !== undefined) {
       setNote({ text: local, bad: true });
       return local;
     }
+    // Words sent again after no answer go with the same mark: the PC types them once.
+    const n = "text" in body ? sends.mark(id, body.text) : undefined;
     try {
-      const reply = await c.request("POST", "/api/input", { body: { s: id, ...body } });
+      const reply = await c.request("POST", "/api/input", { body: { s: id, ...body, ...(n === undefined ? {} : { n }) } });
+      if (n !== undefined) sends.answered(id);
+      const held = reply.status === 200 && typeof reply.body === "object" && reply.body !== null && (reply.body as { queued?: unknown }).queued === true ? (reply.body as { id?: unknown }).id : undefined;
+      if (kept && typeof held === "string") kept.id = held;
       const error = typeof reply.body === "object" && reply.body !== null ? (reply.body as { error?: unknown }).error : undefined;
       const no = reply.status === 200 ? undefined : refusal(reply.status, error);
       // A queued send's success must not wipe why the one before it came back; the press already cleared the note.
@@ -1535,6 +1379,13 @@ function Composer({ id, session, atSubmit, menu, tabs, question, tab, list, afte
     if (sending || uploading) return;
     if (files.some((file) => file.failed)) {
       setNote({ text: t.attachFailed, bad: true });
+      return;
+    }
+    // While a question card's 직접 입력 is open, these words are its answer, not a chat line (files keep it a chat line).
+    if (formWords.current && files.length === 0) {
+      if (text.trim() === "" || !formWords.current(text)) return;
+      setText("");
+      input.current?.clear();
       return;
     }
     const draft = withUploads(text, files.map((file) => file.path!));
@@ -1561,10 +1412,11 @@ function Composer({ id, session, atSubmit, menu, tabs, question, tab, list, afte
     setNote({ text: "", bad: false });
     playSend();
     sends.turn(id, async () => {
-      const no = await send({ text: draft });
+      const kept: { id?: string } = {};
+      const no = await send({ text: draft }, kept);
       if (no !== undefined) sends.refused(id, no);
       else {
-        sends.accepted(id);
+        sends.accepted(id, kept.id);
         onSent();
         setTook(true);
         clearTimeout(tookTimer.current);
@@ -1638,7 +1490,6 @@ function Composer({ id, session, atSubmit, menu, tabs, question, tab, list, afte
   // Files alone are a message, not a stop.
   const action = composerAction(session.mood, files.length > 0 ? `${text}@` : text, flying, session.mainFree);
   const options = menu;
-  const face = { flex: 1, borderRadius: 22, alignItems: "center", justifyContent: "center" } as const;
   const sep = { borderTopWidth: 1, borderTopColor: p.line } as const;
   // Back to the question before, to change its answer; or on (Tab: also what takes a multi-select's ticks on). Never
   // greyed out: where the PC is may be the phone's guess (tabAt), and Left on the first question does nothing anyway.
@@ -1655,7 +1506,11 @@ function Composer({ id, session, atSubmit, menu, tabs, question, tab, list, afte
     // question, the way between questions and the text field stay in view.
     <View style={{ flexShrink: 1 }}>
       {stale ? null : answerable && form && !formDone ? (
-        <AskForm key={form.id} form={form} session={id} onBusy={setSendingForm} onSent={() => setSentForm(form.id)} onOldPc={() => setOldPcForm(form.id)} />
+        <AskForm key={form.id} form={form} session={id} words={formWords} onBusy={setSendingForm} onSent={() => setSentForm(form.id)} onOldPc={() => setOldPcForm(form.id)}
+          onAnswered={() => {
+            setSentForm(form.id);
+            setNote({ text: t.formAnswered, bad: false });
+          }} />
       ) : answerable && options.length > 0 ? (
         <View style={{ flexShrink: 1, minHeight: 0, paddingHorizontal: space.xl, paddingBottom: space.md }}>
           <View style={[s.card, { flexShrink: 1, minHeight: 0, padding: 0, gap: 0, overflow: "hidden" }]}>
@@ -1738,25 +1593,14 @@ function Composer({ id, session, atSubmit, menu, tabs, question, tab, list, afte
           </View>
         </View>
       ) : null}
-    <View style={{ borderTopWidth: 1, borderTopColor: p.line, backgroundColor: p.bg, paddingHorizontal: space.lg, paddingTop: space.md, paddingBottom: keyboard ? space.sm : Math.max(space.md, insets.bottom), gap: space.sm }}>
-      {rows.length > 0 ? (
-        <ScrollView style={{ maxHeight: 200 }} keyboardShouldPersistTaps="always">
-          {rows.map((row) => (
-            <Pressable
-              key={row.label}
-              accessibilityRole="button"
-              onPress={() => {
-                setText(row.insert);
-                input.current?.focus();
-              }}
-              style={({ pressed }) => [{ paddingVertical: space.sm, paddingHorizontal: space.sm, minHeight: 44, justifyContent: "center", borderRadius: radius.sm, borderCurve: "continuous" }, pressed && { backgroundColor: p.raise }]}
-            >
-              <Text style={[s.mono, { fontWeight: "700" }]} numberOfLines={1}>{row.label}</Text>
-              {row.detail ? <Text style={[s.dim, { fontSize: size.caption }]} numberOfLines={1}>{row.detail}</Text> : null}
-            </Pressable>
-          ))}
-        </ScrollView>
-      ) : null}
+    <ComposerBar keyboard={keyboard}>
+      <SuggestionList
+        rows={rows}
+        onPick={(row) => {
+          setText(row.insert);
+          input.current?.focus();
+        }}
+      />
       <View style={[s.row, { gap: space.sm, alignItems: "flex-end" }]}>
         {/* Narrow, so the text gets the room; the slop keeps a 44-point target. Pulled into the bar's own margin. */}
         <View ref={clipBox} collapsable={false}>
@@ -1791,7 +1635,7 @@ function Composer({ id, session, atSubmit, menu, tabs, question, tab, list, afte
           </Pressable>
         </Modal>
         {/* The box holds what is attached above the text, as a chat app's does: a photo as itself, a file by its name; a tap previews it. */}
-        <View style={{ flex: 1, backgroundColor: p.card, borderWidth: 1, borderColor: p.line, borderRadius: radius.lg, borderCurve: "continuous", overflow: "hidden" }}>
+        <InputCard>
           {files.length > 0 ? (
             <ScrollView horizontal showsHorizontalScrollIndicator={false} keyboardShouldPersistTaps="always" contentContainerStyle={{ gap: space.sm, paddingHorizontal: space.sm, paddingTop: space.sm }}>
               {files.map((file) => (
@@ -1823,49 +1667,29 @@ function Composer({ id, session, atSubmit, menu, tabs, question, tab, list, afte
             </ScrollView>
           ) : null}
           {files.find((file) => file.failed) ? <Text style={[s.dim, { fontSize: size.caption, color: p.stop, paddingHorizontal: space.md, paddingTop: space.xs }]} accessibilityLiveRegion="polite">{files.find((file) => file.failed)!.failed}</Text> : null}
-        <TextInput
+        {/* Return is a line break here; the PC sends the lines as one (inputFor). */}
+        <ChatInput
           ref={input}
-          // No fixed height: a multiline input grows with its lines up to maxHeight, then scrolls.
-          style={[s.input, { minHeight: 44, maxHeight: 240, borderWidth: 0, backgroundColor: "transparent", borderRadius: 0, paddingHorizontal: space.lg, paddingVertical: space.sm, fontSize: size.callout, lineHeight: 22, textAlignVertical: "top" }]}
           value={text}
-          // Return is a line break here; the PC sends the lines as one (inputFor).
           onChangeText={setText}
-          multiline
           editable={answerable}
           placeholder={answerable ? placeholder : session.agentGone ? t.agentGone : session.agent ? t.closed : t.noInput}
-          placeholderTextColor={p.muted}
           maxLength={MAX_INPUT}
-          autoCapitalize="none"
-          autoCorrect={false}
         />
-        </View>
-        <Press
-          accessibilityRole="button"
-          accessibilityLabel={action === "stop" ? t.stop : t.send}
-          accessibilityHint={offline ? t.sendNeedsPc : action === "stop" ? t.stopHint : undefined}
-          accessibilityState={{ disabled: !answerable || sending || uploading || offline, busy: uploading }}
+        </InputCard>
+        <SendButton
+          stop={action === "stop"}
+          took={took}
+          hint={offline ? t.sendNeedsPc : action === "stop" ? t.stopHint : undefined}
           disabled={!answerable || sending || uploading || offline}
+          faded={!answerable || sending || offline}
+          busy={uploading}
           onPress={action === "stop" ? stop : () => void submit()}
-          style={({ pressed }) => [s.circle, { borderWidth: 0, backgroundColor: "transparent", opacity: !answerable || sending || offline ? 0.5 : pressed ? 0.7 : 1 }]}
-        >
-          <Crossfade
-            on={action === "stop"}
-            style={{ width: 44, height: 44 }}
-            first={
-              <Crossfade
-                on={took}
-                style={{ width: 44, height: 44 }}
-                first={<View style={[face, { backgroundColor: p.ink }]}><SymbolView name={{ ios: "arrow.up", android: "arrow_upward" }} weight="bold" tintColor={p.onInk} size={20} /></View>}
-                second={<View style={[face, { backgroundColor: p.ink }]}><SymbolView name={{ ios: "checkmark", android: "check" }} weight="bold" tintColor={p.onInk} size={20} /></View>}
-              />
-            }
-            second={<View style={[face, { backgroundColor: p.stop }]}><SymbolView name={{ ios: "stop.fill", android: "stop" }} weight="bold" tintColor={p.onStop} size={20} /></View>}
-          />
-        </Press>
+        />
       </View>
-      {note.bad && answerable ? <Text style={[s.dim, { fontSize: size.caption, color: p.stop }]} accessibilityLiveRegion="polite">{note.text}</Text> : null}
-      {answerable && offline ? <Text style={[s.dim, { fontSize: size.caption }]} accessibilityLiveRegion="polite">{t.sendNeedsPc}</Text> : null}
-    </View>
+      {note.text && answerable ? <ComposerNote text={note.text} bad={note.bad} /> : null}
+      {answerable && offline ? <ComposerNote text={t.sendNeedsPc} /> : null}
+    </ComposerBar>
     </View>
   );
 }

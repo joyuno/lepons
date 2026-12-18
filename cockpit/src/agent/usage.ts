@@ -1,9 +1,10 @@
+import { createHash } from "node:crypto";
 import { readdir, readFile, stat } from "node:fs/promises";
 import { homedir } from "node:os";
 import { join } from "node:path";
 
 import { CLOCK_HEADER, SESSION_HEADER, SESSION_VARIABLE } from "../mcp/caller.ts";
-import { usageLimitAgents, type AgentKind } from "./agents.ts";
+import { botCompactEnv, usageLimitAgents, type AgentKind } from "./agents.ts";
 import { latestCodexRollout, onePathALine } from "../workflow/codex.ts";
 
 /**
@@ -51,14 +52,37 @@ export function accountOfUsageFile(name: string): string | undefined {
 }
 export const agyUsageFile = ".lepons-agy-usage.json";
 /**
+ * The id a bot's context file goes by: short and hex, as a whole session key (a PC's id, a folder's, a Korean name,
+ * encoded) could pass a file name's 255 bytes and the file would never be written.
+ */
+export const CONTEXT_ID_ENV = "LEPONS_CONTEXT_ID";
+/**
  * Saves the status line input only when it carries rate_limits. Every open
  * session runs it, but one that has not replied yet has none -- and that
  * one, writing last, used to wipe the reading every other session had left.
  */
 // Each account to its own file, by the tag its session was started with (LEPONS_CLAUDE_ACCOUNT): one file for all
 // mixed the accounts, whichever replied last.
+// A Claude bot's session (CONTEXT_ID_ENV set: botEnvOf) also keeps its own last input, for its context use
+// (contextUsedIn): the account's file is whichever session redrew last.
 export const claudeStatusLineCommand =
-  `t=$(cat); case "$t" in *'"rate_limits"'*) printf '%s' "$t" > ~/.lepons-claude-usage\${LEPONS_CLAUDE_ACCOUNT:+-$LEPONS_CLAUDE_ACCOUNT}.json;; esac`;
+  `t=$(cat); case "$t" in *'"rate_limits"'*) printf '%s' "$t" > ~/.lepons-claude-usage\${LEPONS_CLAUDE_ACCOUNT:+-$LEPONS_CLAUDE_ACCOUNT}.json;; esac; ` +
+  `case "$${CONTEXT_ID_ENV}" in ?*) { mkdir -p ~/.lepons/context && printf '%s' "$t" > ~/.lepons/context/"$${CONTEXT_ID_ENV}".json; } 2>/dev/null;; esac`;
+export const contextIdOf = (key: string): string => createHash("sha256").update(key).digest("hex").slice(0, 16);
+/** That file, from the home folder, for the session `key`. */
+export const contextFileOf = (key: string): string => `.lepons/context/${contextIdOf(key)}.json`;
+/** A bot session's own variables: its AI's early compaction (botCompactEnv), and for Claude its context file's id. */
+export const botEnvOf = (agent: AgentKind, key: string): Record<string, string> =>
+  ({ ...botCompactEnv[agent], ...(agent === "claude" ? { [CONTEXT_ID_ENV]: contextIdOf(key) } : {}) });
+/** How full a saved status-line input says the context is (context_window.used_percentage); none before a reply or after a compaction. */
+export function contextUsedIn(text: string | undefined): number | undefined {
+  try {
+    const used = (JSON.parse(text ?? "") as { context_window?: { used_percentage?: unknown } }).context_window?.used_percentage;
+    return typeof used === "number" ? used : undefined;
+  } catch {
+    return undefined;
+  }
+}
 /**
  * A PreToolUse hook that saves a pending AskUserQuestion's input to ~/.lepons/asks (owner-only), so the phone gets the
  * whole question set (phone/ask.ts hookForm): Claude Code may write it to its record only once it is answered. Quiet
@@ -354,7 +378,7 @@ export function splitRemoteUsage(output: string): Usage {
  * One reading per agent from several places (this PC, others): the account
  * is the same, so the newest wins. One without a time loses to one with.
  */
-export function newestUsage(readings: Usage[]): Usage {
+export function newestUsage(readings: Usage[], back?: Readonly<Record<string, number>>): Usage {
   const out: Usage = {};
   for (const agent of usageLimitAgents) {
     for (const reading of readings) {
@@ -365,7 +389,7 @@ export function newestUsage(readings: Usage[]): Usage {
   // Each account likewise: a token's account reads the same on every PC it runs on.
   const byAccount: Record<string, AgentUsage> = {};
   for (const reading of readings) {
-    for (const [account, candidate] of Object.entries(reading.claudeByAccount ?? {})) byAccount[account] = newerReading(byAccount[account], candidate);
+    for (const [account, candidate] of Object.entries(reading.claudeByAccount ?? {})) byAccount[account] = newerReading(byAccount[account], candidate, undefined, back?.[account] === undefined ? undefined : back[account]! / 1000);
   }
   // Claude's own reading is the newest account's, taken from those: raised across places it mixed two accounts that
   // share a reset time (a company's weekly), one showing the other's use.
@@ -378,11 +402,13 @@ export function newestUsage(readings: Usage[]): Usage {
  * reading of an hour ago, or one that carries only the week, read as 100% left over an account at its limit). One that
  * shares the older's reset is never dropped to 0 below it: a session started after the limit was hit writes 0, a bad
  * reading. A drop to any other percent is real -- a company admin's credit reset keeps the reset time -- and so is a
- * later reset, a start-over. `now`: epoch seconds.
+ * later reset, a start-over. `now`: epoch seconds. `since` (epoch seconds): the account was taken off its limit by hand
+ * then, so an older reading from before it is dropped, not kept against a newer one.
  */
-export function newerReading(a: AgentUsage | undefined, b: AgentUsage, now = Date.now() / 1000): AgentUsage {
+export function newerReading(a: AgentUsage | undefined, b: AgentUsage, now = Date.now() / 1000, since?: number): AgentUsage {
   if (!a) return b;
   const [older, newer] = (b.at ?? -1) >= (a.at ?? -1) ? [a, b] : [b, a];
+  if (since !== undefined && (older.at ?? -1) < since) return newer;
   const running = (window?: UsageWindow) => window?.resetsAt !== undefined && window.resetsAt > now;
   const pick = (fresh?: UsageWindow, was?: UsageWindow): UsageWindow | undefined => {
     if (!fresh) return running(was) ? was : undefined;

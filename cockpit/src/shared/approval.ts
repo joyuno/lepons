@@ -18,7 +18,7 @@ export type ApprovalRequest = {
   kind: "schedule"; source: string; machine: string; folder: string; agent: string; executor: AgentKind;
   name: string; when: string; instructions: string; precheck?: string; canBot: boolean;
 } | {
-  kind: "bot"; source: string; machine: string; folder: string; editing: boolean; name: string; executor: AgentKind;
+  kind: "bot"; source: string; machine: string; folder: string; editing: boolean; name: string; handle?: string; executor: AgentKind;
   role: string; jobs: Job[]; notes: string[]; canSchedule: boolean;
 };
 /**
@@ -41,7 +41,7 @@ const REFUSED = { answer: "refused" } as const;
 /**
  * The page's answer in one of the shapes above; anything else, a bot where the request cannot be one, or a
  * schedule for a bot, is a no; so are schedules for a bot that cannot be made as them, or with no job to make.
- * A bot being edited keeps its name: the name makes its session and profile file.
+ * A bot being edited may be renamed: its slug, not its name, makes its session and profile file.
  */
 export function replyOf(request: ApprovalRequest, raw: unknown): ApprovalReply {
   if (typeof raw !== "object" || raw === null) return REFUSED;
@@ -62,8 +62,7 @@ export function replyOf(request: ApprovalRequest, raw: unknown): ApprovalReply {
     jobs.push({ ...(given(id) ? { id: String(id) } : {}), when: String(when), instructions: String(instructions) });
   }
   const executor = delegateAgents.find((kind) => kind === got.executor) ?? request.executor;
-  const name = request.kind === "bot" && request.editing ? request.name : String(got.name);
-  const allowed = { answer: "allowed" as const, name, executor, role: String(got.role), jobs };
+  const allowed = { answer: "allowed" as const, name: String(got.name), executor, role: String(got.role), jobs };
   return as === "bot" ? { ...allowed, as } : { ...allowed, as };
 }
 

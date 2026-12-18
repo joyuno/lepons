@@ -10,7 +10,25 @@ export type ChatItem = (
   | { kind: "agent"; text: string; at: number }
   | { kind: "tools"; commands: number; edits: number; reads: number; other: number; at: number }
   | { kind: "subagent"; text: string; at: number }
+  /** A prompt Lepons typed, not the person (leponsItem). `tag`: the line's own, or "preamble". */
+  | { kind: "lepons"; tag: string; text: string; at: number }
 ) & { /** The operator stopped the turn at this row. */ cancelled?: true };
+
+/** A bot's preamble (agent/bots.ts botPreamble): `너는 "<slug>" 봇이다.` at the start, `덧붙인다.` at the end. */
+const PREAMBLE = /^너는 "[^"\n]*" 봇이다\.(?:[^\n]*?덧붙인다\.)?\s*/;
+const TRAILING_PREAMBLE = / ?너는 "[^"\n]*" 봇이다\.[^\n]*덧붙인다\.\s*$/;
+
+/**
+ * A prompt Lepons typed: a bot's preamble first (its first prompt; what follows is the text), or a `[레폰스:<tag>]`
+ * line (agent/bots.ts parseLeponsLine, copied: this file imports nothing), less a preamble after it (a scheduled run
+ * that opened the session). Undefined: the person's own words.
+ */
+export function leponsItem(text: string, at: number): Extract<ChatItem, { kind: "lepons" }> | undefined {
+  const preamble = PREAMBLE.exec(text);
+  if (preamble) return { kind: "lepons", tag: "preamble", text: text.slice(preamble[0].length), at };
+  const line = /^\[레폰스:([^\]\n]+)\] ?([\s\S]*)$/.exec(text);
+  return line ? { kind: "lepons", tag: line[1]!, text: line[2]!.replace(TRAILING_PREAMBLE, ""), at } : undefined;
+}
 
 /** One tool label (transcript.ts / codex.ts actionLabel) into what it counts as. */
 function toolKind(label: string): "commands" | "edits" | "reads" | "other" {
@@ -23,7 +41,7 @@ function toolKind(label: string): "commands" | "edits" | "reads" | "other" {
 export function chatFrom(events: readonly WorkflowItem[]): ChatItem[] {
   const items: ChatItem[] = [];
   for (const event of events) {
-    if (event.kind === "prompt") items.push({ kind: "user", text: event.text, at: event.at });
+    if (event.kind === "prompt") items.push(leponsItem(event.text, event.at) ?? { kind: "user", text: event.text, at: event.at });
     else if (event.kind === "note") items.push({ kind: "agent", text: event.text, at: event.at });
     else if (event.kind === "subagent") items.push({ kind: "subagent", text: event.description, at: event.at });
     else {

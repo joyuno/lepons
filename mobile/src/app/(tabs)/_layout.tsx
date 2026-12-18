@@ -1,5 +1,5 @@
 import * as Notifications from "expo-notifications";
-import { Redirect, router } from "expo-router";
+import { Redirect, router, usePathname } from "expo-router";
 import { Tabs } from "expo-router/js-tabs";
 import { SymbolView, type AndroidSymbol, type SFSymbol } from "expo-symbols";
 import { useEffect, useRef, useState } from "react";
@@ -40,6 +40,9 @@ export default function TabsLayout() {
   const ready = c.demo || !!(c.pairing && c.signedIn);
   const now = useRef(c);
   now.current = c;
+  const pathname = usePathname();
+  const path = useRef(pathname);
+  path.current = pathname;
   /** A session named by a push from another paired PC: opened once that PC, switched to, lists it. */
   const [pending, setPending] = useState<string>();
   useEffect(() => {
@@ -48,10 +51,17 @@ export default function TabsLayout() {
       router.push({ pathname: "/session/[id]", params: { id: pending } });
     }
   }, [pending, c.phone]);
-  // A tapped push opens its session, or the sessions tab when it names none (the 봇 tab for an AI's request); once signed in (here, under the tabs).
+  // A tapped push opens its session, or the sessions tab when it names none (the 봇 tab's list for an AI's request); once signed in (here, under the tabs).
   // One from another paired PC moves there first (an older PC names none: this one is meant).
   useEffect(() => {
     if (!ready) return;
+    // An AI's request: the 봇 tab with its list sheet over it, where the request is answered.
+    const openRequest = () => {
+      // Already on top (a second push, the sheet already open): not pushed again over itself.
+      if (path.current === "/bot/list") return;
+      router.navigate("/bots");
+      router.push("/bot/list");
+    };
     const open = (response: Notifications.NotificationResponse | null) => {
       const id = tappedSession(response);
       const list = tappedList(response);
@@ -63,12 +73,12 @@ export default function TabsLayout() {
         void c.switchPc(pc);
         if (id !== undefined) setPending(id);
         else if (list) router.navigate("/sessions");
-        else if (bots) router.navigate("/bots");
+        else if (bots) openRequest();
         return;
       }
       if (id !== undefined) router.push({ pathname: "/session/[id]", params: { id } });
       else if (list) router.navigate("/sessions");
-      else if (bots) router.navigate("/bots");
+      else if (bots) openRequest();
     };
     open(Notifications.getLastNotificationResponse());
     const sub = Notifications.addNotificationResponseReceivedListener(open);
@@ -169,7 +179,8 @@ export default function TabsLayout() {
           ...(waiting > 0 ? { tabBarBadge: waiting, tabBarBadgeStyle: { backgroundColor: p.live, color: p.onLive, transform: [{ scale: badgeScale as unknown as number }] } } : {}),
         }}
       />
-      <Tabs.Screen name="bots" options={{ title: t.bots, tabBarAccessibilityLabel: t.bots, tabBarIcon: icon("cpu", "cpu.fill", "smart_toy") }} />
+      {/* The all-bots chat: its title is Bot, ≡ before it opens the list (set by the screen, which knows how much waits); the keyboard covers the tabs, as in a chat. */}
+      <Tabs.Screen name="bots" options={{ title: t.bots, tabBarAccessibilityLabel: t.bots, tabBarIcon: icon("bubble.left.and.bubble.right", "bubble.left.and.bubble.right.fill", "forum"), headerTitle: () => title(t.botTabTitle), tabBarHideOnKeyboard: true }} />
       {/* Mounted with the tabs, not on first open: the map's web view takes about a second to start, done while home is shown. */}
       <Tabs.Screen name="map" options={{ lazy: false, title: t.map, tabBarAccessibilityLabel: t.map, tabBarIcon: icon("point.3.connected.trianglepath.dotted", "point.3.filled.connected.trianglepath.dotted", "share") }} />
     </Tabs>

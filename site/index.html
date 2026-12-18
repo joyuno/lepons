@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Lepons: 여러 PC의 AI 에이전트를 화면 하나로</title>
-<meta name="description" content="Lepons는 여러 PC의 Claude Code·Codex AI 코딩 세션을 한 화면에서 보고 폰으로 이어서 답하는 무료 앱이에요.">
+<meta name="description" content="Lepons는 여러 PC의 Claude Code·Codex AI 코딩 세션을 한 화면에서 보고, 봇에게 일을 나눠 맡기고, 폰으로 이어서 답하는 무료 앱이에요.">
 <meta name="naver-site-verification" content="992ecbe506fbe70198f6cac3eea05d4aa813554a">
 <meta name="msvalidate.01" content="6E568F9977085BEE3093D3D587CB39BC">
 <link rel="canonical" href="https://lepons.app/">
@@ -18,7 +18,7 @@
 <meta property="og:type" content="website">
 <meta property="og:site_name" content="Lepons">
 <meta property="og:title" content="Lepons: 여러 PC의 AI 에이전트를 화면 하나로">
-<meta property="og:description" content="폴더를 다른 PC로 끌어다 놓으면 그 PC의 AI가 코드를 읽어요. 내 답을 기다리는 AI를 한 화면에서 찾고 밖에서는 폰으로 이어서 해요.">
+<meta property="og:description" content="폴더를 다른 PC로 끌어다 놓으면 그 PC의 AI가 코드를 읽어요. 지휘실에 할 일을 적으면 리더 봇이 여러 봇에게 나눠 맡기고, 밖에서는 폰으로 이어서 해요.">
 <meta property="og:url" content="https://lepons.app/">
 <meta property="og:image" content="https://lepons.app/og.png?v=2">
 <meta property="og:image:width" content="1200">
@@ -32,21 +32,21 @@
 <body class="home">
 <div class="hero">
 <header class="top"><a class="brand" href="/"><img src="/icon.png" width="28" height="28" alt="">Lepons</a><nav aria-label="페이지 메뉴"><a href="#download">다운로드</a><a href="/en/" hreflang="en" lang="en">English</a><a class="gh" href="https://github.com/joyuno/lepons" aria-label="GitHub에서 소스 코드 보기"><svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true" fill="currentColor"><path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.013 8.013 0 0016 8c0-4.42-3.58-8-8-8z"/></svg>GitHub</a></nav></header>
+<div class="loop"><video autoplay loop muted playsinline preload="auto" poster="/video/hero.webp" aria-label="봇이 다른 PC에 전선을 꽂자 그 PC가 폴더를 읽고, 다른 봇이 전선을 따라 폴더를 넘기는 그림"><source media="(max-width: 720px)" src="/video/hero-m.webm" type="video/webm"><source media="(max-width: 720px)" src="/video/hero-m.mp4" type="video/mp4"><source src="/video/hero.webm" type="video/webm"><source src="/video/hero.mp4" type="video/mp4"></video></div>
 <div class="herotext">
-<h1>여러 PC의 AI 에이전트를<br>화면 하나로</h1>
-<div><p class="sub">폴더를 다른 PC로 끌어다 놓으면 그 PC의 AI가 코드를 읽어요. 어느 AI가 일하고 어느 AI가 내 답을 기다리는지, 창을 뒤지지 않아도 보여요.</p>
-<p class="act"><a class="btn" href="#download">다운로드</a><span>가입 없이 무료로 써요. 소스 코드도 MIT 라이선스로 공개돼 있어요. Claude Code, Codex, Grok, Antigravity, Cursor, OpenCode를 지원하고, 로컬 LLM이나 API 키 모델도 OpenCode로 연결해요.</span></p></div>
+<h1 class="rot"><span>여러 PC의 AI 에이전트를<br>화면 하나로</span><span>연결한 모든 PC의 자원과<br>세션을 한눈에</span><span>여러 PC에서 Lepons 봇을<br>마음껏 만들어 보세요</span></h1>
+<div><p class="act"><a class="btn" href="#download">다운로드</a><span>가입 없이 무료로 써요. 소스 코드도 MIT 라이선스로 공개돼 있어요. Claude Code, Codex, Grok, Antigravity, Cursor, OpenCode를 지원하고, 로컬 LLM이나 API 키 모델도 OpenCode로 연결해요.</span></p></div>
 </div>
 <section class="demo" aria-label="기능 영상">
-<div class="dtabs" role="tablist" aria-label="기능 고르기"><button type="button" role="tab" id="dt-panes" aria-controls="demo-view" aria-selected="true" tabindex="0" data-v="panes" data-cap="화면을 최대 여덟 칸으로 나눠 여러 PC의 AI를 나란히 봐요.">패널 다중 분할</button><button type="button" role="tab" id="dt-workflow" aria-controls="demo-view" aria-selected="false" tabindex="-1" data-v="workflow" data-cap="어느 세션이 내 답을 기다리는지 지도에서 보고, 눌러서 요약을 확인해요.">워크플로우</button><button type="button" role="tab" id="dt-share" aria-controls="demo-view" aria-selected="false" tabindex="-1" data-v="share" data-cap="폴더를 다른 PC로 끌어다 놓으면, 그 PC의 AI가 채팅에서 바로 그 코드를 읽고 답해요.">공유 맵</button><button type="button" role="tab" id="dt-browser" aria-controls="demo-view" aria-selected="false" tabindex="-1" data-v="browser" data-cap="만든 화면을 AI 옆 칸에서 열고, 허락하면 AI가 직접 눌러 봐요.">브라우저</button><button type="button" role="tab" id="dt-bot" aria-controls="demo-view" aria-selected="false" tabindex="-1" data-v="bot" data-cap="대화하다가 “매일 아침 9시에 테스트 돌려 줘”라고 하면 봇을 만들지 물어봐요.">봇</button><button type="button" role="tab" id="dt-chat" aria-controls="demo-view" aria-selected="false" tabindex="-1" data-v="chat" data-cap="터미널 대신 채팅처럼 이야기해요.">채팅 UI</button><button type="button" role="tab" id="dt-phone" aria-controls="demo-view" aria-selected="false" tabindex="-1" data-v="phone" data-cap="PC가 켜져만 있으면 폰에서도 이어서 답해요.">폰</button></div>
+<div class="dtabs" role="tablist" aria-label="기능 고르기"><button type="button" role="tab" id="dt-panes" aria-controls="demo-view" aria-selected="true" tabindex="0" data-v="panes" data-cap="'칸 배치'에서 모양을 고르면 최대 열두 칸까지 나눠 여러 PC의 AI를 나란히 봐요.">칸 배치</button><button type="button" role="tab" id="dt-workflow" aria-controls="demo-view" aria-selected="false" tabindex="-1" data-v="workflow" data-cap="어느 세션이 내 답을 기다리는지 지도에서 보고, 눌러서 요약을 확인해요.">워크플로우</button><button type="button" role="tab" id="dt-share" aria-controls="demo-view" aria-selected="false" tabindex="-1" data-v="share" data-cap="폴더를 다른 PC로 끌어다 놓으면, 그 PC의 AI가 채팅에서 바로 그 코드를 읽고 답해요.">공유 맵</button><button type="button" role="tab" id="dt-browser" aria-controls="demo-view" aria-selected="false" tabindex="-1" data-v="browser" data-cap="만든 화면을 AI 옆 칸에서 열고, 허용하면 AI가 직접 눌러 봐요.">브라우저</button><button type="button" role="tab" id="dt-bot" aria-controls="demo-view" aria-selected="false" tabindex="-1" data-v="bot" data-cap="대화하다가 “매일 아침 9시에 테스트 돌려 줘”라고 하면 봇을 만들지 물어봐요.">봇</button><button type="button" role="tab" id="dt-phone" aria-controls="demo-view" aria-selected="false" tabindex="-1" data-v="phone" data-cap="PC가 켜져만 있으면 폰에서도 이어서 답해요.">모바일</button></div>
 <div class="dframe" id="demo-view" role="tabpanel" aria-labelledby="dt-panes"><video muted playsinline preload="none" poster="/video/panes.webp" src="/video/panes.mp4"></video></div>
-<p class="dcap">화면을 최대 여덟 칸으로 나눠 여러 PC의 AI를 나란히 봐요.</p>
+<p class="dcap">'칸 배치'에서 모양을 고르면 최대 열두 칸까지 나눠 여러 PC의 AI를 나란히 봐요.</p>
 </section>
 </div>
 
 <main>
 <section class="leg left" id="share">
-<div class="copy"><h2>코드베이스 공유</h2><p class="lead">git 없이도 다른 PC의 AI가 내 코드를 읽어요.</p><p>공유 맵에서 폴더를 다른 PC로 끌어다 놓으면 끝이에요. 회사 폐쇄망이라 GitHub를 쓸 수 없을 때, 올리기 싫은 파일이 있을 때, 커밋·푸시·풀이 번거롭거나 git이 아직 낯설 때 쓰면 돼요.</p><p>git으로 옮기면 파일만 가고 대화 내용까진 몰라서 다른 PC의 AI가 같은 파일을 처음부터 다시 읽어야 해요. Lepons에서는 그 PC의 AI가 필요한 파일만 그 자리에서 찾아 읽어요. 다시 파일을 읽지 않아도 되니 토큰도 절약돼요.</p><p class="note">공유받은 AI는 읽기만 해요. 고칠 일은 폴더가 있는 PC의 AI에게 맡기는데, 맡긴 일은 권한을 묻지 않고 돌아가니 믿을 수 있는 PC끼리만 공유하세요. 비밀번호나 키처럼 보이는 값은 가린 채 읽어요.</p></div>
+<div class="copy"><h2>코드베이스 공유</h2><p class="lead">git 없이도 다른 PC의 AI가 내 코드를 읽어요.</p><p>공유 맵에서 폴더를 다른 PC로 끌어다 놓으면 끝이에요. 회사 폐쇄망이라 GitHub를 쓸 수 없을 때, 올리기 싫은 파일이 있을 때, 커밋·푸시·풀이 번거롭거나 git이 아직 낯설 때 쓰면 돼요. 맵의 선은 끌어서 모양을 바꿔 두면 그대로 남아요.</p><p>git으로 옮기면 파일만 가고 대화 내용까진 몰라서 다른 PC의 AI가 같은 파일을 처음부터 다시 읽어야 해요. Lepons에서는 그 PC의 AI가 필요한 파일만 그 자리에서 찾아 읽고, 그 폴더에서 나눈 Claude·Codex 대화 기록도 함께 읽어요. 다시 파일을 읽지 않아도 되니 토큰도 절약돼요.</p><p class="note">공유받은 AI는 읽기만 해요. 고칠 일은 폴더가 있는 PC의 AI에게 맡기는데, 맡긴 일은 권한을 묻지 않고 돌아가니 믿을 수 있는 PC끼리만 공유하세요. 비밀번호나 키처럼 보이는 값은 가린 채 읽어요.</p></div>
 <div class="vis"><svg class="sharemap" viewBox="0 0 360 290" width="360" height="290" role="img" aria-label="공유 맵 그림. 이 PC 카드의 shop-web 폴더를 회사 서버 카드로 끌어다 놓으면 두 카드 사이에 선이 생기고 회사 서버의 AI가 shop-web 코드를 읽어요.">
 <g transform="translate(2 8)"><rect class="card" width="150" height="176" rx="14"/><circle class="lamp go" cx="18" cy="24" r="4.5"/><text class="tt" x="31" y="29">이 PC</text><path class="hair" d="M0 44H150"/><text class="wd" x="14" y="66">폴더</text>
 <rect class="row hot" x="12" y="76" width="126" height="34" rx="8"/><text class="fn" x="24" y="98">shop-web</text><rect class="row" x="12" y="118" width="126" height="34" rx="8"/><text class="fn" x="24" y="140">docs-site</text></g>
@@ -61,16 +61,14 @@
 <div class="cross" aria-hidden="true"><i></i><i></i></div>
 
 <section class="leg right" id="map">
-<div class="vis"><div class="summary"><p class="sumhead"><i class="lmp amber"></i><b>장바구니 할인 고치기</b><span class="needchip">확인 필요 1</span></p>
-<dl><div><dt>목표</dt><dd>장바구니 합계에 할인이 빠지게 하기</dd></div><div><dt>진행</dt><dd>원인을 찾고 고칠 곳을 정했어요</dd></div><div><dt>지금</dt><dd>수정을 적용할지 묻고 있어요</dd></div><div><dt>결과</dt><dd>아직 없어요</dd></div></dl>
-<p class="goto">그 칸으로 가기</p></div></div>
+<div class="vis"><img class="shot" src="/img/workflow-map.webp" width="1000" height="625" loading="lazy" alt="Lepons 워크플로우 지도. 이 PC(Windows), build-server(Ubuntu), mac-mini(macOS)에서 폴더와 AI 작업이 가지처럼 뻗어 있고, 작업마다 지금 하는 일이 한 줄씩 적혀 있어요. 위에는 확인 필요, 작업 중, 오늘 끝 개수가 있어요."></div>
 <div class="copy"><h2>워크플로우 지도</h2><p class="lead">어느 세션이 내 답을 기다리는지 찾아다닐 필요가 없어요.</p><p>컴퓨터마다 폴더와 AI 작업이 가지처럼 뻗어요. 작업 아래에는 지금 하는 일이 늘 적혀 있어요. 답을 기다리는 작업은 ‘확인 필요’를 눌러 차례로 찾아가면 돼요.</p></div>
 </section>
 <div class="cross flip" aria-hidden="true"><i></i><i></i></div>
 
 <section class="leg left wide" id="panes">
 <div class="twin">
-<div class="copy"><h2>터미널 분할</h2><p class="lead">화면을 최대 여덟 칸으로 나눠 여러 일을 나란히 봐요.</p><h2>칸 안 탭</h2><p class="lead">한 칸에 한 프로젝트의 AI, 터미널, 파일, Git, 브라우저를 탭 단위로 관리해요.</p></div>
+<div class="copy"><h2>칸 배치</h2><p class="lead">'칸 배치'에서 모양을 고르면 최대 열두 칸까지 나눠 여러 일을 나란히 봐요.</p><h2>칸 안 탭</h2><p class="lead">한 칸에 한 프로젝트의 AI, 터미널, 파일, Git, 브라우저를 탭 단위로 관리해요.</p></div>
 <div class="vis"><div class="panes"><section class="pane" aria-label="이 PC · shop-web"><div class="phead">이 PC · shop-web</div>
 <input class="vh" type="radio" name="tab" id="t-ai" checked><input class="vh" type="radio" name="tab" id="t-term"><input class="vh" type="radio" name="tab" id="t-file">
 <div class="ptabs" role="group" aria-label="탭"><label for="t-ai" class="ptab"><i class="lmp go"></i>Claude Code</label><label for="t-term" class="ptab"><i class="lmp idle"></i>터미널</label><label for="t-file" class="ptab">cart.ts</label></div>
@@ -91,7 +89,7 @@
 </div>
 </div>
 <div class="copy"><h2>칸 안 브라우저</h2><p class="lead">만든 화면을 AI 옆 칸에서 바로 확인해요.</p><p>터미널에 뜬 localhost 주소를 Ctrl+클릭하면 칸 안에서 열려요. 원격 PC에서 띄운 개발 서버도 주소 그대로 열리고 로그인은 PC마다 따로 유지돼요. 화면을 찍거나 요소를 골라 AI 입력칸에 바로 붙일 수 있어요.</p>
-<img class="shot" src="/img/pane-browser.webp" width="1200" height="760" loading="lazy" alt="Lepons 칸 안 브라우저로 localhost:5173의 쇼핑몰 장바구니를 연 화면. 주소창 옆에 화면 찍기와 요소 고르기 버튼이 있어요."><h2>AI에게 브라우저 맡기기</h2><p class="lead">허락하면 AI가 브라우저를 직접 열고 눌러 봐요.</p><p>세션마다 처음 쓸 때 물어봐요. AI가 다루는 동안에는 ‘AI 조작 중’ 띠와 멈추기 버튼이 보이고 탭을 직접 누르면 AI가 멈추고 내 차례가 돼요. Windows에서는 설정에서 데스크톱 조작을 켜면 AI가 앱 창 하나를 골라 보고 누르고 입력해요.</p><p class="note">데스크톱 조작은 한 번에 한 세션만 쓰고 앱은 설치된 목록에서만 열어요. 봇은 봇 설정에서 따로 허용해야 브라우저와 데스크톱을 써요. 기본은 꺼져 있어요.</p>
+<img class="shot" src="/img/pane-browser.webp" width="1200" height="760" loading="lazy" alt="Lepons 칸 안 브라우저로 localhost:5173의 쇼핑몰 장바구니를 연 화면. 주소창 옆에 화면 찍기와 요소 고르기 버튼이 있어요."><h2>AI에게 브라우저 맡기기</h2><p class="lead">허용하면 AI가 브라우저를 직접 열고 눌러 봐요.</p><p>세션마다 처음 쓸 때 물어봐요. AI가 다루는 동안에는 ‘AI 조작 중’ 띠와 멈추기 버튼이 보이고 탭을 직접 누르면 AI가 멈추고 내 차례가 돼요. Windows에서는 설정에서 데스크톱 조작을 켜면 AI가 앱 창 하나를 골라 보고 누르고 입력해요.</p><p class="note">데스크톱 조작은 한 번에 한 세션만 쓰고 앱은 설치된 목록에서만 열어요. 봇은 봇 설정에서 따로 허용해야 브라우저와 데스크톱을 써요. 기본은 꺼져 있어요.</p>
 <img class="shot" src="/img/ai-drive.webp" width="1200" height="760" loading="lazy" alt="AI가 칸 안 브라우저를 다루는 화면. 위쪽 띠에 Claude Code가 조작 중이라고 나오고 오른쪽에 멈추기 버튼이 있어요. 쿠폰이 적용돼 결제 금액이 바뀌었어요."></div>
 </div>
 </section>
@@ -107,12 +105,12 @@
 </div>
 <div class="desk"><p class="phead">이 PC · shop-web</p><div class="pbody mono"><span>이 수정을 적용할까요?</span><br><span class="dk0">&gt; <i class="caret"></i></span><span class="dk1">&gt; 1<br>작업 중…</span><span class="dk2">&gt; 2<br>알겠어요. 어떻게 고칠지 알려 주세요.</span></div><p class="try">폰 화면의 1이나 2를 눌러 보세요. 답이 PC로 가요.</p></div>
 </div>
-<div class="copy"><h2>폰으로 이어서 하기</h2><p class="lead">내 모든 PC의 모든 에이전트를 한 손에.</p><p>PC가 켜져만 있다면 폰에서도 개발할 수 있어요. 세션의 선택지 알림, 응답 대기 알림, 에러 알림을 받아 볼 수 있어요. 폰에서 답하면 PC로 전달돼요. 세션 열고 닫기, 사진·파일 첨부, PC 터미널까지 폰에서 돼요.</p><p class="note">QR 코드를 한 번 찍으면 연결돼요. 주고받는 내용은 끝까지 암호화돼서 중계 서버도 읽을 수 없어요.</p></div>
+<div class="copy"><h2>폰으로 이어서 하기</h2><p class="lead">내 모든 PC의 모든 에이전트를 한 손에.</p><p>PC가 켜져만 있다면 폰에서도 개발할 수 있어요. 세션의 선택지 알림, 응답 대기 알림, 에러 알림을 받아 볼 수 있어요. 폰에서 답하면 PC로 전달돼요. AI가 띄운 질문 카드도 폰에서 골라 답하거나 직접 적어 보내요. 세션 열고 닫기, 사진·파일 첨부, PC 터미널까지 폰에서 돼요. PC와 그 PC 터미널에서 직접 연 Claude를 10분 넘게 쓰지 않으면, 그 Claude도 Lepons로 옮겨 와서 폰에서 이어 가요.</p><p>봇 탭에서는 모든 봇과 한 대화로 이야기해요. 봇 목록에서 봇을 누르면 그 봇과의 대화가 열리고, 봇마다 역할과 기억, 예약을 봐요. 템플릿이나 도우미와 함께 새 봇도 만들어요.</p><p class="note">QR 코드를 한 번 찍으면 연결돼요. 주고받는 내용은 끝까지 암호화돼서 중계 서버도 읽을 수 없어요.</p></div>
 </section>
 <div class="cross flip" aria-hidden="true"><i></i><i></i></div>
 
 <section class="leg left wide" id="bots">
-<div class="copy"><h2>봇</h2><p class="lead">정해진 시간에 AI가 알아서 일해요.</p><p>따로 만들 필요도 없어요. 대화하다가 “매일 아침 9시에 테스트 돌려 줘”라고 하면 봇을 만들지 묻는 창이 떠요. 시간과 할 일을 확인하고 허용하면 끝이에요. 봇 메뉴에서 직접 만들어도 돼요.</p><p>일을 마치면 폰으로 알려 줘요. 봇에게 “앞으로 이렇게 해”라고 말해 두면 기억했다가 다음부터 그대로 해요. 원격 PC 폴더에서도 일해요.</p><p class="note">봇은 묻지 않고 파일을 고치고 명령을 실행해요. 그래서 어떻게 만들든 확인 창을 거쳐요.</p></div>
+<div class="copy"><h2>봇</h2><p class="lead">여러 봇에게 일을 나눠 맡겨요.</p><p>처음부터 리더 봇이 있어요. 지휘실에 할 일을 적으면 리더 봇이 알맞은 봇에게 나눠 맡기고, 앞 봇이 끝나면 다음 봇이 이어받아요. @이름을 붙이면 그 봇만 답해요. 봇끼리도 서로 묻고 일을 넘겨요.</p><p>‘+ 봇 만들기’에서 만들기 도우미와 이야기하거나, 템플릿 8개 중에 고르거나, 빈 봇으로 시작해요. 대화하다가 “매일 아침 9시에 테스트 돌려 줘”라고 하면 봇을 만들지 묻는 창도 떠요. 봇마다 계정과 AI를 따로 정하고, 내 LLM이나 등록한 API 키 모델로도 일하게 할 수 있어요.</p><p>예약 작업에서 봇 예약을 보고 ‘지금 실행’으로 바로 돌려요. 봇은 일을 마치면 배운 것을 기억에 적어 두고 다음부터 그대로 해요. 봇이 묻는 것과 놓친 예약은 ‘내가 볼 것’에 모이고, 끝난 일은 폰으로 알려 줘요. 원격 PC 폴더에서도 일해요.</p><p class="note">봇은 대화할 때 파일을 고치거나 명령을 실행하기 전에 카드로 물어봐요. 예약으로 일할 때 알아서 하게 두면, Claude 봇은 파일 지우기나 강제 push처럼 되돌리기 어려운 명령은 실행하지 않아요. 봇마다 설정에서 정해요.</p></div>
 <img class="shot" src="/img/bot.webp" width="1168" height="284" loading="lazy" alt="Lepons PC 앱의 봇 화면. 테스트 지킴이 봇의 역할과, 평일 09:00에 테스트를 돌리고 금요일 17:00에 한 주 변경을 훑는 할 일 두 개가 보여요.">
 <div class="twin big">
 <div class="copy"><h2>다른 AI로 이어 하기와 다계정 연동</h2><p class="lead">한도에 걸려도 하던 일이 멈추지 않아요.</p><p>회사 계정과 개인 계정처럼 여러 계정을 등록하고 순서만 정해 두세요. 한 계정이 한도에 걸리면 다음 계정으로 이어 갈지 물어봐요. 자동 전환을 켜 두면 묻지 않고 넘어가요. 한도 알림의 ‘다른 계정으로…’를 누르면 등록한 계정 중 하나를 골라 같은 대화를 이어 가요. Claude는 남은 사용량도 계정마다 따로 보여요.</p><p>다른 AI로 넘길 수도 있어요. 지금까지의 요청과 진행 상황, 고친 파일을 한 파일에 정리해 두면 새 AI가 그것부터 읽고 이어 가요.</p><p class="note">Claude Code·Codex·Grok은 평소 로그인으로, Cursor는 API 키로 계정을 등록해요. 본인 계정만 등록하세요. 남의 계정이나 토큰을 쓰면 AI 회사 약관에 어긋날 수 있어요.</p></div>
@@ -123,7 +121,7 @@
 
 <section class="leg right big" id="chat">
 <div class="vis"><img class="shot" src="/img/chat.webp" width="796" height="576" loading="lazy" alt="Lepons PC 앱의 Chat UI. 장바구니 금액 오류를 고쳐 달라는 말에 Claude가 원인과 고친 코드, 확인 결과를 답했어요. 아래 입력창에 모델 고르기와 베타 표시가 있어요."></div>
-<div class="copy"><h2>Chat UI <span class="beta">베타</span></h2><p class="lead">터미널 대신 채팅처럼 이야기해요.</p><p>Claude Code와 Codex 세션이 말풍선으로 보이고 코드와 표도 읽기 좋게 정리돼요. 사진·파일 첨부와 모델 변경도 이 화면에서 바로 해요.</p><p class="note">설정 → 화면에서 켜요. 터미널로는 언제든 돌아갈 수 있어요.</p></div>
+<div class="copy"><h2>Chat UI <span class="beta">베타</span></h2><p class="lead">터미널 대신 채팅처럼 이야기해요.</p><p>Claude Code와 Codex 세션이 말풍선으로 보이고 코드와 표도 읽기 좋게 정리돼요. 사진·파일 첨부와 모델 변경도 이 화면에서 바로 해요.</p><p>Claude 세션에서 /config나 /permissions를 치면 권한 모드, 자동 압축, 답변 언어, 권한 규칙을 Lepons 창에서 바로 바꿔요. /agents, /hooks, /status를 치면 서브에이전트와 훅, 계정과 사용 한도도 이 화면에서 봐요.</p><p class="note">설정 → 화면에서 켜요. 터미널로는 언제든 돌아갈 수 있어요.</p></div>
 </section>
 <div class="cross flip" aria-hidden="true"><i></i><i></i></div>
 

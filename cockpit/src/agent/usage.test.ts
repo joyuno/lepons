@@ -22,6 +22,9 @@ import {
   claudeStatusLineCommand,
   claudeStatusLineSettings,
   claudeUsageFile,
+  botEnvOf,
+  contextFileOf,
+  contextUsedIn,
   localUsage,
   newerReading,
   newestUsage,
@@ -38,6 +41,7 @@ import {
   statusLineIn,
 } from "./usage.ts";
 import { askHookListing, askHookScript } from "../phone/ask.ts";
+import { botKey } from "../shared/ipc.ts";
 
 // Shapes as the two CLIs write them: Claude Code's status line input (per its
 // docs; checked on 2.1.300) and a Codex 0.154 token_count event.
@@ -250,6 +254,31 @@ test("the status line saves an input with rate_limits and ignores one without", 
   } finally {
     rmSync(home, { recursive: true, force: true });
   }
+});
+
+// Step 2 of bot compaction reads a bot's own context use: the account's file is whichever session redrew last.
+test("the status line keeps a bot session's own input for its context use, and nothing for a person's", () => {
+  const home = mkdtempSync(join(tmpdir(), "lepons-ctx-"));
+  // A long Korean name in a long Korean folder: the whole key, encoded, is far past a file name's 255 bytes.
+  const bot = botKey({ nodeId: "pc-0b8f2c1e-5d1a-4c55-9a3e-0f6d3c2b1a99", repoId: "/home/u/프로젝트/고객관리시스템/백엔드서버", slug: "주간보고서정리하고팀에게공유하는아주긴이름의도우미봇".repeat(2) });
+  const input = JSON.stringify({ session_id: "s", context_window: { used_percentage: 63.5, context_window_size: 1000000 } });
+  const run = (env: Record<string, string>) =>
+    execFileSync("sh", ["-c", claudeStatusLineCommand], { input, env: { ...process.env, HOME: home, LEPONS_CLAUDE_ACCOUNT: "", LEPONS_SESSION: "pc%3A%3Ar", ...env } });
+  try {
+    run({});
+    run(botEnvOf("codex", bot));
+    assert.throws(() => readdirSync(join(home, ".lepons", "context")), "a person's session, or another AI's bot, writes nothing more");
+    assert.ok(encodeURIComponent(bot).length > 255);
+    run(botEnvOf("claude", bot));
+    assert.ok(contextFileOf(bot).length < 50, contextFileOf(bot));
+    assert.equal(contextUsedIn(readFileSync(join(home, contextFileOf(bot)), "utf8")), 63.5);
+    assert.ok(!readdirSync(home).includes(claudeUsageFile), "without rate_limits the account's file is left as it was");
+  } finally {
+    rmSync(home, { recursive: true, force: true });
+  }
+  assert.equal(contextUsedIn(JSON.stringify({ context_window: { used_percentage: null } })), undefined, "null early on and after a compaction");
+  assert.equal(contextUsedIn(undefined), undefined);
+  assert.equal(contextUsedIn("{oops"), undefined);
 });
 
 test("agy's settings get the saving status line only where none is set", () => {
@@ -621,6 +650,15 @@ test("a Claude reading keeps the conversation that wrote it, and one a /login mo
   // Saved before the /login: the account it was started on hit that limit, and keeps it.
   const spent = { ...parseClaudeUsage(input("s-1", 100))!, at: 7 };
   assert.deepEqual(movedReadings({ personal: spent, company }, [{ ...login, to: "company" }]), { personal: spent, company });
+});
+
+test("a 0% reading after the owner took the limit off by hand is not overridden by the older full one", () => {
+  const old = { at: 100, week: { usedPercent: 99, resetsAt: W1 } };
+  const fresh = { at: 200, week: { usedPercent: 0, resetsAt: W1 } };
+  assert.equal(newerReading(old, fresh, 150).week?.usedPercent, 99, "otherwise a drop to 0 is a bad reading");
+  assert.equal(newerReading(old, fresh, 150, 150).week?.usedPercent, 0);
+  assert.equal(newerReading(fresh, old, 150, 150).week?.usedPercent, 0, "either order");
+  assert.equal(newestUsage([{ claudeByAccount: { a: old } }, { claudeByAccount: { a: fresh } }], { a: 150_000 }).claudeByAccount?.a?.week?.usedPercent, 0);
 });
 
 test("an account at its limit stays at it when another PC's newer reading says less about the same hours", () => {

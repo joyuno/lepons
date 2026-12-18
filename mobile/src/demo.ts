@@ -65,7 +65,14 @@ const words = {
     reportLogs: "어제 오류 로그 모으기", reportWrite: "모은 오류로 요약 쓰기", testsRun: "테스트 돌리고 실패한 것 정리하기",
     echo: "데모라서 실제로 바뀐 건 없어요. 받은 말: \"{text}\"",
     askName: "아침 점검봇", askRole: "출근 전에 밤사이 바뀐 것을 살펴보고 짧게 알려 줘요.", askJob: "밤사이 실패한 테스트와 새 이슈를 모아 정리하기",
-    askNote: "데모라서 허락해도 실제로 실행되는 건 없어요.",
+    askNote: "데모라서 승인해도 실제로 실행되는 건 없어요.",
+    handleTidy: "정리", handleReport: "리포트", handleTests: "테스트",
+    reportAsk: "놓친 오류 로그 모으기를 지금 할까요, 내일 아침에 같이 할까요?",
+    tplReview: "코드 리뷰어", tplReviewHandle: "리뷰어", tplReviewLine: "PR을 읽고 고칠 곳을 줄 단위로 짚어요",
+    tplSleuth: "버그 탐정", tplSleuthHandle: "버그탐정", tplSleuthLine: "재현부터 하고 고친 뒤 검토로 넘겨요",
+    tplWatch: "서버 지킴이", tplWatchHandle: "서버지킴이", tplWatchLine: "오류 로그를 보고 이상하면 알려요",
+    roomYou: "이번 주에 바뀐 문서랑 테스트 좀 같이 봐 줘요", roomBot: "이번 주 오류는 세 건이에요. 둘은 이미 고쳤어요.", roomHandoff: "바뀐 문서에 맞춰 테스트를 돌려 줘요",
+    memoryA: "main에 바로 올리지 않고 PR로 올린다", memoryB: "테스트가 실패하면 먼저 알린다",
   },
   en: {
     pc: "Demo PC", laptop: "Demo laptop",
@@ -106,6 +113,13 @@ const words = {
     echo: "This is a demo, so nothing actually changed. You said: \"{text}\"",
     askName: "Morning check", askRole: "Before work, look over what changed overnight and give a short report.", askJob: "Collect last night's failed tests and new issues",
     askNote: "This is a demo, so nothing runs even if you allow it.",
+    handleTidy: "tidy", handleReport: "report", handleTests: "tests",
+    reportAsk: "Collect the missed error logs now, or together tomorrow morning?",
+    tplReview: "Code reviewer", tplReviewHandle: "reviewer", tplReviewLine: "Reads a PR and points out what to fix, line by line",
+    tplSleuth: "Bug sleuth", tplSleuthHandle: "sleuth", tplSleuthLine: "Reproduces first, fixes, then hands it over for review",
+    tplWatch: "Server watch", tplWatchHandle: "watch", tplWatchLine: "Reads the error logs and tells you when something looks wrong",
+    roomYou: "Look over this week's changed docs and tests with me", roomBot: "Three errors this week. Two are already fixed.", roomHandoff: "Run the tests against the changed docs",
+    memoryA: "Never push to main; open a PR", memoryB: "Say so first when a test fails",
   },
   zh: {
     pc: "演示电脑", laptop: "演示笔记本",
@@ -146,6 +160,13 @@ const words = {
     echo: "这是演示，实际上什么都没改。收到的话：\"{text}\"",
     askName: "早间检查", askRole: "上班前查看夜间的改动，并简短汇报。", askJob: "整理昨晚失败的测试和新问题",
     askNote: "这是演示，即使允许也不会真的运行。",
+    handleTidy: "tidy", handleReport: "report", handleTests: "tests",
+    reportAsk: "现在收集错过的错误日志，还是明早一起做？",
+    tplReview: "代码审查员", tplReviewHandle: "reviewer", tplReviewLine: "阅读 PR，逐行指出要改的地方",
+    tplSleuth: "Bug 侦探", tplSleuthHandle: "sleuth", tplSleuthLine: "先复现，修好后交给审查",
+    tplWatch: "服务器守护", tplWatchHandle: "watch", tplWatchLine: "查看错误日志，有异常就告诉你",
+    roomYou: "帮我一起看看本周改动的文档和测试", roomBot: "本周有三个错误，其中两个已经修好。", roomHandoff: "按改动的文档跑一遍测试",
+    memoryA: "不直接推到 main，而是开 PR", memoryB: "测试失败时先告知",
   },
 }[locale];
 
@@ -440,13 +461,13 @@ export function createDemo(emit: <E extends keyof PhoneEvents>(name: E, data: Ph
   type DemoBot = Omit<ReplyOf<"GET /api/bots">["bots"][number], "next" | "sessionId" | "pc" | "pcId"> & { onLaptop?: boolean; session: string };
   const bots: DemoBot[] = [
     {
-      id: "demo-tidy", name: words.botTidy, folder: "docs-site", executor: "Claude Code", fresh: true, paused: false, state: "idle", session: "de0000000000000b",
+      id: "demo-tidy", name: words.botTidy, handle: words.handleTidy, picture: "pic:01", folder: "docs-site", executor: "Claude Code", fresh: true, paused: false, state: "idle", session: "de0000000000000b",
       jobs: [{ id: "t1", when: { minute: 0, hour: 18 }, text: words.tidyList }, { id: "t2", when: { minute: 30, hour: 8, days: [1] }, text: words.tidyWeek }],
       runs: [{ at: at(1, 18), status: "done", jobText: words.tidyList }, { at: at(2, 18), status: "done", jobText: words.tidyList }],
       last: { at: at(1, 18), status: "done" }, missed: null,
     },
     {
-      id: "demo-report", name: words.botReport, folder: "api-server", executor: "Codex", fresh: false, paused: false, state: "missed", session: "de0000000000000c",
+      id: "demo-report", name: words.botReport, handle: words.handleReport, picture: "pic:04", folder: "api-server", executor: "Codex", fresh: false, paused: false, state: "missed", session: "de0000000000000c",
       jobs: [{ id: "r1", when: { minute: 0, hour: 9 }, text: words.reportLogs }, { id: "r2", when: { minute: 0, hour: 9 }, text: words.reportWrite }],
       runs: [
         { at: lastAt(9), status: "missed", jobText: words.reportLogs },
@@ -457,12 +478,29 @@ export function createDemo(emit: <E extends keyof PhoneEvents>(name: E, data: Ph
       last: { at: lastAt(9), status: "missed" }, missed: { count: 1, at: lastAt(9), jobId: "r1" },
     },
     {
-      id: "demo-tests", name: words.botTests, folder: "mobile-app", executor: "Claude Code", fresh: true, paused: true, state: "paused", session: "de0000000000000d", onLaptop: true,
+      id: "demo-tests", name: words.botTests, handle: words.handleTests, picture: "pic:09", folder: "mobile-app", executor: "Claude Code", fresh: true, paused: true, state: "paused", session: "de0000000000000d", onLaptop: true,
       jobs: [{ id: "k1", when: { minute: 0, hour: 13, days: [1, 2, 3, 4, 5] }, text: words.testsRun }],
       runs: [{ at: at(3, 13), status: "skipped", reason: "paused", jobText: words.testsRun }],
       last: { at: at(3, 13), status: "skipped", reason: "paused" }, missed: null,
     },
   ];
+  /** 내가 볼 것: the missed-run bot asks when to catch up. 봇 만들기's starting points (roles as the PC keeps them, in English). */
+  const feed = [{ id: "demo-f1", bot: "demo-report", kind: "decision" as const, text: words.reportAsk, at: Date.parse(lastAt(9)) + 60_000 }];
+  const templates = [
+    { id: "review", name: words.tplReview, handle: words.tplReviewHandle, picture: "pic:02", line: words.tplReviewLine, role: "Read a pull request or diff and point out what to fix, line by line, with the reason. Do not edit files; only comment." },
+    { id: "sleuth", name: words.tplSleuth, handle: words.tplSleuthHandle, picture: "pic:05", line: words.tplSleuthLine, role: "Reproduce the bug first, find the cause, fix it with the smallest change, then hand the result over for review." },
+    { id: "watch", name: words.tplWatch, handle: words.tplWatchHandle, picture: "pic:07", line: words.tplWatchLine, role: "Read error logs and tell the person when something looks wrong, with the log lines as evidence. Read only." },
+  ];
+  /** The 지휘실: the person asks, a bot answers, one bot hands work to another. */
+  const room = [
+    { kind: "you" as const, at: Date.parse(at(0, 8, 40)), text: words.roomYou },
+    { kind: "bot" as const, at: Date.parse(at(0, 8, 41)), from: words.handleReport, text: words.roomBot },
+    { kind: "handoff" as const, at: Date.parse(at(0, 8, 42)), from: words.handleTidy, to: words.handleTests, text: words.roomHandoff },
+  ];
+  const roomLine = () => {
+    const last = room.at(-1)!;
+    return { preview: last.text, at: last.at };
+  };
   /** The next minute one of its jobs comes due, within a week. */
   const nextOf = (bot: Pick<DemoBot, "jobs">) => {
     const times = bot.jobs.flatMap(({ when }) => Array.from({ length: 8 }, (_, d) => d).flatMap((d) =>
@@ -485,15 +523,15 @@ export function createDemo(emit: <E extends keyof PhoneEvents>(name: E, data: Ph
     ...closed.filter((one) => !one.worktreeOf).map(({ id, folder }) => ({ id, pc: words.pc, folder })),
   ];
   /** A new bot, checked as the PC checks one (the reasons are its codes); its jobs' times are the phone's words, or a request's own as it came. */
-  const addBot = (folder: string, fields: { name?: unknown; role?: unknown; executor?: unknown; jobs?: unknown }, asked?: Array<{ when: string; at?: When }>): string | undefined => {
+  const addBot = (folder: string, fields: { name?: unknown; role?: unknown; executor?: unknown; jobs?: unknown; handle?: unknown }, asked?: Array<{ when: string; at?: When }>): string | undefined => {
     const name = typeof fields.name === "string" ? fields.name.trim() : "";
     if (!name) return "no_name: a bot needs a name";
     if (typeof fields.role !== "string" || !fields.role.trim()) return "no_role: a bot needs a role";
     if (bots.some((one) => !one.onLaptop && one.folder === folder && one.name === name)) return "same_name: another bot in this folder has this name";
     const label = executors.find((one) => one.kind === fields.executor)?.label;
     if (!label) return "unknown_executor";
+    // No jobs is a bot to talk to, as on the PC.
     const given = Array.isArray(fields.jobs) ? (fields.jobs as Array<{ when?: unknown; instructions?: unknown }>) : [];
-    if (given.length === 0) return "no_jobs: there is no job";
     const jobs = given.map((job, i) => {
       const when = typeof job.when === "string" ? wordsWhen(job.when) ?? asked?.find((one) => one.when === job.when)?.at : undefined;
       return when && typeof job.instructions === "string" && job.instructions.trim() ? { id: `n${i + 1}`, when, text: job.instructions } : undefined;
@@ -502,6 +540,7 @@ export function createDemo(emit: <E extends keyof PhoneEvents>(name: E, data: Ph
     const n = bots.length + 1;
     bots.push({
       id: `demo-new-${n}`, name, folder, executor: label, fresh: true, paused: false, state: "idle", session: `de0000000000${(0x100 + n).toString(16).padStart(4, "0")}`,
+      role: fields.role, ...(typeof fields.handle === "string" ? { handle: fields.handle } : {}),
       jobs: jobs as DemoBot["jobs"], runs: [], last: null, missed: null,
     });
     return undefined;
@@ -680,11 +719,27 @@ export function createDemo(emit: <E extends keyof PhoneEvents>(name: E, data: Ph
     if (at === "POST /api/answer") return fail(409, "stale");
     // The pretend PC keeps nothing outside its folders.
     if (at === "GET /api/outside") return fail(404, "file");
-    if (at === "GET /api/bots") return ok(at, { bots: bots.map(botView), places: places(), executors });
-    if (at === "POST /api/bots/new") {
-      const fields = typeof body === "object" && body !== null ? (body as Unproven<typeof at>) : {};
+    if (at === "GET /api/bots") return ok(at, { bots: bots.map(botView), places: places(), executors, feed, templates, room: roomLine() });
+    if (at === "GET /api/bots/room") return ok(at, { items: room });
+    // A line typed into the 지휘실: kept as the person's, nothing routed.
+    if (at === "POST /api/bots/room") {
+      const { text } = typeof body === "object" && body !== null ? (body as Unproven<typeof at>) : {};
+      if (typeof text !== "string" || !text.trim()) return fail(400, "text");
+      if (text.length > 4000) return fail(413, "long");
+      room.push({ kind: "you", at: Date.now(), text });
+      return ok(at, { ok: true });
+    }
+    if (at === "POST /api/bots/memory") {
+      const { id } = typeof body === "object" && body !== null ? (body as Unproven<typeof at>) : {};
+      const bot = bots.find((one) => one.id === id);
+      return bot ? ok(at, { role: bot.role ?? "", memory: [words.memoryA, words.memoryB] }) : fail(404, "bot");
+    }
+    if (at === "POST /api/bots/new" || at === "POST /api/bots/helper") {
+      const fields = typeof body === "object" && body !== null ? (body as Unproven<"POST /api/bots/new">) : {};
       const place = places().find((one) => one.id === fields.f);
       if (!place) return fail(404, "folder");
+      // The pretend helper's chat: the folder's own session, or any agent's when the folder is closed.
+      if (at === "POST /api/bots/helper") return ok(at, { sessionId: (sessions.find((one) => one.id === place.id) ?? sessions.find((one) => one.agent)!).id });
       const problem = addBot(place.folder, fields);
       return problem ? fail(400, problem) : ok(at, { ok: true });
     }
@@ -730,6 +785,7 @@ export function createDemo(emit: <E extends keyof PhoneEvents>(name: E, data: Ph
       }
       if (at === "POST /api/bots/missed" && typeof fields.run !== "boolean") return fail(400, "run");
       const run = at === "POST /api/bots/run" || fields.run === true;
+      if (run && bot.jobs.length === 0) return fail(404, "job");
       if (run && bot.paused) return fail(409, "paused");
       if (run && bot.state === "running") return fail(409, "busy");
       // The missed job runs, as on the PC (its first, were it edited away).

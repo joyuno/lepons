@@ -6,7 +6,7 @@ import { renderMarkdown, selectionSource } from "./markdown.ts";
 import { clearImeResidue } from "./ime-residue.ts";
 
 import { fileLinkPath, resolvePath, typedPaths } from "../shared/term-paths.ts";
-import { botOfKey, localNodeId, machineLabel, osName, sessionKey, tmuxAtLeast } from "../shared/ipc.ts";
+import { botKey, botOfKey, localNodeId, machineLabel, nothingSetUp, osName, sessionKey, tmuxAtLeast } from "../shared/ipc.ts";
 import { attachHover, hideTip, showTipAt } from "./hover.ts";
 import { oneLine as flatLine } from "../phone/input.ts";
 import { createChangesView, tabLabel } from "./git-tab.ts";
@@ -23,9 +23,9 @@ import { renderCode } from "./code-view.ts";
 import { createEditor } from "./editor.ts";
 import { agents, ENTER_AFTER_MS, isAgentKind, usageLimitAgents } from "../agent/agents.ts";
 import type { AgentKind, Executor, Resume } from "../agent/agents.ts";
-import { ACCOUNT_AGENTS, accountLines, accountTrouble, pastDrop, claudeReadings, DEFAULT_LOGIN, accountBack, limitMark, ownScreenLine, usageWindows, isAccountAgent, isLoginAccount, tokenDaysLeft, type AccountAgent, type ClaudeAccounts } from "../agent/claude-accounts.ts";
+import { ACCOUNT_AGENTS, accountLines, accountTrouble, pastDrop, claudeReadings, DEFAULT_LOGIN, accountBack, fullUntil, limitMark, ownScreenLine, usageWindows, isAccountAgent, isLoginAccount, readingsSince, tokenDaysLeft, type AccountAgent, type ClaudeAccounts } from "../agent/claude-accounts.ts";
 import type { BrowseResult } from "../browse/types.ts";
-import { LLM_PLATFORMS, type LlmPlatform, type LocalLlm } from "../agent/local-llm.ts";
+import { keyAiLabel, LLM_PLATFORMS, type LlmPlatform, type LocalLlm } from "../agent/local-llm.ts";
 import type {
   AgentAccount,
   LlmSaved,
@@ -57,15 +57,16 @@ import { lampGlyph } from "../shared/lamp-glyph.ts";
 import { isTerminalReport, pcFailReason, pcState, sessionStatus, turnMark, turnsEnded, type PcState, type TurnEnd } from "../shared/status.ts";
 import { between, moved } from "./reorder.ts";
 import { chatKey, chatLine, chatStop, positionAt, thumbOf, type SendResult, type TmuxView } from "./tmux-bar.ts";
-import { AUTO_WAIT_MS, keysQuiet, mayRestart, mayType, personTyping, phoneInput, phoneStep, promptWords, untilFree } from "./auto-type.ts";
+import { AUTO_WAIT_MS, draftGone, KEYS_QUIET_MS, keysQuiet, mayRestart, mayType, personTyping, phoneInput, phoneLine, phoneStep, promptWords, startsDraft, untilFree } from "./auto-type.ts";
 import { cutOff, livePins, looksOffline, pinKey, reattaches, savedPins } from "./pins.ts";
 import { statusFrom } from "../phone/status.ts";
 import { layoutOf, leaves, readLayout, restorable, type SavedLayout } from "./restore.ts";
-import { chatViewsNow, hookAction, hookChatCard, recheckIn, screenCardShown, terminalAnswered, type AskStep } from "./hook-cards.ts";
-import { bottomLine, chatAgent, createChatView, dropChat, handoffStep, leaveTakenScreen, leaveTerminal, liveLine, promptBack, TAKEN_SETTLE_MS, readAfterSwitch, resumable, typeLine, type ChatView, type Switch } from "./chat-view.ts";
+import { chatViewsNow, newAsks, decisionAction, decisionChatCard, decisionFailure, hookAction, hookChatCard, answeringHere, recheckIn, screenCardShown, screenInstead, terminalAnswered, type AskStep } from "./hook-cards.ts";
+import { bottomLine, chatAgent, closePanelStep, createChatView, dropChat, panelClose, PANEL_LOOK_MS, handoffStep, leaveTakenScreen, leaveTerminal, liveLine, promptBack, TAKEN_SETTLE_MS, readAfterSwitch, restoredLine, RESTORE_EVERY_MS, RESTORE_WAIT_MS, resumable, typeLine, type ChatView, type ChatViewDeps, type Switch } from "./chat-view.ts";
 import { answerCard, chatCard, leftOver, PC_KEYS, type ChatCard } from "./chat-ask.ts";
 import { createReadTrail } from "./read-trail.ts";
-import { canSplit, dragSizes, MAX_PANES, MAX_TABS, paneFits, splitOrder } from "./pane-size.ts";
+import { canSplit, dragSizes, MAX_GRID_SIDE, MAX_PANES, MAX_TABS, paneFits, splitOrder } from "./pane-size.ts";
+import { gridBlocked, gridOf, nextGrid } from "./grid.ts";
 import { BAND_HUES, bands, botTabName, dropAllowed, dropZone, projectOf, projectOfFile, type Zone } from "./tabs.ts";
 import { editedPaths, outside, overlap } from "./worktree-files.ts";
 import { homeTerminal, leafView, projectZone, shownFile, shownKey, shownTab, shownWeb, Workspace, type Direction, type PaneChanges, type PaneFile, type PaneWeb, type PaneLeaf, type PaneNode, type PaneSplit, type PaneTab, type Landing, type ProjectZone } from "./workspace.ts";
@@ -78,9 +79,14 @@ import { relayLamp, relayRow } from "./relay-state.ts";
 import { cleanCode, codeShaped, firstUnfinished, keyInGroups, passwordProblem, progressShare, progressText, stepAfter, stepBefore, stepForward, STORE_LINKS, timeLeft, type SetupFacts, type SetupStep } from "./phone-setup.ts";
 import { clearsSelection, ctrlCDoes, firstDragX, handsOver, reportedY, reportsDrags } from "./term-drag.ts";
 import { createWorkflowMap } from "./workflowmap/view.ts";
-import { automationEscape, botsUpdated, initAutomation, openBotPage, showAutomation, skipText } from "./automation.ts";
+import { automationEscape, botsUpdated, hideTodayTip, initAutomation, openSchedulesFor, showAutomation } from "./automation.ts";
+import { skipText } from "./bot-schedules.ts";
+import { botPageChatKey, botsEscape, botsTick, chatExtras, initBots, openBot, showBots } from "./bots-view.ts";
 import { closeApproval, showApproval } from "./approval.ts";
-import type { BotRow, BotRun, ConnectReport, Handoff, HookCard, PastConversation, PhoneAskForm, TerminalMenuMore } from "../shared/ipc.ts";
+import { decisionChoice, mentionsIn, withMentionNote } from "../agent/bot-collab.ts";
+import { CHIEF_REPO, botProfilePath, botRepo } from "../agent/bots.ts";
+import { setOpenProfile } from "./bot-settings.ts";
+import type { BotRow, BotRun, ConnectReport, FeedItem, Handoff, HookCard, PastConversation, PhoneAskForm, TerminalMenuMore } from "../shared/ipc.ts";
 import { agentLogos, platformLogos } from "./agent-logos.ts";
 import { afterImport, importChips, importRows, type ImportRow } from "./import-list.ts";
 import { pathsAt, urlsAt } from "./wrapped-url.ts";
@@ -111,12 +117,16 @@ const el = <T extends HTMLElement>(id: string) => document.getElementById(id) as
 
 const rail = el<HTMLDivElement>("workspaces");
 const terminalPanel = el<HTMLDivElement>("terminal");
-const splitRightButton = el<HTMLButtonElement>("splitRight");
-const splitDownButton = el<HTMLButtonElement>("splitDown");
+const paneLayoutButton = el<HTMLButtonElement>("paneLayout");
+const layoutWrap = el("paneLayoutWrap");
+const layoutPicker = el<HTMLDivElement>("layoutPicker");
+const layoutBoard = el<HTMLDivElement>("layoutBoard");
+const layoutNote = el<HTMLDivElement>("layoutNote");
 const mapHost = el<HTMLDivElement>("map");
 const guideHost = el<HTMLDivElement>("guide");
 const workflowHost = el<HTMLDivElement>("workflow");
 const automationHost = el<HTMLDivElement>("automation");
+const botsHost = el<HTMLDivElement>("bots");
 
 let nodes: NodeConfig[] = [];
 let activeKey: string | undefined;
@@ -129,6 +139,8 @@ let shareMap: MapState | undefined;
 const terminals = new Map<string, { term: Terminal; fit: FitAddon; element: HTMLDivElement; paste: () => void; type: (data: string) => void }>();
 /** The address under the mouse when a terminal's menu opened, for its 칸에서 열기 and 외부 브라우저로 열기. */
 const menuLinks = new Map<string, { url: string; event: MouseEvent }>();
+/** The chat's right-click menu that is open (it shares the terminal's): its copy is these words, its paste goes into that field. */
+let chatMenu: { key: string; words: string; field: () => HTMLInputElement | HTMLTextAreaElement } | undefined;
 const TERMINAL_FONT = '"Cascadia Mono", Consolas, monospace';
 let codeFontSize = fontSize(localStorage.getItem("fontSize"));
 let codeFontFamily = fontFamily(localStorage.getItem("fontFamily"));
@@ -299,6 +311,38 @@ function typedRows(term: Terminal): Array<{ text: string; typed: string }> {
 
 /** When the person last pressed a key in each session's terminal: real keydowns, never what Lepons pastes there. */
 const keyAt = new Map<string, number>();
+/**
+ * Sessions whose prompt may hold the person's own draft: a key of theirs that can leave words there (auto-type.ts
+ * startsDraft), a paste or a drop, a stop, or a line Lepons left without its Enter; let go only by a read that finds the
+ * prompt empty with the keys quiet (draftGone: checkDraft, mayTypeNow). Words read on screen hold automatic typing only
+ * with this: Claude draws its own there.
+ */
+const drafted = new Set<string>();
+/** The prompt's words at the person's last key in each pane when that was a plain Enter (no question up): the line they sent. */
+const sentWith = new Map<string, string>();
+/** Words in the prompt that may be the person's own: drafted, and the line sent before them is over. */
+function markDraft(key: string): void {
+  drafted.add(key);
+  sentWith.delete(key);
+}
+/** drafted let go by a read of the pane now (draftGone): its prompt empty, or only the line just sent while Claude works. */
+function readDraft(key: string, term: Terminal, rows = typedRows(term)): void {
+  if (draftGone(promptWords(rows), keyAt.get(key), Date.now(), sentWith.get(key), liveLine(screenLines(term).join("\n")) !== undefined)) drafted.delete(key);
+}
+/** Each pane's read of its prompt once its keys go quiet (checkDraft). */
+const draftChecks = new Map<string, ReturnType<typeof setTimeout>>();
+/** A draft may have begun or ended in the pane: its prompt read again KEYS_QUIET_MS on, after the last such moment (draftGone). */
+function checkDraft(key: string): void {
+  clearTimeout(draftChecks.get(key));
+  if (!drafted.has(key)) return;
+  draftChecks.set(key, setTimeout(() => {
+    draftChecks.delete(key);
+    const entry = terminals.get(key);
+    if (entry) readDraft(key, entry.term);
+  }, KEYS_QUIET_MS + 250));
+}
+/** The phone's lines typed into each session lately, newest last: a stop may put one back in Claude's prompt. ponytail: the last 5. */
+const phoneLines = new Map<string, string[]>();
 /** The phone's lines for each session waiting on the person at the PC, oldest first: each goes in only after the one before. */
 const phoneWaits = new Map<string, string[]>();
 /**
@@ -321,12 +365,14 @@ function askOnScreen(key: string): string {
   return menuOnScreen(key) ? activityOf(key).menu ?? "?" : "";
 }
 
-/** May automatic typing go into the session now (auto-type.ts mayType), meant for the screen asking `aimed` ("": none)? */
-function mayTypeNow(key: string, aimed = ""): boolean {
+/** May automatic typing go into the session now (auto-type.ts mayType), meant for the screen asking `aimed` ("": none)? `ask`: askOnScreen, read already. */
+function mayTypeNow(key: string, aimed = "", ask?: string): boolean {
   const entry = terminals.get(key);
   // None open here: nobody types in it, and no screen to read.
   if (!entry) return aimed === "";
-  return mayType({ ask: askOnScreen(key), aimed, keyAt: keyAt.get(key), now: Date.now(), rows: typedRows(entry.term) });
+  const rows = typedRows(entry.term);
+  readDraft(key, entry.term, rows);
+  return mayType({ ask: ask ?? askOnScreen(key), aimed, keyAt: keyAt.get(key), now: Date.now(), rows, drafted: drafted.has(key) });
 }
 
 /** The look auto-type.ts untilFree takes for typing into a session: gone with it, held while someone types there or a question is up that it was not meant for. */
@@ -1953,6 +1999,62 @@ function backToChat(key: string): void {
   answeringInTerminal.delete(key);
   renderPanesFollowingFocus();
 }
+
+/** Whether the screen's last line now is the prompt's (promptBack), `before` its footer read as the command went. */
+function promptOnScreen(key: string, before: string): boolean {
+  const entry = terminals.get(key);
+  return !entry || promptBack(bottomLine(screenLines(entry.term)), before);
+}
+
+/** Sessions "대화로 돌아가기" brought back over a panel that would not close (closePanelStep "giveUp"), with the footer to look for. */
+const panelsLeftOpen = new Map<string, string>();
+/** Such a session, its prompt still not on screen: the chat shows it cannot send, so no line goes into the panel. Read live at each ask. */
+function panelLeftOpen(key: string): boolean {
+  const before = panelsLeftOpen.get(key);
+  if (before === undefined) return false;
+  if (!promptOnScreen(key, before)) return true;
+  panelsLeftOpen.delete(key);
+  return false;
+}
+
+/** Keys whose "대화로 돌아가기" is closing a panel now: a second press sends no more Escs. */
+const closingPanels = new Set<string>();
+/**
+ * The bar's "대화로 돌아가기". A screen-taking command's panel still open (no prompt on screen) is closed first with Esc
+ * (closePanelStep), the pane on its terminal meanwhile so nothing the chat holds goes before the prompt shows. Its hold
+ * gone or another meanwhile (backToChat brought it back, another command took the screen): that one's, left alone.
+ */
+async function leaveForChat(key: string): Promise<void> {
+  const held = answeringInTerminal.get(key);
+  if (!held || closingPanels.has(key)) return;
+  const before = held.screen?.bottom;
+  if (before !== undefined) {
+    closingPanels.add(key);
+    try {
+      let state = panelClose(Date.now());
+      for (;;) {
+        const entry = terminals.get(key);
+        const screen = entry ? screenLines(entry.term).join("\n") : "";
+        // A menu read now (its read may bring the chat back itself: backToChat), or a hook's question or permission.
+        const asking = menuOnScreen(key) || hookList.some((card) => card.session === key);
+        if (answeringInTerminal.get(key) !== held) return;
+        const { step, next } = closePanelStep(state, { screen, prompt: promptOnScreen(key, before), asking }, Date.now());
+        state = next;
+        if (step === "giveUp") panelsLeftOpen.set(key, before);
+        if (step === "back" || step === "giveUp") break;
+        if (step === "escape") typeInto(key, "\x1b");
+        await new Promise((done) => setTimeout(done, PANEL_LOOK_MS));
+        if (answeringInTerminal.get(key) !== held) return;
+      }
+    } finally {
+      closingPanels.delete(key);
+    }
+  }
+  answeringInTerminal.delete(key);
+  // The keyboard to the chat only while its pane is the one in use: not taken from another pane or tab moved to meanwhile.
+  renderPanesFollowingFocus();
+  if (activeKey === key) chatViews.get(key)?.focus();
+}
 /** Each session's chat, kept as its terminal is: a pane redraw moves it, never rebuilds it. */
 const chatViews = new Map<string, ChatView>();
 /** Sessions a chat's question card is typing into now (answerCard). */
@@ -1965,11 +2067,49 @@ const hookAnswered = new Map<string, string>();
 const leftMenus = new Map<string, string>();
 const hookSteps = new Map<string, AskStep>();
 const hookReleased = new Set<string>();
+/** Hook requests main says went with an answer lately, the phone's too (newest last). */
+let hooksAnswered = new Set<string>();
+/** Held questions rung for (newAsks), by id, with their session: the rail's mark goes with them. */
+const hooksRung = new Map<string, string>();
 const hookTracks = new Map<string, { seen: boolean; goneAt?: number }>();
-cockpit.onHookCards((list) => {
+/** The open ask_you cards of the bots (a proposal's card is drawn by the helper's own view), and the one a chat shows first. */
+type DecisionItem = Extract<FeedItem, { kind: "decision" }>;
+let decisionList: DecisionItem[] = [];
+const decisionOf = (session: string): DecisionItem | undefined =>
+  decisionList.find((item) => botsByKey.get(session)?.id === item.botId);
+const decisionsChanged = (items: FeedItem[]): void => {
+  const sessions = () => [...chatViews.keys()].map((session) => [session, decisionOf(session)?.id] as const);
+  const before = new Map(sessions());
+  decisionList = items.filter((item): item is DecisionItem => item.kind === "decision" && !item.done && !item.proposal);
+  for (const [session, id] of sessions()) if (before.get(session) !== id) chatViews.get(session)?.showAsk();
+};
+cockpit.onBotFeedChanged(decisionsChanged);
+void cockpit.botFeed().then(decisionsChanged, () => undefined);
+cockpit.onHookCards((list, answered) => {
   const firsts = (cards: HookCard[]) => new Map(cards.map((card) => [card.session, card.id] as const).reverse());
   const before = firsts(hookList);
+  hooksAnswered = new Set(answered);
+  // One the phone answered: its dialog still drawn is not a new question, as after an answer given here.
+  for (const hook of hookList) {
+    const seen = sessionMeta.get(hook.session)?.card?.id;
+    if (hooksAnswered.has(hook.id) && !list.some((one) => one.id === hook.id) && seen !== undefined && !hookAnswered.has(hook.session)) hookAnswered.set(hook.session, seen);
+  }
+  // A question held, seen or not: the terminal draws none, so the rail mark, the map's waiting and the desktop notice
+  // a terminal's question would give come from here, once per card.
+  const rung = newAsks(hookList, list);
+  for (const card of rung) hooksRung.set(card.id, card.session);
+  for (const [id, session] of hooksRung) {
+    if (list.some((card) => card.id === id)) continue;
+    hooksRung.delete(id);
+    const activity = activityOf(session);
+    if (activity.menu === undefined && !list.some((card) => card.session === session)) activity.waiting = false;
+  }
   hookList = list;
+  for (const session of new Set(rung.map((card) => card.session))) {
+    activityOf(session).waiting = true;
+    turnEnded(session);
+  }
+  if (rung.length === 0) renderRail();
   const after = firsts(list);
   for (const [session, id] of after) if (before.get(session) !== id) chatViews.get(session)?.showAsk();
   for (const session of before.keys()) if (!after.has(session)) chatViews.get(session)?.showAsk();
@@ -2117,7 +2257,8 @@ const attachedItems = (paths: string[], cmd: boolean) => paths.map((path) => ({ 
 function chatFor(key: string): ChatView {
   const existing = chatViews.get(key);
   if (existing) return existing;
-  const chat = createChatView({
+  // A bot's own members put on with their getters (a spread would read them once, now).
+  const chat = createChatView(Object.defineProperties<ChatViewDeps>({
     read: async (before) => {
       const found = findByKey(key);
       if (!found) return { ok: false, reason: "no_transcript" };
@@ -2147,6 +2288,7 @@ function chatFor(key: string): ChatView {
     },
     accounts: () => accountChoices(key),
     switchAccount: (id) => switchAccount(key, id),
+    unpin: () => (unpinnable(key) ? { label: t("accounts.unpin"), run: () => unpinAccount(key) } : undefined),
     claudeTalk: async () => {
       const found = findByKey(key);
       if (!found || found.bot !== undefined) return false;
@@ -2188,6 +2330,7 @@ function chatFor(key: string): ChatView {
       const entry = terminals.get(key);
       return entry ? promptWords(typedRows(entry.term)) : undefined;
     },
+    phoneLines: () => phoneLines.get(key) ?? [],
     // Claude Code: with words in its prompt and nothing at work, the first Ctrl+C clears them (a second would exit). Not
     // within KEYS_QUIET_MS of the person's own key there: a remote screen lags it, and their own Ctrl+C or words may
     // not show yet.
@@ -2221,7 +2364,7 @@ function chatFor(key: string): ChatView {
       return result.ok ? { ok: true, items: attachedItems([result.path], found.node.kind === "local" && navigator.platform.startsWith("Win")) } : result;
     },
     copiedFile: () => cockpit.clipboardFile(),
-    canType: () => states.get(key)?.kind === "ready" && !activityOf(key).agentGone,
+    canType: () => states.get(key)?.kind === "ready" && !activityOf(key).agentGone && !panelLeftOpen(key),
     lost: () => {
       if (!chatDown(key)) return undefined;
       const why = lostWhy.get(key);
@@ -2240,13 +2383,37 @@ function chatFor(key: string): ChatView {
     mood: () => sessionStatus(states.get(key), activityOf(key)),
     ask: () => {
       const hook = hookList.find((card) => card.session === key);
-      return hook ? hookChatCard(hook, hookSteps.get(hook.id)) : screenCardShown(sessionMeta.get(key)?.card, hookAnswered.get(key));
+      const decision = decisionOf(key);
+      return hook ? hookChatCard(hook, hookSteps.get(hook.id), botOfKey(key) !== undefined) : screenCardShown(sessionMeta.get(key)?.card, hookAnswered.get(key)) ?? (decision && decisionChatCard(decision));
     },
     // A key at a time, each on the screen read right then (not at the last quiet moment), as answerCard says; one
     // card's keys at a time per session, and none while the phone's answers are being typed there.
     answer: async (card, action) => {
+      // A hook card pressed after main let its hook go (hook-holds.ts): Claude asks it in the terminal now, where the same question takes it by keys.
+      const [held, heldId] = card.kind === "hook" ? (JSON.parse(card.id) as unknown[]) : [];
+      if (held === "hook" && !hookList.some((hook) => hook.id === heldId)) {
+        // Answered already (the phone, or a press here a moment ago): nothing to send, here or in the terminal.
+        if (hooksAnswered.has(heldId as string)) return { note: t("chat.ask.answered") };
+        const instead = await screenInstead(card, action, () => (capturePreview(key), sessionMeta.get(key)?.card), (ms) => new Promise((done) => setTimeout(done, ms)));
+        if (instead) [card, action] = instead;
+      }
       if (card.kind === "hook") {
-        const id = (JSON.parse(card.id) as unknown[])[1];
+        const [tag, id] = JSON.parse(card.id) as unknown[];
+        if (tag === "decision") {
+          const item = decisionList.find((candidate) => candidate.id === id);
+          const todo = item && decisionAction(item, action);
+          if (!item) return "moved";
+          if (!todo) return "stuck";
+          const done = await cockpit.botFeedAnswer(item.id, decisionChoice(todo)).catch(() => ({ ok: false as const, error: "" }));
+          if (done.ok) return "ok";
+          // F20: "code: sentence" or a bare code. Answered elsewhere or gone: calmly let the card go.
+          const failure = decisionFailure(done.error);
+          if (failure.drop) {
+            decisionList = decisionList.filter((candidate) => candidate.id !== item.id);
+            chatViews.get(key)?.showAsk();
+          }
+          return failure.note ? { note: failure.note } : "moved";
+        }
         const hook = hookList.find((candidate) => candidate.id === id);
         if (!hook) return "moved";
         const todo = hookAction(hook, hookSteps.get(hook.id), action);
@@ -2258,6 +2425,8 @@ function chatFor(key: string): ChatView {
           if (seen !== undefined) hookAnswered.set(key, seen);
           const sent = await cockpit.hookAnswer(hook.id, todo.answer).catch(() => false);
           if (!sent) {
+            // Answered elsewhere first (the phone): its dialog still drawn stays hidden, as after an answer given here.
+            if (hooksAnswered.has(hook.id)) return { note: t("chat.ask.answered") };
             hookAnswered.delete(key);
             return "moved";
           }
@@ -2307,6 +2476,12 @@ function chatFor(key: string): ChatView {
     // As the terminal's Ctrl+click: another PC's file in the file view, its localhost through a forward.
     openLink: (url, event) => openPrintedUrl(key, event, url),
     openPath: (printed, event, folder) => openPrinted(key, event, printed, folder),
+    menu: (words, url, field, event) => {
+      chatMenu = { key, words, field };
+      if (url) menuLinks.set(key, { url, event });
+      else menuLinks.delete(key);
+      cockpit.terminalMenu(key, words !== "", { ...terminalMenuMore(key), ...(url ? { link: true } : {}) });
+    },
     toTerminal: () => {
       answeringInTerminal.set(key, { menuSeen: asksNow(key), typedAt: Date.now() });
       renderPanes();
@@ -2345,6 +2520,39 @@ function chatFor(key: string): ChatView {
       return servers && { servers, ownHidden: on !== undefined && isLoginAccount(on.id) };
     },
     restartForMcp: () => restartForMcp(key),
+    // /status: the account it runs on, its CLI's version on that PC, where it is, and the usage bar's row for that account.
+    status: async () => {
+      const found = findByKey(key);
+      const executor = sessionExecutors.get(key) ?? found?.node.agent;
+      if (!found || !isAgentKind(executor)) return undefined;
+      const on = accountOn(key);
+      const version = (await cockpit.agentAccounts(found.node.id).catch(() => [])).find((a) => a.kind === executor)?.version;
+      // A bot on an API key has no subscription limits: none shown, never the subscription's.
+      const row = botsByKey.get(key)?.model !== undefined ? undefined : usageRows.find((r) => r.agent === executor && r.account === on?.id) ?? usageRows.find((r) => r.agent === executor && r.account === undefined);
+      return {
+        ...(on ? { account: accountLabel(on.agent, on.id) } : {}),
+        ...(version ? { version } : {}),
+        pc: found.node.name ?? found.node.label,
+        folder: found.repo.path,
+        windows: row?.windows.map(({ label, window }) => ({ label, ...window })) ?? [],
+        ...(row?.unread ? { unread: true as const } : {}),
+      };
+    },
+    // /hooks and /agents: the folder's Claude files on its PC, read by main and masked there.
+    claudeSettings: async () => {
+      const found = findByKey(key);
+      return found ? cockpit.claudeSettings(found.node.id, found.repo.id).catch(() => undefined) : undefined;
+    },
+    // /permissions: main reads the file again before writing it, and says so if it changed meanwhile.
+    editClaudeSettings: async (edit) => {
+      const found = findByKey(key);
+      if (!found) return { ok: false, error: "unreadable" };
+      return cockpit.claudeSettingsEdit(found.node.id, found.repo.id, edit).catch(() => ({ ok: false, error: "write_failed" }) as const);
+    },
+    claudeAgents: async () => {
+      const found = findByKey(key);
+      return found ? cockpit.claudeAgents(found.node.id, found.repo.id).catch(() => undefined) : undefined;
+    },
     // The copy is a conversation of its own already: Claude goes on with it in place ({ own }), not forked again.
     rewind: async (record, uuid) => {
       const found = findByKey(key);
@@ -2354,7 +2562,7 @@ function chatFor(key: string): ChatView {
       void restartPaneSession(found.node.id, found.repo.id, { executor: "claude", resume: { own: id } });
       return true;
     },
-  });
+  }, Object.getOwnPropertyDescriptors(botChatDeps(key))));
   chatViews.set(key, chat);
   // A Claude session, or another PC's Codex: told as its record changes (main's watchChat), instead of waiting for the next read.
   const found = findByKey(key);
@@ -2367,10 +2575,46 @@ function chatFor(key: string): ChatView {
   return chat;
 }
 
+/**
+ * A bot's chat, wherever it shows: its feed lines among the rows (bots-view chatExtras), the other bots in the @ list,
+ * the mention note on a line that @-names one (not on a "/" command), and its name in the field. Read as asked: the
+ * bot list may come after the chat is made.
+ */
+function botChatDeps(key: string): Partial<ChatViewDeps> {
+  if (botOfKey(key) === undefined) return {};
+  const others = () => [...botsByKey.values()].filter((bot) => !bot.helper && botKey(bot) !== key);
+  const name = () => botsByKey.get(key)?.name;
+  return {
+    extras: () => {
+      const bot = botsByKey.get(key);
+      return bot ? chatExtras(bot.id) : [];
+    },
+    mentions: () => others().map((bot) => ({
+      handle: bot.handle, name: bot.name, picture: bot.picture, ...(bot.chief ? { chief: true } : {}), ...(bot.paused ? { paused: true } : {}),
+    })),
+    beforeSend: (text) => (text.startsWith("/") ? text : withMentionNote(text, mentionsIn(text, others()))),
+    // Getters: a rename, or a list read after the chat was made, shows the next time the field or the empty note is drawn.
+    get placeholder() {
+      // The 만들기 도우미 is answered, not given work.
+      if (botsByKey.get(key)?.helper) return t("bots.make.replyPlaceholder");
+      const known = name();
+      return known === undefined ? undefined : t("bots.chat.placeholder", { name: known });
+    },
+    get emptyText() {
+      const known = name();
+      return known === undefined ? undefined : t("bots.chat.empty", { name: known });
+    },
+  };
+}
+
 // The chats on screen, read again; one that read the same is not redrawn (chat-view.ts). A Claude session (another
 // PC's Codex too) is also read as its record changes (onChatRecord): this is the floor for a change the watch missed.
 setInterval(() => {
-  if (document.hidden || terminalPanel.hidden !== false) return;
+  if (document.hidden) return;
+  // The bot page's chat: on screen while the terminals are not.
+  const page = botPageChatKey();
+  if (page !== undefined && !chatDown(page)) void chatViews.get(page)?.refresh();
+  if (terminalPanel.hidden !== false) return;
   // A pane answering in its terminal, its screen read now: the question gone and the keys quiet, it goes back.
   for (const key of [...answeringInTerminal.keys()]) capturePreview(key);
   for (const key of workspace.visibleSessions()) {
@@ -2477,7 +2721,8 @@ function restartForMcp(key: string): void {
 
 cockpit.onChatRecord((key) => {
   const chat = chatViews.get(key);
-  if (!chat || document.hidden || !showsChat(key) || chatDown(key) || !workspace.visibleSessions().has(key)) return;
+  if (!chat || document.hidden || chatDown(key)) return;
+  if (key !== botPageChatKey() && (!showsChat(key) || !workspace.visibleSessions().has(key))) return;
   void chat.refresh();
 });
 
@@ -2519,9 +2764,16 @@ function sendFromChat(key: string, text: string, typing?: () => boolean, enterMs
   return chatLine(left, (entered) => typeLine(text, {
     blocked: () => menuOnScreen(key),
     bracketed: entry.term.modes.bracketedPasteMode,
-    paste: (line) => entry.term.paste(line),
+    // Its words without their Enter yet (and for good, "typed"): the person's draft as far as other typing goes.
+    paste: (line) => {
+      markDraft(key);
+      entry.term.paste(line);
+    },
     enter: () => {
       entry.type("\r");
+      checkDraft(key);
+      // ponytail: an Enter held behind a tmux let-go lands after this mark and reads as a keystroke (the 10-minute wait); fine, it is rare.
+      cockpit.lineSent(key);
       entered(states.get(key)?.kind === "ready" ? "sent" : "notSent");
       setTimeout(() => void chatViews.get(key)?.refresh(), 300);
     },
@@ -2543,7 +2795,12 @@ function stopFromChat(key: string): Promise<"stopped" | "asking" | "idle" | "not
   return chatStop(leaveCopyMode(key), {
     asking: () => menuOnScreen(key),
     working: () => liveLine(screenLines(entry.term).join("\n")) !== undefined,
-    press: (data) => entry.type(data),
+    press: (data) => {
+      // Claude puts lines back in its prompt on a stop: held as a draft until a read finds it empty (restoreStopped clears it).
+      markDraft(key);
+      entry.type(data);
+      checkDraft(key);
+    },
   });
 }
 
@@ -2814,9 +3071,15 @@ function terminalFor(key: string) {
       event.stopPropagation();
     }
   }, { capture: true });
+  // A paste the browser makes itself (its own menu, a middle click): the person's draft too (drafted).
+  element.addEventListener("paste", () => {
+    markDraft(key);
+    checkDraft(key);
+  });
   element.addEventListener("contextmenu", (event) => {
     if (findBar?.contains(event.target as Node)) return;
     event.preventDefault();
+    chatMenu = undefined;
     if (hoveredUrl) menuLinks.set(key, { url: hoveredUrl, event });
     else menuLinks.delete(key);
     cockpit.terminalMenu(key, term.hasSelection(), { ...terminalMenuMore(key), ...(hoveredUrl ? { link: true } : {}) });
@@ -2924,7 +3187,15 @@ function terminalFor(key: string) {
   // Ctrl+V pastes, and the Ctrl+Shift+ variants land on the same branches.
   term.attachCustomKeyEventHandler((event) => {
     // The person at this pane's keys: Lepons' own typing (auto-type.ts) waits them out.
-    if (event.type === "keydown") keyAt.set(key, Date.now());
+    if (event.type === "keydown") {
+      keyAt.set(key, Date.now());
+      // A draft of theirs in the prompt (drafted), never a question's answer (its menu as last read); read again once the keys are quiet.
+      const menu = asksNow(key);
+      if (startsDraft(event, menu)) markDraft(key);
+      // A plain Enter sends the prompt (startsDraft took a modified one): what it held, to know it again while Claude works.
+      else if (event.key === "Enter" && !menu) sentWith.set(key, promptWords(typedRows(term)) ?? "");
+      checkDraft(key);
+    }
     // Typing lets go of a selection left on the screen (a slip, a double click): a later Ctrl+C interrupts, not copies it.
     if (clearsSelection(event) && term.hasSelection()) term.clearSelection();
     // Shift+Enter is a new line in the agent's prompt, not a send. xterm
@@ -3008,12 +3279,18 @@ function terminalFor(key: string) {
   // clipboard: the image goes there as a file and its path is pasted,
   // which the agent reads with its own file tools.
   // Files' paths typed: a session on another PC cannot reach them, so they are copied there first and the copies' paths typed.
+  /** Words pasted or dropped in by the person: their draft (drafted), whichever way they came -- keys, the menu, a drag. */
+  const pasteIn = (text: string) => {
+    markDraft(key);
+    term.paste(text);
+    checkDraft(key);
+  };
   const typeFiles = (paths: string[]) => {
     const found = findByKey(key);
     if (!found || paths.length === 0) return;
-    if (found.node.kind === "local") return term.paste(typedPaths(paths, navigator.platform.startsWith("Win")));
+    if (found.node.kind === "local") return pasteIn(typedPaths(paths, navigator.platform.startsWith("Win")));
     void cockpit.dropFiles(found.node.id, paths).then((result) => {
-      if (result.ok) term.paste(typedPaths(result.paths, false));
+      if (result.ok) pasteIn(typedPaths(result.paths, false));
       else paneNotice(undefined, result.error);
     });
   };
@@ -3025,16 +3302,17 @@ function terminalFor(key: string) {
     if (file) return typeFiles([file]);
     if (text === "" && found && (sessionExecutors.get(key) ?? "shell") !== "shell" && cockpit.clipboardHasImage()) {
       if (found.node.kind === "local") {
+        markDraft(key);
         typeInto(key, "\x1bv");
       } else {
         void cockpit.pasteImage(found.node.id).then((result) => {
-          if (result.ok) term.paste(`${result.path} `);
+          if (result.ok) pasteIn(`${result.path} `);
           else paneNotice(undefined, result.error);
         });
       }
       return;
     }
-    term.paste(text);
+    pasteIn(text);
   };
   // Files from Explorer or Finder: their paths typed, as any terminal does. A
   // session on another PC cannot reach them, so they are copied there first
@@ -3066,7 +3344,7 @@ function terminalFor(key: string) {
     if (!dropped.types.includes("Files")) {
       // A uri-list's lines starting with # are comments.
       const text = dropped.getData("text/plain") || dropped.getData("text/uri-list").split(/\r?\n/).filter((line) => line && !line.startsWith("#")).join(" ");
-      if (text) term.paste(text);
+      if (text) pasteIn(text);
       return term.focus();
     }
     typeFiles([...dropped.files].map((file) => cockpit.pathForFile(file)).filter((path) => path !== ""));
@@ -3143,11 +3421,21 @@ function renderPanes(): void {
 /** The sessions whose chat is on screen, told to main only when they change: it holds a question only for these. */
 let hookViewsSent = "";
 function sendHookViews(): void {
-  const now = chatViewsNow(workspace.visibleSessions(), showsChat, document.hidden || !document.hasFocus());
-  const text = JSON.stringify(now);
+  // The bot page's chat counts as on screen, whatever the chat view setting says: that page has no terminal to answer in.
+  const page = botPageChatKey();
+  const shown = page === undefined ? workspace.visibleSessions() : [...workspace.visibleSessions(), page];
+  // A question the person has begun to answer here (a step of its set, a box, words) stays held with the window away.
+  const answering = (key: string) => answeringHere(key, hookList, hookSteps, chatViews.get(key));
+  const chat = (key: string) => key === page || showsChat(key);
+  const now = chatViewsNow(shown, chat, document.hidden || !document.hasFocus(), answering);
+  const busy = now.filter(answering);
+  // Every session with its chat on in a pane, shown or not: with a phone that answers held questions, main keeps those.
+  const tabbed = workspace.leaves().flatMap((leaf) => leaf.tabs.flatMap((tab) => (tab.kind === "session" ? [tab.key] : [])));
+  const open = chatViewsNow(new Set(page === undefined ? tabbed : [...tabbed, page]), chat, false);
+  const text = JSON.stringify([now, busy, open]);
   if (text === hookViewsSent) return;
   hookViewsSent = text;
-  cockpit.hookViews(now);
+  cockpit.hookViews(now, busy, open);
 }
 for (const [target, name] of [[document, "visibilitychange"], [window, "focus"], [window, "blur"]] as const) target.addEventListener(name, sendHookViews);
 
@@ -3370,6 +3658,8 @@ function cellRange(row: IBufferLine | undefined, y: number): (index: number, len
   });
 }
 
+/** The bots by their session key: a tab shows the name (the key holds only the slug), and reopening one knows its AI. */
+const botsByKey = new Map<string, BotRow>();
 function findByKey(key: string): { node: NodeConfig; repo: NodeConfig["repos"][number]; terminal: boolean; bot?: string } | undefined {
   const bot = botOfKey(key);
   for (const node of nodes) {
@@ -3379,7 +3669,11 @@ function findByKey(key: string): { node: NodeConfig; repo: NodeConfig["repos"][n
       if (sessionKey(node.id, repo.id, true) === key) return { node, repo, terminal: true };
     }
   }
-  return undefined;
+  // The default 총괄's folder is Lepons' own, never in node.repos: its session is found by its bot.
+  const chief = botsByKey.get(key);
+  const node = chief?.repoId === CHIEF_REPO ? nodes.find((each) => each.id === chief.nodeId) : undefined;
+  const repo = chief && botRepo<NodeConfig["repos"][number]>([], chief);
+  return node && repo ? { node, repo, terminal: false, bot: chief!.slug } : undefined;
 }
 
 /**
@@ -3452,43 +3746,6 @@ function makeResizeHandle(split: PaneSplit, index: number): HTMLElement {
   handle.addEventListener("pointerup", end);
   handle.addEventListener("pointercancel", end);
   return handle;
-}
-
-/**
- * Which way a split goes, drawn rather than lettered: the pane as an outline,
- * the cut as a line, and the half the new pane will take filled in. The
- * glyphs this replaces were both squares half-filled top-to-bottom -- "split
- * right" included -- so neither said which way it would cut.
- */
-function splitIcon(direction: "row" | "column"): SVGSVGElement {
-  const svg = document.createElementNS(svgNS, "svg");
-  svg.setAttribute("viewBox", "0 0 16 16");
-  svg.setAttribute("width", "15");
-  svg.setAttribute("height", "15");
-  svg.setAttribute("aria-hidden", "true");
-  svg.classList.add("splitIcon");
-  const part = (tag: string, attributes: Record<string, string>): void => {
-    const shape = document.createElementNS(svgNS, tag);
-    for (const [name, value] of Object.entries(attributes)) shape.setAttribute(name, value);
-    svg.append(shape);
-  };
-  part("path", {
-    d: direction === "row"
-      ? "M8 2.5H13a1.5 1.5 0 0 1 1.5 1.5V12a1.5 1.5 0 0 1-1.5 1.5H8Z"
-      : "M1.5 8H14.5V12a1.5 1.5 0 0 1-1.5 1.5H3a1.5 1.5 0 0 1-1.5-1.5Z",
-    fill: "currentColor",
-    opacity: ".5",
-  });
-  part("rect", {
-    x: "1.5", y: "2.5", width: "13", height: "11", rx: "1.5",
-    fill: "none", stroke: "currentColor", "stroke-width": "1.3",
-  });
-  part("path", {
-    d: direction === "row" ? "M8 2.5V13.5" : "M1.5 8H14.5",
-    stroke: "currentColor",
-    "stroke-width": "1.3",
-  });
-  return svg;
 }
 
 function renderPaneNode(node: PaneNode, multiPane: boolean): HTMLElement {
@@ -3679,7 +3936,8 @@ function renderPaneNode(node: PaneNode, multiPane: boolean): HTMLElement {
   close.className = "paneBtn";
   close.textContent = "×";
   close.title = t("pane.close");
-  close.hidden = workspace.tree.kind === "leaf" && node.tabs.length === 0;
+  // An empty pane that would not close: the last one, or a grid's cell (it stays, to keep the grid).
+  close.hidden = (workspace.tree.kind === "leaf" || workspace.isGrid()) && node.tabs.length === 0;
   close.addEventListener("click", async (event) => {
     event.stopPropagation();
     // Every unsaved file asked about first; sessions keep running in the rail.
@@ -3724,11 +3982,15 @@ function renderPaneNode(node: PaneNode, multiPane: boolean): HTMLElement {
     // tree, and with no terminal here no keystroke can reach one unseen.
   } else if (key) {
     const view = terminalFor(key);
-    view.element.style.position = "relative";
-    view.element.style.left = "";
-    view.element.style.top = "";
+    // Open on the bot page's 대화 tab: the page holds its chat (or a chatless AI's terminal), and the pane says so.
+    const onPage = key === botPageChatKey();
     const note = sessionNotes.get(key);
-    slot.append(view.element);
+    if (!onPage || chatCapable(key)) {
+      view.element.style.position = "relative";
+      view.element.style.left = "";
+      view.element.style.top = "";
+      slot.append(view.element);
+    }
     // Over a session that is not running, the note is the pane: centred, as
     // the empty pane is. Over a running one (the install terminal) it is a
     // line on top, so the output stays readable.
@@ -3745,11 +4007,7 @@ function renderPaneNode(node: PaneNode, multiPane: boolean): HTMLElement {
     if (answeringInTerminal.has(key)) {
       const bar = document.createElement("div");
       bar.className = "note paneNotice sessionNote";
-      bar.append(t(answeringInTerminal.get(key)?.screen ? "chat.screenHere" : "chat.answeringHere"), ...noteButtons([[t("chat.backToChat"), () => {
-        answeringInTerminal.delete(key);
-        renderPanes();
-        chatViews.get(key)?.focus();
-      }]], false));
+      bar.append(t(answeringInTerminal.get(key)?.screen ? "chat.screenHere" : "chat.answeringHere"), ...noteButtons([[t("chat.backToChat"), () => void leaveForChat(key)]], false));
       slot.classList.add("noted");
       slot.prepend(bar);
     }
@@ -3764,9 +4022,15 @@ function renderPaneNode(node: PaneNode, multiPane: boolean): HTMLElement {
     }
     // The chat goes over the terminal, which stays laid out at its size underneath (never display:none: a terminal
     // measured at nothing resizes the session, and the phone reads its menus off that screen).
-    const chatting = showsChat(key);
-    view.element.inert = chatting;
-    if (chatting) {
+    const chatting = !onPage && showsChat(key);
+    if (view.element.parentElement === slot) view.element.inert = chatting || onPage;
+    if (onPage) {
+      const cover = document.createElement("div");
+      cover.className = "chatCover";
+      cover.append(paneMessage(t("bots.onPage"), [], false));
+      if (view.element.parentElement === slot) view.element.before(cover);
+      else slot.append(cover);
+    } else if (chatting) {
       const cover = document.createElement("div");
       cover.className = "chatCover";
       // The notes stay readable over the chat; a hidden copy keeps their room above the terminal, so its size holds.
@@ -3968,6 +4232,8 @@ function startTabDrag(from: PaneLeaf, index: number, down: PointerEvent): void {
   const tab = from.tabs[index]!;
   const project = from.project!;
   let target: { leaf: PaneLeaf; zone: Zone } | null = null;
+  // A grid keeps its shape: its edges take a tab as its middle does.
+  const grid = workspace.isGrid();
   /** Over its own pane's tab strip: the place among its tabs it would go, before the tab at this index. */
   let reorderAt: number | null = null;
   const clearMarks = () => {
@@ -4002,13 +4268,14 @@ function startTabDrag(from: PaneLeaf, index: number, down: PointerEvent): void {
     for (const shell of paneShells()) {
       const rect = shell.getBoundingClientRect();
       const strip = shell.querySelector(".paneTabs")!.getBoundingClientRect().bottom;
-      const zone = dropZone(rect, event.clientX, event.clientY, strip);
+      const edge = dropZone(rect, event.clientX, event.clientY, strip);
+      const zone = grid && edge ? "center" : edge;
       const leaf = workspace.leaf(shell.dataset.paneId!)!;
       const allowed = zone !== null && dropAllowed(leafView(leaf), zone, project, leafView(from), MAX_TABS,
         zone === "center" || splitBlocked(leaf.id, zone === "right" ? "row" : "column") === null);
       shell.dataset.zone = zone && allowed ? zone : "";
       // A lit pane refusing the middle is full: say so there, and clear it once the pointer leaves the middle.
-      if (shell.classList.contains("dropOk")) shell.dataset.denied = zone === "center" && !allowed ? t("tabs.full") : "";
+      if (shell.classList.contains("dropOk")) shell.dataset.denied = zone === "center" && !allowed ? t(grid ? "tabs.fullGrid" : "tabs.full") : "";
       if (zone && allowed) target = { leaf, zone };
     }
   }, () => {
@@ -4033,6 +4300,8 @@ function startTabDrag(from: PaneLeaf, index: number, down: PointerEvent): void {
 function startPaneDrag(paneId: string, down: PointerEvent): void {
   let target: { id: string; zone: Zone } | null = null;
   const room = (id: string, direction: Direction) => splitBlocked(id, direction, paneId) === null;
+  // A grid keeps its shape: dropped on an edge, the pane changes places as on the middle (an empty cell too).
+  const grid = workspace.isGrid();
   trackDrag(down, () => {
     for (const shell of paneShells()) {
       shell.classList.toggle("dropOk", shell.dataset.paneId !== paneId);
@@ -4043,7 +4312,8 @@ function startPaneDrag(paneId: string, down: PointerEvent): void {
     for (const shell of paneShells()) {
       const id = shell.dataset.paneId!;
       const strip = shell.querySelector(".paneTabs")!.getBoundingClientRect().bottom;
-      const zone = id === paneId ? null : dropZone(shell.getBoundingClientRect(), event.clientX, event.clientY, strip);
+      const edge = id === paneId ? null : dropZone(shell.getBoundingClientRect(), event.clientX, event.clientY, strip);
+      const zone = grid && edge ? "center" : edge;
       const allowed = zone !== null && workspace.paneDropAllowed(paneId, id, zone, room);
       shell.dataset.zone = allowed ? zone : "";
       shell.dataset.denied = zone && zone !== "center" && !room(id, zone === "right" ? "row" : "column") ? t("pane.splitNarrow") : "";
@@ -4105,8 +4375,12 @@ function projectTarget(event: DragEvent): { paneId: string; zone: ProjectZone } 
   return null;
 }
 
+/** Workspace.landing; in a grid an edge counts as the middle, and where that has no room an empty cell takes it. */
 function projectLanding(key: string, paneId: string, zone: ProjectZone): Landing | null {
-  return workspace.landing(projectOf(key), { kind: "session", key }, paneId, zone, (id, direction) => splitBlocked(id, direction) === null, autoSplitWay);
+  const grid = workspace.isGrid();
+  const landing = workspace.landing(projectOf(key), { kind: "session", key }, paneId, grid ? "center" : zone, (id, direction) => splitBlocked(id, direction) === null, autoSplitWay);
+  const empty = grid ? workspace.leaves().find((leaf) => leaf.project === null) : undefined;
+  return landing ?? (empty ? { pane: empty.id } : null);
 }
 
 // Both: an update that enters a new element fires only dragenter, and a drop then would be refused.
@@ -4118,7 +4392,8 @@ for (const type of ["dragenter", "dragover"] as const) {
     if (!target) return markProjectDrop(null);
     event.preventDefault();
     const landing = projectLanding(sessionKey(project.nodeId, project.repoId), target.paneId, target.zone);
-    markProjectDrop(landing, landing ? undefined : target.paneId);
+    // A full grid that can grow takes it in a cell not there yet (dropProject): nothing lights, nothing is refused.
+    markProjectDrop(landing, landing || grownGrid() ? undefined : target.paneId);
   });
 }
 terminalPanel.addEventListener("dragleave", (event) => {
@@ -4230,6 +4505,8 @@ function paneShell(paneId: string): HTMLElement | null {
  * that pane takes the new place: the count stays, so the cap is not in the way.
  */
 function splitBlocked(paneId: string, direction: Direction, moving?: string): string | null {
+  // A grid picked with 칸 배치 keeps its shape: it grows a cell instead (growGrid), and a drop at an edge lands in the middle.
+  if (workspace.isGrid()) return "pane.noRoom";
   if (!moving && workspace.leaves().length >= MAX_PANES) return "pane.splitMax";
   // Splitting the way its split already runs adds an equal sibling there
   // (three side by side, not a half and two quarters), so measure that split.
@@ -4242,20 +4519,16 @@ function splitBlocked(paneId: string, direction: Direction, moving?: string): st
 }
 
 /**
- * Dims the split buttons that would leave a pane too small, and marks the
- * panes already smaller than that -- a shrunk window or a layout restored on
- * a smaller screen keeps every pane; the operator decides which to close.
+ * Marks the panes already smaller than a usable terminal -- a shrunk window or
+ * a layout restored on a smaller screen keeps every pane; the operator decides
+ * which to close. Over the map, guide or workflow there are no panes to lay out.
  */
 function updateSplitLimits(): void {
-  // The top bar's two act on the focused pane; over the map, guide or
-  // workflow there is no pane on screen to split.
-  for (const button of [splitRightButton, splitDownButton]) {
-    const direction = button.dataset.direction as "row" | "column";
-    const away = terminalPanel.hidden !== false;
-    const blocked = away ? null : splitBlocked(workspace.focused, direction);
-    button.disabled = away || blocked !== null;
-    button.title = t(blocked ?? (direction === "row" ? "pane.splitRight" : "pane.splitDown"));
-  }
+  paneLayoutButton.disabled = terminalPanel.hidden !== false;
+  paneLayoutButton.title = t("pane.layout");
+  if (paneLayoutButton.disabled) closeLayoutPicker(false);
+  // Sessions opening or closing under an open board change what it can pick.
+  else if (!layoutPicker.hidden) markLayoutCells();
   const cell = cellSize();
   for (const shell of terminalPanel.querySelectorAll<HTMLElement>(".paneLeaf")) {
     const { width, height } = shell.getBoundingClientRect();
@@ -4276,18 +4549,44 @@ function autoSplitWay(paneId: string): Direction | null {
   return order.find((direction) => splitBlocked(paneId, direction) === null) ?? null;
 }
 
-/** Splits a pane; false when it is too small or the cap is reached. */
-function splitPane(paneId: string, direction: Direction): boolean {
-  if (splitBlocked(paneId, direction)) return false;
-  workspace.split(paneId, direction);
-  renderPanes();
-  renderRail();
-  return true;
+/** The panes' area in px; behind another view, with nothing to measure, the window stands in for it. */
+function layoutArea(): { width: number; height: number } {
+  const rect = terminalPanel.getBoundingClientRect();
+  return rect.width ? rect : { width: innerWidth, height: innerHeight };
 }
 
-/** Puts a tab in its project's pane (see Workspace.placeTab). False, with a toast, when there is no room. Does not render. */
+/** Why cols × rows cannot be laid out now (grid.ts gridBlocked), as the line to show; null when it can. */
+function layoutBlocked(cols: number, rows: number): string | null {
+  const { width, height } = layoutArea();
+  const cell = cellSize();
+  const open = workspace.leaves().filter((leaf) => leaf.tabs.length > 0).length;
+  const why = gridBlocked(cols, rows, open, width, height, cell.width, cell.height);
+  return why === null ? null : typeof why === "string" ? t(why) : t("pane.layoutClose", { n: why.close });
+}
+
+/** The picked grid one step bigger that still fits (grid.ts nextGrid); null when there is no grid or no room to grow. */
+function grownGrid(): { cols: number; rows: number } | null {
+  const grid = workspace.isGrid() ? gridOf(workspace.tree) : null;
+  if (!grid) return null;
+  const { width, height } = layoutArea();
+  return nextGrid(grid.cols, grid.rows, width / grid.cols, height / grid.rows, (cols, rows) => layoutBlocked(cols, rows) === null);
+}
+
+/**
+ * A grid with no cell to spare grows one (grownGrid), where a split layout would split. False when it cannot; then
+ * nothing has changed. Does not render: every caller goes on to fill the new cell and renders then.
+ */
+function growGrid(): boolean {
+  const next = grownGrid();
+  return next !== null && workspace.applyGrid(next.cols, next.rows);
+}
+
+/**
+ * Puts a tab in its project's pane (see Workspace.placeTab); in a grid with no cell to spare, in one it grows.
+ * False, with a toast, when there is no room. Does not render.
+ */
 function placeTab(project: string, tab: PaneTab): boolean {
-  const placed = workspace.placeTab(project, tab, autoSplitWay);
+  const placed = workspace.placeTab(project, tab, autoSplitWay) || (growGrid() && workspace.placeTab(project, tab, autoSplitWay));
   if (!placed) showToast(t("pane.noRoom"), 4000);
   return placed;
 }
@@ -4401,8 +4700,6 @@ function forgetSessions(matches: (key: string) => boolean): void {
   const focused = workspace.focusedLeaf();
   if (next && focused?.tabs.length === 0) void activate(next.nodeId, next.repoId);
 }
-
-const svgNS = "http://www.w3.org/2000/svg";
 
 /**
  * Transcripts are read only while the workflow map is on screen. A view
@@ -5413,11 +5710,11 @@ const sessionRunning = (key: string) => {
  */
 async function dropProject(nodeId: string, repoId: string, paneId: string, zone: ProjectZone): Promise<void> {
   const key = sessionKey(nodeId, repoId);
-  if (!projectLanding(key, paneId, zone)) return showToast(t(noRoomReason(paneId)), 4000);
+  if (!projectLanding(key, paneId, zone) && !grownGrid()) return showToast(t(noRoomReason(paneId)), 4000);
   const executor = sessionRunning(key) ? undefined : await chooseExecutor(nodeId, repoId);
   if (!executor && !sessionRunning(key)) return;
-  // Asked again: the panes can change behind the question.
-  const landing = projectLanding(key, paneId, zone);
+  // Asked again: the panes can change behind the question. A full grid grows a cell for it.
+  const landing = projectLanding(key, paneId, zone) ?? (growGrid() ? projectLanding(key, paneId, zone) : null);
   if (!landing) return showToast(t(noRoomReason(paneId)), 4000);
   workspace.openAt(projectOf(key), { kind: "session", key }, landing);
   await showPlaced(nodeId, repoId, false, () => executor);
@@ -5435,9 +5732,18 @@ async function showPlaced(nodeId: string, repoId: string | null, terminal: boole
   if (terminalPanel.hidden === false) view.fit.fit();
 
   renderRail();
+  await openPlaced(nodeId, repoId, terminal, ask, true, firstPrompt, bot);
+}
 
+/**
+ * Opens a session, its terminal made (terminalFor), with what `ask` says, unless it is running. `focus`: its terminal
+ * takes the keys; never from the bot page, whose terminal is parked off screen.
+ */
+async function openPlaced(nodeId: string, repoId: string | null, terminal: boolean, ask: () => Executor | undefined | Promise<Executor | undefined>, focus: boolean, firstPrompt?: string, bot?: string): Promise<void> {
+  const key = sessionKey(nodeId, repoId, terminal, bot);
+  const view = terminalFor(key);
   if (sessionRunning(key)) {
-    view.term.focus();
+    if (focus) view.term.focus();
     return;
   }
   const executor = await ask();
@@ -5454,7 +5760,7 @@ async function showPlaced(nodeId: string, repoId: string | null, terminal: boole
   const opened = await cockpit.openSession(nodeId, repoId, view.term.cols, view.term.rows, executor, resume, bot === undefined ? bypassChosen() : true, terminal, firstPrompt, bot);
   states.set(key, opened);
   renderRail();
-  if (opened.kind === "ready") view.term.focus();
+  if (opened.kind === "ready" && focus) view.term.focus();
   await afterOpen([{ key, opened, executor }]);
 }
 
@@ -5858,7 +6164,7 @@ function showToast(text: string, ms = 8000, action?: { label: string; run(): voi
 
 // --- views --------------------------------------------------------------
 
-type View = "terminal" | "map" | "guide" | "workflow" | "automation";
+type View = "terminal" | "map" | "guide" | "workflow" | "automation" | "bots";
 
 /** When the workflow map was last closed: a session with steps since then is "New" on it. */
 let workflowSeenAt = Date.now();
@@ -5927,7 +6233,7 @@ function workflowMapInput(): MapInput {
       const why = (run: BotRun) => (run.reason && (run.state === "skipped" || run.state === "failed") ? skipText(run.reason) : undefined);
       const run = (each: BotRun) => ({ at: Date.parse(each.startedAt), state: each.state, ...(why(each) ? { why: why(each)! } : {}) });
       return {
-        id: bot.id, folder: sessionKey(bot.nodeId, bot.repoId), name: bot.name, session: key, ai: agents[bot.executor]?.label ?? bot.executor,
+        id: bot.id, folder: sessionKey(bot.nodeId, bot.repoId), name: bot.name, session: key, ai: keyAiLabel(bot, llmSaved.keys, llmSaved.llms) ?? agents[bot.executor]?.label ?? bot.executor,
         ...(bot.paused ? { paused: true } : {}), ...(bot.nextRun ? { next: Date.parse(bot.nextRun) } : {}), ...(bot.last ? { last: run(bot.last) } : {}),
         ...(bot.missed ? { missed: bot.missed.count } : {}),
         runs: (bot.runs ?? []).map((each) => ({ ...run(each), ...(job(each.jobId) ? { job: job(each.jobId)! } : {}) })),
@@ -5946,9 +6252,9 @@ const workflowMap = createWorkflowMap(workflowHost, el<HTMLButtonElement>("waiti
     if (found) void activate(found.node.id, found.repo.id, found.terminal, found.bot);
   },
   openBot(id) {
-    openBotPage(id);
-    if (activeView !== "automation") beforeAutomation = activeView;
-    showView("automation");
+    openBot(id);
+    if (activeView !== "bots") beforeBots = activeView;
+    showView("bots");
   },
   question: questionOf,
   history: (key) => {
@@ -5971,24 +6277,39 @@ window.addEventListener("keydown", (event) => {
   // Not while an IME is composing: its Esc cancels the composition, not the view. Nor
   // while typing in a field (a bot's form), where Esc is the field's.
   const typing = (event.target as Element | null)?.closest?.("input, textarea:not(.xterm-helper-textarea), [contenteditable]:not([contenteditable=false])");
-  const back = event.key === "Escape" && ["workflow", "automation", "map"].includes(activeView) && !typing && !event.isComposing && event.keyCode !== 229;
+  const back = event.key === "Escape" && ["workflow", "automation", "bots", "map"].includes(activeView) && !typing && !event.isComposing && event.keyCode !== 229;
   if ((!toggle && !back) || document.querySelector("dialog[open]")) return;
+  // Inside a chat (the bot page's), its own menus and popups take Esc first: the view steps back only for an Esc
+  // that none of them took (stopped or prevented), heard as it comes back up to the window. The same for the
+  // terminal of a bot with no chat (OpenCode): its Esc is the program's.
+  if (back && (event.target as Element | null)?.closest?.(".chatView, .botChatFrame .xterm")) {
+    window.addEventListener("keydown", (again) => {
+      if (again === event && !event.defaultPrevented) viewKey(false, true);
+    }, { once: true });
+    return;
+  }
   event.preventDefault();
   event.stopPropagation();
-  // Esc steps back inside the view first (the map's list, focus, panel; a bot's page); then it
-  // leaves as the view's own button would. The share map has none: it goes to the terminals.
-  if (back && (activeView === "workflow" ? workflowMap.escape() : activeView === "automation" && automationEscape())) return;
-  if (back && activeView === "map") backToTerminal();
-  else el<HTMLButtonElement>(back && activeView === "automation" ? "openBots" : "openWorkflow").click();
+  viewKey(toggle, back);
 }, true);
 
+/** Ctrl+Shift+M, or Esc on a view: Esc steps back inside the view first, then leaves it as the view's own button would. */
+function viewKey(toggle: boolean, back: boolean): void {
+  // The map's list, focus, panel; a bot's page. The share map has no button: it goes to the terminals.
+  if (back && (activeView === "workflow" ? workflowMap.escape() : activeView === "automation" ? automationEscape() : activeView === "bots" && botsEscape())) return;
+  if (back && activeView === "map") backToTerminal();
+  else el<HTMLButtonElement>(back && activeView === "automation" ? "openSchedules" : back && activeView === "bots" ? "openBots" : "openWorkflow").click();
+}
+
 function showView(view: View): void {
+  const leavingBots = activeView === "bots" && view !== "bots";
   terminalPanel.hidden = view !== "terminal";
   mapHost.hidden = view !== "map";
   guideHost.hidden = view !== "guide";
   if (activeView === "workflow" && view !== "workflow") workflowSeenAt = Date.now();
   workflowHost.hidden = view !== "workflow";
   automationHost.hidden = view !== "automation";
+  botsHost.hidden = view !== "bots";
   updateSplitLimits();
   // Files open in panes stay open across views, as terminals do: their
   // overlays hide with the terminal panel (CSS) and only need lining up
@@ -5996,8 +6317,10 @@ function showView(view: View): void {
   if (view === "terminal") positionFileOverlays();
   el<HTMLButtonElement>("openMap").classList.toggle("on", view === "map");
   el<HTMLButtonElement>("openWorkflow").classList.toggle("on", view === "workflow");
-  el<HTMLButtonElement>("openBots").classList.toggle("on", view === "automation");
+  el<HTMLButtonElement>("openBots").classList.toggle("on", view === "bots");
+  el<HTMLButtonElement>("openSchedules").classList.toggle("on", view === "automation");
   activeView = view;
+  fitRail();
   zoomBar.hidden = view !== "map";
   el<HTMLButtonElement>("viewBack").hidden = view === "terminal";
   showZoom();
@@ -6006,6 +6329,10 @@ function showView(view: View): void {
   // One round of reads on opening; the timer keeps them fresh while it stays open.
   if (view === "workflow") void refreshWorkflowGraphData(nodes);
   if (view === "automation") showAutomation();
+  else hideTodayTip();
+  // Off the bot page: a chat or terminal it held goes back to its pane.
+  if (view === "bots") showBots();
+  else if (leavingBots) renderPanes();
 }
 
 /** Which view is on screen. */
@@ -6150,9 +6477,12 @@ el<HTMLButtonElement>("openWorkflow").addEventListener("click", () => {
   // so the way back is the same button rather than a hunt for the view you
   // came from. Terminals were only hidden, so they come back as they were.
   if (activeView === "workflow") {
-    if (beforeWorkflow === "map") el<HTMLButtonElement>("openMap").click();
-    else if (beforeWorkflow === "guide") void openGuide();
-    else if (beforeWorkflow === "automation") showView("automation");
+    // Spent once used: two views that came from each other would otherwise send Esc back and forth forever.
+    const back = beforeWorkflow;
+    beforeWorkflow = "terminal";
+    if (back === "map") el<HTMLButtonElement>("openMap").click();
+    else if (back === "guide") void openGuide();
+    else if (back === "automation" || back === "bots") showView(back);
     else {
       showView("terminal");
       refitVisiblePanes();
@@ -6174,6 +6504,7 @@ const afterRailResize = (): void => {
   if (mapHost.hidden === false) void refreshMap();
 };
 const setRailCollapsed = (collapsed: boolean): void => {
+  delete document.body.dataset.railWas; // the person's own choice: the bot page does not put it back later
   document.body.classList.toggle("railCollapsed", collapsed);
   railToggle.textContent = collapsed ? "»" : "«";
   localStorage.setItem("railCollapsed", collapsed ? "1" : "0");
@@ -6184,6 +6515,17 @@ railToggle.addEventListener("click", () => {
 });
 // Kept across restarts, like its width below.
 if (localStorage.getItem("railCollapsed") === "1") setRailCollapsed(true);
+/** The bot page in a narrow window folds the rail to its icons while it is shown (not kept), then puts it back as it was. */
+function fitRail(): void {
+  const fold = activeView === "bots" && matchMedia("(max-width: 1180px)").matches;
+  const was = document.body.dataset.railWas;
+  if (fold === (was !== undefined)) return;
+  if (fold) document.body.dataset.railWas = String(document.body.classList.contains("railCollapsed"));
+  else delete document.body.dataset.railWas;
+  document.body.classList.toggle("railCollapsed", fold || was === "true");
+  el("railToggle").textContent = document.body.classList.contains("railCollapsed") ? "»" : "«";
+}
+matchMedia("(max-width: 1180px)").addEventListener("change", fitRail);
 railAside.addEventListener("transitionend", (event) => {
   if (event.propertyName === "width") afterRailResize();
 });
@@ -6339,14 +6681,17 @@ function liveSessions(): string[] {
  */
 const broadcastDialog = el<HTMLDialogElement>("broadcastDialog");
 const broadcastText = el<HTMLTextAreaElement>("broadcastText");
-/** Where a second press on the 봇 button goes back to. */
+/** Where a second press on the 예약 button goes back to. */
 let beforeAutomation: View = "terminal";
-// The 자동화 view, a toggle like the workflow button: bots, every PC's timetable jobs, Claude routines.
-el<HTMLButtonElement>("openBots").addEventListener("click", () => {
+// The 예약 작업 view, a toggle like the workflow button: bots, every PC's timetable jobs, Claude routines.
+el<HTMLButtonElement>("openSchedules").addEventListener("click", () => {
   if (activeView === "automation") {
-    if (beforeAutomation === "map") el<HTMLButtonElement>("openMap").click();
-    else if (beforeAutomation === "guide") void openGuide();
-    else if (beforeAutomation === "workflow") el<HTMLButtonElement>("openWorkflow").click();
+    const back = beforeAutomation;
+    beforeAutomation = "terminal";
+    if (back === "map") el<HTMLButtonElement>("openMap").click();
+    else if (back === "guide") void openGuide();
+    else if (back === "workflow") el<HTMLButtonElement>("openWorkflow").click();
+    else if (back === "bots") showView("bots");
     else {
       showView("terminal");
       refitVisiblePanes();
@@ -6356,29 +6701,124 @@ el<HTMLButtonElement>("openBots").addEventListener("click", () => {
   beforeAutomation = activeView;
   showView("automation");
 });
-/** The bots by their session key: a tab shows the name (the key holds only the slug), and reopening one knows its AI. */
-const botsByKey = new Map<string, BotRow>();
+/** Where a second press on the 봇 button goes back to. */
+let beforeBots: View = "terminal";
+// The 봇 view, the same kind of toggle.
+el<HTMLButtonElement>("openBots").addEventListener("click", () => {
+  if (activeView === "bots") {
+    const back = beforeBots;
+    beforeBots = "terminal";
+    if (back === "map") el<HTMLButtonElement>("openMap").click();
+    else if (back === "guide") void openGuide();
+    else if (back === "workflow") el<HTMLButtonElement>("openWorkflow").click();
+    else if (back === "automation") showView("automation");
+    else {
+      showView("terminal");
+      refitVisiblePanes();
+    }
+    return;
+  }
+  beforeBots = activeView;
+  showView("bots");
+});
 function botsChanged(bots: BotRow[]): void {
   const names = (map: Map<string, BotRow>) => JSON.stringify([...map].map(([key, bot]) => [key, bot.name]));
   const before = names(botsByKey);
   botsByKey.clear();
-  for (const bot of bots) botsByKey.set(sessionKey(bot.nodeId, bot.repoId, false, bot.name), bot);
+  for (const bot of bots) botsByKey.set(botKey(bot), bot);
   if (names(botsByKey) !== before) renderPanes();
+  // A card whose bot was unknown when the feed arrived shows now.
+  for (const view of chatViews.values()) view.showAsk();
 }
 /** A bot's own session as a tab of its folder's pane, opened if it is not running. */
-const goToBot = (bot: BotRow) => void activate(bot.nodeId, bot.repoId, false, bot.name);
+const goToBot = (bot: BotRow) => void activate(bot.nodeId, bot.repoId, false, bot.slug);
+/**
+ * A bot's session for its page, opened without a tab if it is not running. An edit waiting (`retired`) starts it again,
+ * but only while nothing would be lost (no turn at work, no words in the composer) or with `restart`; else `held`.
+ * Once it is up again, main clears `retired`, so the next open (in this window or after a relaunch) does not restart it.
+ */
+async function openBotChat(bot: BotRow, firstPrompt?: string, restart?: true): Promise<{ chat: ChatView; held?: true } | { terminal: HTMLElement } | { error: string }> {
+  const key = botKey(bot);
+  terminalFor(key);
+  const edit = bot.retired;
+  const busy = sessionRunning(key) && (sessionStatus(states.get(key), activityOf(key)) === "working" || chatViews.get(key)?.hasDraft() === true);
+  let held = false;
+  if (edit !== undefined && (restart || !busy)) {
+    // Taken off the list's copy at once (the bot page's and botsByKey's are this object): an open meanwhile, or a
+    // redraw before the list is read again, must not start it a second time. Put back if it did not come up.
+    delete bot.retired;
+    await restartPaneSession(bot.nodeId, bot.repoId, { executor: bot.executor, resume: false, bot: bot.slug, background: true, ...(firstPrompt === undefined ? {} : { firstPrompt }) });
+    if (states.get(key)?.kind === "ready") await cockpit.botRetiredDone(bot.id, edit).catch(() => undefined);
+    else bot.retired = edit;
+  } else {
+    held = edit !== undefined;
+    await openPlaced(bot.nodeId, bot.repoId, false, () => bot.executor, false, firstPrompt, bot.slug);
+  }
+  sendHookViews();
+  const state = states.get(key);
+  if (state?.kind === "closed") return { error: reasonText(state.reason) };
+  if (!chatAgent(bot.executor)) return { terminal: pageFitted(key) };
+  return { chat: chatFor(key), ...(held ? { held: true as const } : {}) };
+}
+/** Terminals the bot page has fitted as it resizes. */
+const pageFits = new WeakSet<HTMLElement>();
+/**
+ * A chatless bot's terminal on its page, fitted to the page's frame while it shows there (never while hidden or parked:
+ * fit() measures nonsense there, see refitVisiblePanes). A pane that takes it back fits it again as panes are.
+ */
+function pageFitted(key: string): HTMLElement {
+  const view = terminalFor(key);
+  const fit = () => {
+    if (botPageChatKey() === key && view.element.offsetWidth && view.element.closest("#botsBody")) view.fit.fit();
+  };
+  if (!pageFits.has(view.element)) {
+    pageFits.add(view.element);
+    new ResizeObserver(fit).observe(view.element);
+  }
+  // Once the page has put it in its frame, whatever size it came at.
+  requestAnimationFrame(fit);
+  return view.element;
+}
+/** Every PC, this PC first, with its folders: what the 예약 작업 and 봇 views offer to pick from. */
+const viewPcs = () => [...nodes].sort((a, b) => Number(b.kind === "local") - Number(a.kind === "local")).map((node) => ({
+  nodeId: node.id, label: machineLabel(node), live: node.kind === "local" || pcStateOf(node) === "live", ...(node.kind === "local" ? { local: true as const } : {}),
+  folders: node.repos.map((repo) => ({ id: repo.id, label: repo.label, path: repo.path })),
+}));
+/** A file of a folder (another PC's too) in the file view, as the 예약 view's and a bot's 파일로 열기 open it. */
+const openFolderFile = (nodeId: string, repoId: string, path: string) => {
+  const node = nodes.find((each) => each.id === nodeId);
+  const repo = node?.repos.find((each) => each.id === repoId);
+  if (node) openFileInPane(node, path, path.slice(path.lastIndexOf("/") + 1), repo);
+};
+setOpenProfile((bot) => openFolderFile(bot.nodeId, bot.repoId, botProfilePath(bot.folder, bot.slug)));
 initAutomation(automationHost, {
-  pcs: () => [...nodes].sort((a, b) => Number(b.kind === "local") - Number(a.kind === "local")).map((node) => ({
-    nodeId: node.id, label: machineLabel(node), live: node.kind === "local" || pcStateOf(node) === "live", ...(node.kind === "local" ? { local: true } : {}),
-    folders: node.repos.map((repo) => ({ id: repo.id, label: repo.label, path: repo.path })),
-  })),
+  pcs: viewPcs,
   lamp: statusLamp,
-  openFile: (nodeId, repoId, path) => {
-    const node = nodes.find((each) => each.id === nodeId);
-    const repo = node?.repos.find((each) => each.id === repoId);
-    if (node) openFileInPane(node, path, path.slice(path.lastIndexOf("/") + 1), repo);
+  openFile: openFolderFile,
+  goToBot: (bot) => {
+    openBot(bot.id, "settings");
+    if (activeView !== "bots") beforeBots = activeView;
+    showView("bots");
   },
+  botsChanged,
+});
+initBots(botsHost, {
+  pcs: viewPcs,
+  lamp: statusLamp,
+  mood: (key) => sessionStatus(states.get(key), activityOf(key)),
+  workingSince: (key) => (activityOf(key).working ? activityOf(key).workSince : undefined),
   goToBot,
+  openChat: openBotChat,
+  openLlmSettings: () => openSettings("llmKeys"),
+  openSchedules: (botId) => {
+    openSchedulesFor(botId);
+    if (activeView === "automation") return;
+    beforeAutomation = activeView;
+    showView("automation");
+  },
+  defaultAgent: () => nodes.find((node) => node.kind === "local")?.agent ?? "claude",
+  openLink: (key, url, event) => openPrintedUrl(key, event, url),
+  openPath: (key, printed, event, folder) => openPrinted(key, event, printed, folder),
   botsChanged,
 });
 // Tabs of bot sessions restored at start show the bot's name, not its slug.
@@ -6435,6 +6875,8 @@ function sendBroadcast(): void {
   for (const key of keys) {
     if (states.get(key)?.kind !== "ready") continue;
     terminalFor(key).term.paste(text);
+    // Left without its Enter: as the person's draft there.
+    if (!enter) markDraft(key);
     // After the paste has landed, or an agent takes the Enter as part of it.
     if (enter) setTimeout(() => typeInto(key, "\r"), 300);
   }
@@ -7916,6 +8358,7 @@ cockpit.onTerminalAction((action, key) => {
   const view = terminals.get(key);
   if (!view) return;
   if (action.startsWith("account:")) return switchAccount(key, action.slice("account:".length));
+  if (action === "unpin") return unpinAccount(key);
   const link = menuLinks.get(key);
   if (action === "linkPane" || action === "linkOut") return void (link && openPrintedUrl(key, link.event, link.url, action === "linkPane"));
   const found = findByKey(key);
@@ -7930,6 +8373,13 @@ cockpit.onTerminalAction((action, key) => {
       renderPanes();
     }
     return;
+  }
+  // The chat's menu: its words copied, Ctrl+V's own paste into its field (the composer's paste takes pictures and files too).
+  const chat = chatMenu?.key === key ? chatMenu : undefined;
+  if (chat && action === "copy") return cockpit.writeClipboard(chat.words);
+  if (chat) {
+    chat.field().focus();
+    return cockpit.pasteHere();
   }
   if (action === "copy") cockpit.writeClipboard(view.term.getSelection());
   else view.paste();
@@ -7976,7 +8426,9 @@ function openInNewPane(node: NodeConfig, path: string): void {
   const name = baseName(path);
   // Already open: shown where it is.
   if (workspace.files().some((file) => file.nodeId === node.id && file.path === path)) return openFileInPane(node, path, name);
-  const empty = workspace.leaves().find((leaf) => leaf.project === null);
+  const findEmpty = () => workspace.leaves().find((leaf) => leaf.project === null);
+  // A full grid grows a cell for it.
+  const empty = findEmpty() ?? (growGrid() ? findEmpty() : undefined);
   // Split off its own project's pane first, so the file lands beside that folder's AI.
   const project = projectOfFile(node.repos, node.id, path);
   const own = workspace.leaves().find((leaf) => leaf.project === project)?.id;
@@ -8005,7 +8457,8 @@ cockpit.onFileAction(async (action, nodeId, path, isDirectory) => {
       if (!from) return openInNewPane(node, path);
       const index = from.tabs.findIndex((tab) => tab.kind === "file" && tab.file.nodeId === nodeId && tab.file.path === path);
       if (from.tabs.length === 1) return openFileInPane(node, path, name);
-      const empty = workspace.leaves().find((leaf) => leaf.project === null);
+      const findEmpty = () => workspace.leaves().find((leaf) => leaf.project === null);
+      const empty = findEmpty() ?? (growGrid() ? findEmpty() : undefined);
       const way = empty ? null : autoSplitWay(from.id);
       if (!empty && !way) return showToast(t("openWith.noRoom"), 6000);
       moveTab(from, index, empty ?? from, empty ? "center" : way === "row" ? "right" : "bottom", from.tabs[index]!);
@@ -8197,14 +8650,19 @@ function applyStaticText(): void {
     if (key !== undefined) element.textContent = t(key);
   }
   // The collapsed rail shows icons only, so each tab keeps its name as a title.
-  for (const id of ["openSearch", "openMap", "openBots", "openWorkflow"]) {
+  for (const id of ["openMap", "openBots", "openSchedules", "openWorkflow"]) {
     const tab = el<HTMLButtonElement>(id);
     const label = tab.querySelector("[data-i18n]")?.textContent ?? "";
     if (id !== "openWorkflow") tab.title = label; // that one has its own hover tip
-    // Its shortcut, as other tips name theirs: Cmd+P on a Mac, Ctrl+Shift+P elsewhere (the keydown below).
-    if (id === "openSearch") tab.title = `${label} (${navigator.platform.startsWith("Mac") ? "⌘P" : "Ctrl+Shift+P"})`;
     tab.setAttribute("aria-label", label);
   }
+  // The title bar's search names its shortcut, as other tips do: Cmd+P on a Mac, Ctrl+Shift+P elsewhere (the keydown below).
+  const searchKey = navigator.platform.startsWith("Mac") ? "⌘P" : "Ctrl+Shift+P";
+  const search = el<HTMLButtonElement>("titleSearch");
+  el("titleSearchText").textContent = t("palette.placeholder");
+  search.setAttribute("aria-label", `${t("rail.search")} (${searchKey})`);
+  search.title = `${t("rail.search")} (${searchKey})`;
+  el("titleSearchKey").textContent = searchKey;
   settingsButton.title = t("settings.title");
   el<HTMLButtonElement>("viewBack").title = t("view.backHint");
   document.documentElement.lang = currentLocale;
@@ -8268,11 +8726,11 @@ document.body.classList.toggle("winControls", cockpit.frameless && !cockpit.traf
 cockpit.onFullScreen((on) => document.body.classList.toggle("fullScreen", on));
 // On macOS the title bar is a full-width band under the traffic lights
 // (index.html), so the rail head's controls move into it: « » beside the
-// lights, the phone and settings buttons after the split buttons.
+// lights, the phone and settings buttons after the 칸 배치 button.
 if (cockpit.trafficLights) {
   const titleBar = el("titleBar");
   titleBar.prepend(el("railToggle"));
-  splitDownButton.after(el("phoneButton"), el("settingsButton"));
+  layoutWrap.after(el("phoneButton"), el("settingsButton"));
   // First in the page, so Tab meets the band first, as the eye does.
   document.body.prepend(titleBar);
   // The page's zoom, for the room the lights need in window points.
@@ -8283,13 +8741,104 @@ if (cockpit.trafficLights) {
 el("winMin").addEventListener("click", () => cockpit.windowControl("minimize"));
 el("winMax").addEventListener("click", () => cockpit.windowControl("maximize"));
 el("winClose").addEventListener("click", () => cockpit.windowControl("close"));
-// The top bar's split buttons: one pair for the whole layout, cutting
-// whichever pane holds the focus ring.
-for (const button of [splitRightButton, splitDownButton]) {
-  const direction = button.dataset.direction as "row" | "column";
-  button.append(splitIcon(direction));
-  button.addEventListener("click", () => splitPane(workspace.focused, direction));
+// The top bar's 칸 배치: a board of MAX_GRID_SIDE × MAX_GRID_SIDE cells under it, as Word picks a table's size. The
+// block up to the cell pointed at (or reached with the arrows) is the grid; one that cannot be had says why below it.
+const layoutCells: HTMLButtonElement[] = [];
+for (let rows = 1; rows <= MAX_GRID_SIDE; rows++)
+  for (let cols = 1; cols <= MAX_GRID_SIDE; cols++) {
+    const cell = document.createElement("button");
+    cell.type = "button";
+    cell.tabIndex = -1;
+    Object.assign(cell.dataset, { cols: String(cols), rows: String(rows) });
+    layoutCells.push(cell);
+  }
+layoutBoard.append(...layoutCells);
+const layoutCell = (cols: number, rows: number) => layoutCells[(rows - 1) * MAX_GRID_SIDE + cols - 1]!;
+const sizeOf = (cell: HTMLElement) => ({ cols: Number(cell.dataset.cols), rows: Number(cell.dataset.rows) });
+/** The block last painted, painted again when what can be picked changes. */
+let layoutPainted: { cols: number; rows: number } | null = null;
+
+/** Which blocks can be picked now, for a screen reader, and the painted one again. */
+function markLayoutCells(): void {
+  for (const cell of layoutCells) cell.setAttribute("aria-disabled", String(layoutBlocked(sizeOf(cell).cols, sizeOf(cell).rows) !== null));
+  if (layoutPainted) paintLayout(layoutPainted.cols, layoutPainted.rows);
 }
+
+function paintLayout(cols: number, rows: number): void {
+  layoutPainted = { cols, rows };
+  const blocked = layoutBlocked(cols, rows);
+  for (const cell of layoutCells) {
+    const at = sizeOf(cell);
+    cell.classList.toggle("on", at.cols <= cols && at.rows <= rows);
+  }
+  layoutBoard.classList.toggle("blocked", blocked !== null);
+  layoutNote.textContent = blocked ?? t("pane.layoutSize", { cols, rows, n: cols * rows });
+}
+
+function openLayoutPicker(): void {
+  // Only a grid picked here is shown as one (Workspace.isGrid); a lone pane is 1×1, a layout split by hand none.
+  const grid = workspace.isGrid() || workspace.tree.kind === "leaf" ? gridOf(workspace.tree) : null;
+  for (const cell of layoutCells) {
+    const { cols, rows } = sizeOf(cell);
+    cell.classList.remove("on");
+    cell.classList.toggle("now", grid !== null && cols <= grid.cols && rows <= grid.rows);
+    cell.setAttribute("aria-label", t("pane.layoutSize", { cols, rows, n: cols * rows }));
+  }
+  layoutPainted = null;
+  markLayoutCells();
+  layoutBoard.classList.remove("blocked");
+  layoutNote.textContent = "";
+  layoutPicker.setAttribute("aria-label", t("pane.layout"));
+  layoutPicker.hidden = false;
+  paneLayoutButton.setAttribute("aria-expanded", "true");
+  // Focusing the current grid's cell paints it; with none the board waits for the pointer or an arrow.
+  (grid ? layoutCell(grid.cols, grid.rows) : layoutPicker).focus();
+}
+
+function closeLayoutPicker(refocus: boolean): void {
+  if (layoutPicker.hidden) return;
+  layoutPicker.hidden = true;
+  paneLayoutButton.setAttribute("aria-expanded", "false");
+  if (refocus) paneLayoutButton.focus();
+}
+
+paneLayoutButton.append(lucideIcon("layoutGrid"));
+paneLayoutButton.addEventListener("click", () => (layoutPicker.hidden ? openLayoutPicker() : closeLayoutPicker(true)));
+for (const type of ["mouseover", "focusin"] as const) {
+  layoutBoard.addEventListener(type, (event) => {
+    const cell = (event.target as HTMLElement).closest<HTMLElement>("#layoutBoard > button");
+    if (cell) paintLayout(sizeOf(cell).cols, sizeOf(cell).rows);
+  });
+}
+layoutBoard.addEventListener("click", (event) => {
+  const cell = (event.target as HTMLElement).closest<HTMLElement>("#layoutBoard > button");
+  if (!cell) return;
+  const { cols, rows } = sizeOf(cell);
+  if (layoutBlocked(cols, rows) !== null || !workspace.applyGrid(cols, rows)) return;
+  // The picked layout is what shows: a pane zoomed over it lets go.
+  workspace.zoomed = null;
+  closeLayoutPicker(false);
+  // Drawn with the focus where applyGrid left it (the list, the usage, the keyboard follow), then every terminal fitted.
+  focusPane(workspace.focused, true);
+  refitVisiblePanes();
+});
+layoutPicker.addEventListener("keydown", (event) => {
+  if (event.key === "Escape") {
+    event.preventDefault();
+    event.stopPropagation();
+    return closeLayoutPicker(true);
+  }
+  const step = ({ ArrowRight: [1, 0], ArrowLeft: [-1, 0], ArrowDown: [0, 1], ArrowUp: [0, -1] } as Record<string, [number, number]>)[event.key];
+  if (!step) return;
+  event.preventDefault();
+  const from = (document.activeElement as HTMLElement).closest<HTMLElement>("#layoutBoard > button");
+  const to = (n: number, by: number) => Math.min(Math.max(n + by, 1), MAX_GRID_SIDE);
+  (from ? layoutCell(to(sizeOf(from).cols, step[0]), to(sizeOf(from).rows, step[1])) : layoutCell(1, 1)).focus();
+});
+// A click outside or a Tab away closes it, as the chat's menu does.
+layoutWrap.addEventListener("focusout", (event) => {
+  if (!layoutWrap.contains(event.relatedTarget as Node | null)) closeLayoutPicker(false);
+});
 document.querySelector(".titleDrag")?.addEventListener("dblclick", () => cockpit.toggleMaximize());
 
 const settingsButton = el<HTMLButtonElement>("settingsButton");
@@ -8461,6 +9010,8 @@ type UsageWindow = { usedPercent: number; resetsAt?: number };
 /** `unread`: an account set but with no reading yet -- its row says so, with no bars. */
 type UsageRow = { agent: AgentKind; account?: string; unread?: true; windows: Array<{ label: string; window: UsageWindow }> };
 let usageRows: UsageRow[] = [];
+/** Claude's readings per account as last read, every account's (not only those with a row): the account picker's limits. */
+let claudeByAccountSeen: Awaited<ReturnType<typeof cockpit.usage>>["claudeByAccount"];
 /** The windows (5h, 7d) each agent's account was ever read with, by "agent:account": what its plan has. */
 const windowsSeen: Record<string, string[]> = (() => {
   try {
@@ -8604,6 +9155,8 @@ const readClaudeAccounts = () => void Promise.all([Promise.all(ACCOUNT_AGENTS.ma
   claudeAccounts = accountsByAgent.claude;
   // Claude's setup-tokens last a year; Cursor's API keys until revoked (no countdown).
   tokenKeys = new Map(saved.keys.filter((key) => key.platform === "claude" || key.platform === "cursor").map((key) => [key.id, { label: key.label, added: key.platform === "claude" ? key.added : Infinity }]));
+  // Also the Anthropic keys bots run on (accountLabel), and the flow map's bot panel (keyAiLabel).
+  llmSaved = saved;
   renderPanes();
 }).catch(() => undefined);
 readClaudeAccounts();
@@ -8612,10 +9165,17 @@ const sessionAccounts = new Map<string, { agent: AccountAgent; id: string; direc
 /** Folders on their way to the next Claude account: one move per limit hit. */
 const accountMoves = new Set<string>();
 /** The account picked by hand in a terminal's menu for its next move (moveToTop): now, or once its turn is over. */
-const pickedAccounts = new Map<string, { agent: AccountAgent; id: string }>();
-/** An account's name: the one given, a token's key name, else what kind it is. */
+const pickedAccounts = new Map<string, { agent: AccountAgent; id: string; unpin?: true }>();
+/** The account a folder's AI is pinned to, picked by hand (main keeps it across restarts): its starts and "back" offers go there. */
+const sessionPins = new Map<string, string>();
+/** A session's pin, only while the AI it is on has it still in its order. */
+function pinOfSession(key: string, agent: AccountAgent): string | undefined {
+  const pin = sessionPins.get(key);
+  return pin !== undefined && accountsByAgent[agent]?.order.includes(pin) ? pin : undefined;
+}
+/** An account's name: the one given, a token's key name, a key bot's Anthropic key name, else what kind it is. */
 function accountLabel(agent: AccountAgent, id: string): string {
-  const given = accountsByAgent[agent]?.names?.[id] ?? tokenKeys.get(id)?.label;
+  const given = accountsByAgent[agent]?.names?.[id] ?? tokenKeys.get(id)?.label ?? llmSaved.keys.find((key) => key.id === id && key.platform === "anthropic")?.label;
   if (given) return given;
   return id === DEFAULT_LOGIN ? t("accounts.default") : isLoginAccount(id) ? t("accounts.login") : agents[agent].short;
 }
@@ -8628,7 +9188,7 @@ function accountSuffix(key: string): string {
   if (on?.direct !== undefined) return ` · ${t("accounts.direct")}${on.direct ? ` · ${on.direct}` : ""}`;
   if (!on || (accountsByAgent[on.agent]?.order.length ?? 0) <= 1) return "";
   const pick = pickedAccounts.get(key);
-  const next = pick && pick.agent === on.agent && pick.id !== on.id ? ` → ${accountLabel(on.agent, pick.id)}` : "";
+  const next = pick && pick.agent === on.agent && pick.id !== on.id && !pick.unpin ? ` → ${accountLabel(on.agent, pick.id)}` : "";
   return ` · ${accountLabel(on.agent, on.id)}${next}`;
 }
 /** The account a folder's AI is on, only while that AI is the one running there (a shell or another AI since: none). */
@@ -8638,8 +9198,10 @@ function accountOn(key: string): { agent: AccountAgent; id: string; direct?: str
 }
 /** Tokens near their year's end, told once a day each. */
 const tokenToldOn = new Map<string, string>();
-cockpit.onSessionAccount((key, agent, id, direct) => {
+cockpit.onSessionAccount((key, agent, id, direct, pin) => {
   const was = accountOn(key);
+  if (pin === undefined) sessionPins.delete(key);
+  else sessionPins.set(key, pin);
   sessionAccounts.set(key, { agent, id, ...(direct === undefined ? {} : { direct }) });
   // A /login by hand moved a running session: its limit line and note were the last account's.
   if (was && (was.id !== id || was.direct !== direct)) {
@@ -8650,6 +9212,8 @@ cockpit.onSessionAccount((key, agent, id, direct) => {
     limitLeft.delete(key);
     noteLimits();
   }
+  // Started off its pin (it was at its limit): the pin is the account to be told of, once it is back (noteAccountsBack).
+  if (pin !== undefined && pin !== id && direct === undefined && !limitLeft.has(key)) limitLeft.set(key, { agent, id: pin, marked: false });
   // Its "열린 세션 N개" button and note, if that tab is open.
   accountsChanged();
   const token = tokenKeys.get(id);
@@ -8737,6 +9301,7 @@ function terminalMenuMore(key: string): TerminalMenuMore {
   return {
     otherAi: own && isAgentKind(sessionExecutors.get(key) ?? "shell"),
     accounts: accountChoices(key),
+    ...(unpinnable(key) ? { unpin: t("accounts.unpin") } : {}),
     terminal: found !== undefined && !found.terminal,
     ...(leaf && workspace.leaves().length > 1 ? { zoom: leaf.id === workspace.zoomed ? "unzoom" as const : "zoom" as const } : {}),
     worktree: own && found.repo.worktree === undefined,
@@ -8749,9 +9314,10 @@ function accountChoices(key: string): Array<{ id: string; label: string; on: boo
   if (findByKey(key)?.bot !== undefined) return undefined;
   const on = accountOn(key);
   const order = on ? accountsByAgent[on.agent]?.order ?? [] : [];
+  const pin = on ? pinOfSession(key, on.agent) : undefined;
   return on && order.length > 1 ? order.map((id) => {
     const hint = accountHint(on.agent, id);
-    return { id, label: accountLabel(on.agent, id) + (hint ? ` · ${hint}` : ""), on: id === on.id };
+    return { id, label: accountLabel(on.agent, id) + (id === pin ? ` · ${t("accounts.pinned")}` : "") + (hint ? ` · ${hint}` : ""), on: id === on.id };
   }) : undefined;
 }
 
@@ -8765,8 +9331,28 @@ function accountHint(agent: AccountAgent, id: string): string {
   const mark = limitMark(accountsByAgent[agent]?.spent?.[id], (own?.windows ?? []).map(({ window }) => window), Date.now());
   if (mark && signInMarks.has(`${agent}:${id}`)) return t("accounts.signedOut", { agent: agents[agent].short, account: accountLabel(agent, id) });
   if (mark) return t(mark.guessed ? "accounts.spentGuess" : "accounts.spentUntil", { time: when(mark.until) });
+  // Full by its own reading, with no mark (main skips it all the same): at its limit until that window resets.
+  const full = agent === "claude" ? fullUntil(readingsSince(claudeByAccountSeen, accountsByAgent.claude?.back)?.[id], Date.now()) : undefined;
+  if (full) return t("accounts.spentUntil", { time: when(full) });
   return (row?.windows ?? []).map(({ label, window }) => `${label} ${Math.round(window.usedPercent)}%`
     + (window.usedPercent >= 80 && window.resetsAt ? ` (${t("limit.reset", { time: when(window.resetsAt * 1000) })})` : "")).join(" · ");
+}
+
+/** Whether a session's account is pinned (picked by hand), so its menu offers the way back to the default order. */
+function unpinnable(key: string): boolean {
+  const on = accountOn(key);
+  return findByKey(key)?.bot === undefined && on !== undefined && (accountsByAgent[on.agent]?.order.length ?? 0) > 1 && pinOfSession(key, on.agent) !== undefined;
+}
+
+/** Back to the default order: the pin let go, the AI moved to the first account not at its limit (now, or once its turn is over). */
+function unpinAccount(key: string): void {
+  const on = accountOn(key);
+  if (!on || !unpinnable(key)) return void renderPanes();
+  pickedAccounts.set(key, { agent: on.agent, id: on.id, unpin: true });
+  if (sessionStatus(states.get(key), activityOf(key)) !== "working") return void moveToTop(key);
+  topMoves.add(key);
+  watchTopMoves();
+  renderPanes();
 }
 
 function switchAccount(key: string, id: string): void {
@@ -8774,7 +9360,13 @@ function switchAccount(key: string, id: string): void {
   const on = accountOn(key);
   // Picking the one it is on takes back a pick still waiting for the turn to end.
   pickedAccounts.delete(key);
-  if (!on || on.id === id) return void renderPanes();
+  if (!on) return void renderPanes();
+  if (on.id === id) {
+    // Picking the account it is on pins it: no move, no restart (main answers none); already pinned: nothing.
+    if (pinOfSession(key, on.agent) === id) return void renderPanes();
+    pickedAccounts.set(key, { agent: on.agent, id });
+    return void moveToTop(key);
+  }
   pickedAccounts.set(key, { agent: on.agent, id });
   if (sessionStatus(states.get(key), activityOf(key)) !== "working") return void moveToTop(key);
   topMoves.add(key);
@@ -8787,8 +9379,11 @@ function switchAccount(key: string, id: string): void {
 /** The limit note's 다른 계정으로…: every account of the session's AI with how it stands; the one picked is moved to, its mark taken off. */
 async function pickAccount(key: string): Promise<void> {
   const choices = accountChoices(key);
-  const id = choices ? await cockpit.popupMenu(choices.map((one) => ({ id: one.id, label: `${one.on ? "✓ " : ""}${one.label}` }))) : undefined;
-  if (id !== undefined) switchAccount(key, id);
+  // Under the accounts, the way back to the default order while one is pinned. "=" starts no account id.
+  const id = choices ? await cockpit.popupMenu([...choices.map((one) => ({ id: one.id, label: `${one.on ? "✓ " : ""}${one.label}` })),
+    ...(unpinnable(key) ? ["-" as const, { id: "=unpin", label: t("accounts.unpin") }] : [])]) : undefined;
+  if (id === "=unpin") unpinAccount(key);
+  else if (id !== undefined) switchAccount(key, id);
 }
 
 /** One folder's AI onto the top account (or the one picked by hand), its conversation going on; nothing typed to it, as it was not working. */
@@ -8804,11 +9399,15 @@ async function moveToTop(key: string): Promise<void> {
   const pick = pickedAccounts.get(key);
   const done = () => void (pickedAccounts.get(key) === pick && pickedAccounts.delete(key));
   if (!found || !isAccountAgent(executor)) return done();
-  const picked = pick?.agent === executor ? pick.id : undefined;
+  const mine = pick?.agent === executor ? pick : undefined;
+  const picked = mine?.unpin ? undefined : mine?.id;
   accountMoves.add(key);
   try {
-    const moved = await cockpit.accountTop(found.node.id, found.repo.id, picked).catch(() => ({ none: true as const }));
+    const moved = await cockpit.accountTop(found.node.id, found.repo.id, mine?.unpin ? { unpin: true } : picked).catch(() => ({ none: true as const }));
     done();
+    // main pinned (or let go of) what was picked, moved or not.
+    if (mine?.unpin) sessionPins.delete(key);
+    else if (picked !== undefined) sessionPins.set(key, picked);
     if ("none" in moved) return void renderPanes();
     // Its tab says the new account at once, not only once the restart is through.
     sessionAccounts.set(key, { agent: executor, id: moved.account });
@@ -8818,6 +9417,7 @@ async function moveToTop(key: string): Promise<void> {
     if (picked !== undefined) void readClaudeAccounts();
     showToast(picked !== undefined
       ? t("accounts.moved", { account: accountLabel(executor, moved.account) })
+      : sessionPins.get(key) === moved.account ? t("accounts.movedPin", { folder: found.repo.label, account: accountLabel(executor, moved.account) })
       : t("accounts.movedTop", { folder: found.repo.label, account: accountLabel(executor, moved.account) }), 5000);
     movedAt.set(key, Date.now());
     // Read again once ownScreenLine gives in: a quiet screen brings no capture of its own.
@@ -8883,7 +9483,7 @@ const limitLeft = new Map<string, { agent: AccountAgent; id: string; marked: boo
 /**
  * A line over each running folder whose AI has 5% or less of a window left,
  * offering another AI to carry on (the picker's AI 모델 변경 with this
- * conversation's summary). At 95, not 100: Claude records no reading once
+ * conversation's summary). At 95 (5h) or 97 (7d), not 100: Claude records no reading once
  * it stops answering, so the last one seen may never reach 100.
  */
 function noteLimits(): void {
@@ -8894,14 +9494,16 @@ function noteLimits(): void {
     const running = state.kind === "ready" && found !== undefined && isAgentKind(agent);
     // The reading of the account this session runs on, when each account has its own row.
     const on = accountOn(key);
+    // A bot on an API key is billed to the key: the subscription's limits and moves are not its own.
+    const onKey = botsByKey.get(key)?.model !== undefined;
     // A login by hand to no account set up has no reading of its own (main counts it for none).
-    const spent = running && on?.direct === undefined
-      ? usageRows.find((row) => row.agent === agent && (row.account === undefined || row.account === (on?.id ?? DEFAULT_LOGIN)))?.windows.find(({ window }) => window.usedPercent >= 95)?.window
+    const spent = running && !onKey && on?.direct === undefined
+      ? usageRows.find((row) => row.agent === agent && (row.account === undefined || row.account === (on?.id ?? DEFAULT_LOGIN)))?.windows.find(({ label, window }) => window.usedPercent >= (label === "7d" ? 97 : 95))?.window
       : undefined;
     const trouble = running ? sessionMeta.get(key)?.trouble : undefined;
     // The agent's own words on its screen (limitOnScreen): hit, whatever the last reading said. A sign-in gone is
     // treated the same: only another account goes on from there.
-    const hit = running && (sessionMeta.get(key)?.limited === true || trouble === "auth");
+    const hit = running && !onKey && (sessionMeta.get(key)?.limited === true || trouble === "auth");
     const resetsAt = spent?.resetsAt;
     // Only while the note up is this one: a reconnect clears notes, another can take its place.
     const mine = limitNoted.get(key);
@@ -8973,7 +9575,10 @@ function noteAccountsBack(): boolean {
     const on = findByKey(key)?.bot === undefined ? accountOn(key) : undefined;
     const accounts = on ? accountsByAgent[on.agent] : undefined;
     const left = limitLeft.get(key);
-    const where = on && accounts && left?.agent === on.agent ? accountBack(accounts.order, accounts.spent, left.id, on.id, now) : undefined;
+    // A pinned session goes back to its pin, never to the top of the order; none to tell once it is on it.
+    const pin = on ? pinOfSession(key, on.agent) : undefined;
+    const target = pin ?? left?.id;
+    const where = on && accounts && left?.agent === on.agent && target !== undefined ? accountBack(accounts.order, accounts.spent, target, on.id, now, pin !== undefined, on.agent === "claude" ? fullUntil(readingsSince(claudeByAccountSeen, accountsByAgent.claude?.back)?.[target], now) : undefined) : undefined;
     // Nothing to tell of any more: forgotten. A mark not yet read back (the read after the move is under way) waits.
     if (left && on && where === undefined) limitLeft.delete(key);
     if (left && where === "waiting") left.marked = true;
@@ -8990,7 +9595,7 @@ function noteAccountsBack(): boolean {
     }
     // Another note (a limit, an install, a reconnect) says something more pressing.
     if (shown || sessionNotes.has(key)) continue;
-    const account = accountLabel(on!.agent, left!.id);
+    const account = accountLabel(on!.agent, target!);
     const told: NonNullable<ReturnType<typeof sessionNotes.get>> = {
       text: t("accounts.back", { account }),
       actions: [
@@ -9025,7 +9630,9 @@ async function refreshUsage(): Promise<void> {
     paintUsage();
     return;
   }
-  usageRows = usageRowsFrom(await cockpit.usage());
+  const usage = await cockpit.usage();
+  claudeByAccountSeen = usage.claudeByAccount;
+  usageRows = usageRowsFrom(usage);
   paintUsage();
 }
 
@@ -9037,6 +9644,7 @@ usageToggle.addEventListener("click", () => {
 // A safety net: reads come as they happen (this PC's status line saving, a turn ending, a session looked at).
 setInterval(() => void refreshUsage(), 60_000);
 cockpit.onUsage((usage) => {
+  claudeByAccountSeen = usage.claudeByAccount;
   usageRows = usageRowsFrom(usage);
   paintUsage();
 });
@@ -9150,7 +9758,7 @@ const footer = mountFooter(el("footerRight"), {
   setLidAwake: (on) => cockpit.setLidAwake(on),
 });
 
-// The search window: Ctrl+Shift+P (Cmd+P on a Mac) or the rail's 검색 tab.
+// The search window: Ctrl+Shift+P (Cmd+P on a Mac) or the search in the title bar.
 const paletteDeps: PaletteDeps = {
   items: () => [
     ...nodes.flatMap((node) => node.repos.map((repo) => ({ kind: "project" as const, nodeId: node.id, repoId: repo.id, title: repo.label, sub: machineLabel(node) }))),
@@ -9171,7 +9779,8 @@ const paletteDeps: PaletteDeps = {
     address: (item) => void openWebTab(workspace.focusedLeaf()?.project ?? localNodeId, item.url),
   },
 };
-el<HTMLButtonElement>("openSearch").addEventListener("click", () => openPalette(paletteDeps));
+// The title bar's search, a button that looks like a field: it opens the search window.
+el<HTMLButtonElement>("titleSearch").addEventListener("click", () => openPalette(paletteDeps));
 // A closing dialog hands focus back to the button that opened it, and after an Esc Chromium paints that as keyboard
 // focus. A button last pressed with the mouse is let go instead, so it isn't left lit; a Tab outside a dialog
 // means the keyboard is driving again.
@@ -9202,6 +9811,9 @@ setInterval(() => {
   sendPhoneSnapshot();
   workflowMap.refresh();
   paintLamps();
+  if (activeView === "bots") botsTick();
+  // The bot page's chat comes and goes with its route and view, which renderPanes does not see: told within a second.
+  sendHookViews();
   footer.tick();
   wakeWebTabs();
 }, 1000);
@@ -9611,57 +10223,121 @@ cockpit.onPhoneInput((key) => {
 });
 
 /** Said on the PC about the phone's input: on the session's chat when it has one, and as a toast (its pane may be gone). */
-function phoneSaid(key: string, words: "phone.inputDropped" | "phone.inputNoEnter"): void {
+function phoneSaid(key: string, words: "phone.inputDropped" | "phone.inputDroppedAsk" | "phone.inputDroppedLate" | "phone.inputNoEnter"): void {
   const found = findByKey(key);
   const text = t(words, { name: found ? `${machineLabel(found.node)} · ${found.repo.label}` : key });
   chatViews.get(key)?.notice(text);
   showToast(text);
 }
-// The phone's input (POST /api/input), a person's own send there, typed here beside the screen it reads (auto-type.ts
-// phoneInput): once nobody types in the pane and the screen asks what it asked when the phone sent it -- never onto a
-// question come up since, read again before its Enter. Past AUTO_WAIT_MS the phone is told it is kept and the pane says
-// so; it waits through a reconnect or a restart of the session it was sent to, never into another opened later under
-// the same key: the one it was sent to closed (forgetSessions), or its folder gone, drops it, said on the PC.
-cockpit.onPhoneInputWait((requestId, key, pieces) => void (async () => {
-  phoneWaits.set(key, [...phoneWaits.get(key) ?? [], requestId]);
-  const sent = sessionInstance.get(key) ?? 0;
-  const aimed = terminals.has(key) ? askOnScreen(key) : "";
-  let note: unknown;
-  const end = await phoneInput({
-    step: () => phoneStep({
-      sent,
-      now: findByKey(key) ? sessionInstance.get(key) ?? 0 : NaN,
-      first: phoneWaits.get(key)?.[0] === requestId,
-      ready: states.get(key)?.kind === "ready",
-      may: states.get(key)?.kind === "ready" && mayTypeNow(key, aimed),
-    }),
-    type: () => {
-      const [first, ...rest] = pieces;
-      typeInto(key, first!);
-      // After the text has landed, or the agent reads the Enter as part of it; none if a question came up meanwhile
-      // (its Enter would answer it), and the PC says the line waits there without one. An answer typed into the
-      // question's own free-text row renames that row: still the question it was meant for.
-      if (rest.length) setTimeout(() => {
-        if ((sessionInstance.get(key) ?? 0) !== sent) return;
-        if (!terminals.has(key) || sameAsk(aimed, askOnScreen(key))) typeInto(key, rest.join(""));
-        else phoneSaid(key, "phone.inputNoEnter");
-      }, 300);
-    },
-    queued: () => {
-      cockpit.replyPhoneInput(requestId, "queued");
-      note = heldBack(key, t("phone.inputHeld"));
-    },
-    dropped: () => phoneSaid(key, "phone.inputDropped"),
+/** One watch per session for the line a phone's stop put back (clearPutBack): a later stop's ends the one before. */
+const putBackRuns = new Map<string, object>();
+/**
+ * After the phone's stop of Claude at work, as after the chat's own (chat-view restoreStopped): watched RESTORE_WAIT_MS
+ * for its prompt row holding a phone line typed lately (restoredLine), then one Ctrl+C clears it -- only with the
+ * person's keys quiet, no working line, and that row still there right before the key. Nothing else is touched; the
+ * next phone line waits on it meanwhile (drafted).
+ */
+function clearPutBack(key: string): void {
+  const run = {};
+  putBackRuns.set(key, run);
+  const back = () => {
+    const entry = terminals.get(key);
+    return entry !== undefined && restoredLine(promptWords(typedRows(entry.term)), phoneLines.get(key) ?? []) !== undefined;
+  };
+  void untilFree(() => (putBackRuns.get(key) !== run || states.get(key)?.kind !== "ready" ? "gone" : back() ? "go" : "wait"), RESTORE_WAIT_MS, undefined, undefined, RESTORE_EVERY_MS).then((step) => {
+    if (putBackRuns.get(key) !== run) return;
+    putBackRuns.delete(key);
+    if (step === "go") void keyFromChat(key, "\x03", (working) => !working && keysQuiet(keyAt.get(key), Date.now()) && back()).catch(() => false);
   });
-  // Typed here: main only logs it and tells the desktop, as for its own write.
-  cockpit.replyPhoneInput(requestId, end);
-  if (note) dropHeld(key, note);
-  // The next one waits past this one's Enter (300 ms), or the two would run together on a slow echo.
-  if (end === "go") await new Promise((done) => setTimeout(done, 400));
-  const left = phoneWaits.get(key)?.filter((id) => id !== requestId) ?? [];
-  if (left.length) phoneWaits.set(key, left);
-  else phoneWaits.delete(key);
-})());
+}
+// The phone's input (POST /api/input), a person's own send there, typed here beside the screen it reads (auto-type.ts
+// phoneInput): at once unless a key was pressed in the pane just now, the person's own draft is in its prompt (drafted),
+// or the screen asks other than when the phone sent it -- never onto a question come up since, read again before its
+// Enter. Claude at work or compacting takes it into its own queue. Past AUTO_WAIT_MS the pane says why it is kept, with
+// 버리기 (main has told the phone it is kept already); it waits through a reconnect or a restart of the session it was
+// sent to, PHONE_HOLD_MAX at most, never into another opened later under the same key. Dropped -- its session closed
+// (forgetSessions) or its folder gone, its question gone, its hold over -- is said on the PC, and main tells the phone.
+/** Phone inputs main gave up on and told the phone were dropped (onPhoneInputCancel): gone at their next look, never typed. */
+const phoneCancelled = new Set<string>();
+cockpit.onPhoneInputCancel((requestId) => phoneCancelled.add(requestId));
+cockpit.onPhoneInputWait((requestId, key, pieces) => {
+  const sent = sessionInstance.get(key) ?? 0;
+  // Read in run (at once, in line): a read that throws is a drop main hears of, never a line left waiting without end.
+  let aimed = "";
+  const instance = () => (findByKey(key) ? sessionInstance.get(key) ?? 0 : NaN);
+  let late = false;
+  let drop = false;
+  let offAt: number | undefined;
+  let note: { text: string; actions: NoteAction[] } | undefined;
+  /** The note over the pane while this one, the oldest, is kept: why, and 버리기 (dropped; the next goes on). */
+  const hold = (words: "phone.inputHeld" | "phone.inputHeldAsk" | "phone.inputHeldStopped") => {
+    if (note?.text === t(words)) return;
+    const mine: { text: string; actions: NoteAction[] } = { text: t(words), actions: [] };
+    mine.actions.push([t("phone.inputDrop"), () => {
+      drop = true;
+      dropHeld(key, mine);
+    }]);
+    note = mine;
+    sessionNotes.set(key, mine);
+    renderPanesFollowingFocus();
+  };
+  void phoneLine(phoneWaits, key, requestId, {
+    run: async () => {
+      aimed = terminals.has(key) ? askOnScreen(key) : "";
+      return phoneInput({
+        step: () => {
+          const first = phoneWaits.get(key)?.[0] === requestId;
+          const ready = states.get(key)?.kind === "ready";
+          // Only the oldest reads the screen (each read is a capture): the rest wait their turn.
+          const ask = first && ready && terminals.has(key) ? askOnScreen(key) : undefined;
+          offAt = aimed !== "" && ask === "" ? offAt ?? Date.now() : undefined;
+          const step = phoneStep({ sent, now: instance(), first, ready, may: first && ready && mayTypeNow(key, aimed, ask), askOff: offAt === undefined ? 0 : Date.now() - offAt, drop: drop || phoneCancelled.has(requestId) });
+          if (late && first && step === "wait") hold(!ready ? "phone.inputHeldStopped" : ask !== undefined && ask !== aimed ? "phone.inputHeldAsk" : "phone.inputHeld");
+          return step;
+        },
+        type: () => {
+          const [first, ...rest] = pieces;
+          // The phone's stop of Claude at work: Claude puts lines back in its prompt, held as a draft until cleared or read empty.
+          const entry = terminals.get(key);
+          const stops = first === "\x1b" && !rest.length && (sessionExecutors.get(key) ?? findByKey(key)?.node.agent) === "claude" && entry !== undefined && liveLine(screenLines(entry.term).join("\n")) !== undefined;
+          typeInto(key, first!);
+          if (stops) {
+            markDraft(key);
+            clearPutBack(key);
+            checkDraft(key);
+          }
+          if (rest.length) phoneLines.set(key, [...phoneLines.get(key) ?? [], first!].slice(-5));
+          // After the text has landed, or the agent reads the Enter as part of it; none if a question came up meanwhile
+          // (its Enter would answer it), and the PC says the line waits there without one. An answer typed into the
+          // question's own free-text row renames that row: still the question it was meant for.
+          if (rest.length) setTimeout(() => {
+            if ((sessionInstance.get(key) ?? 0) !== sent) return;
+            if (!terminals.has(key) || sameAsk(aimed, askOnScreen(key))) typeInto(key, rest.join(""));
+            else {
+              // Its words stay in the prompt without their Enter: as the person's draft, so the next line is not typed onto them.
+              markDraft(key);
+              phoneSaid(key, "phone.inputNoEnter");
+            }
+          }, 300);
+        },
+        queued: () => {
+          late = true;
+          cockpit.replyPhoneInput(requestId, "queued");
+        },
+        // 버리기 is the person's own: nothing to say.
+        dropped: (why) => void (drop || phoneSaid(key, why === "late" || phoneCancelled.has(requestId) ? "phone.inputDroppedLate" : instance() === sent ? "phone.inputDroppedAsk" : "phone.inputDropped")),
+      });
+    },
+    // Typed here: main only logs it and tells the desktop, as for its own write.
+    reply: (end) => cockpit.replyPhoneInput(requestId, end),
+    settle: async (end) => {
+      phoneCancelled.delete(requestId);
+      if (note) dropHeld(key, note);
+      // The next one waits past this one's Enter (300 ms), or the two would run together on a slow echo.
+      if (end === "go") await new Promise((done) => setTimeout(done, 400));
+    },
+  });
+});
 
 // The phone's "다시 연결" on a PC row: the rail's, without the picker.
 cockpit.onPhoneReconnect((nodeId) => {
@@ -9702,6 +10378,23 @@ cockpit.onPhoneForgot((key) => {
   forgetSessions((candidate) => candidate === key);
   saveLayout();
   renderRail();
+});
+// A Claude from a terminal, ended there by main once left alone: its folder's pane, going on with that conversation in
+// place. Not over anything this window opened meanwhile, and the view the person is on stays. "옮겼어요" only once it is
+// up under that conversation (its launch line falls back to an empty one); otherwise said plainly where the talk is.
+cockpit.onOutsideMoved(async (nodeId, repoId, sessionId, list) => {
+  nodes = list;
+  const key = sessionKey(nodeId, repoId);
+  const found = findByKey(key);
+  const folder = found?.repo.label ?? repoId.split("/").pop() ?? repoId;
+  renderRail();
+  if (!found || sessionRunning(key)) return showToast(t("outside.closed", { folder }), 10_000);
+  placeTab(projectOf(key), { kind: "session", key });
+  terminalFor(key);
+  renderPanes();
+  await restartPaneSession(nodeId, repoId, { executor: "claude", resume: { own: sessionId }, background: true });
+  const up = states.get(key)?.kind === "ready" && await cockpit.outsideResumed(sessionId).catch(() => false);
+  showToast(t(up ? "outside.moved" : "outside.closed", { folder }), 10_000);
 });
 // A closed folder tapped on the phone: its AI, the one last used there (else the PC's), carrying on its last conversation. No question: nobody may be at the PC to answer it.
 cockpit.onPhoneOpen((nodeId, repoId) => {
@@ -9779,7 +10472,8 @@ setInterval(async () => {
  * in, splitting panes, sharing, the board, then the app-wide controls. Also
  * in the settings window, for anyone who skipped it.
  *
- * When the tour and the guide show up on their own -- nowhere else:
+ * When the tour and the guide show up on their own -- nowhere else. "No machines" is nothingSetUp: no PC but this
+ * one, whose entry main makes at start for its default 총괄, and no folder.
  * - Launch with no machines and the tour never finished or skipped (a first
  *   install): the tour, then the guide if there are still no machines.
  * - Launch with no machines, tour already done: the guide.
@@ -9813,7 +10507,7 @@ async function startTour(): Promise<void> {
       step("remote", byId("addChooseRemote"), true),
       step("guide", byId("openGuide"), true),
       step("rail", byId("workspaces")),
-      step("split", () => splitRightButton),
+      step("split", () => paneLayoutButton),
       step("pane", () => document.querySelector(".paneWeb")),
       step("map", byId("openMap")),
       step("workflow", byId("openWorkflow")),
@@ -10054,9 +10748,9 @@ cockpit.listNodes().then(async (loaded) => {
   const saved = last.layout ? readLayout(last.layout, fileProject) : null;
   if (saved) await offerRestore(saved, last.clean);
   // See startTour for every case.
-  if (loaded.length === 0) {
+  if (nothingSetUp(loaded)) {
     if (localStorage.getItem("tourDone") === null) await startTour();
-    if (nodes.length === 0) await openGuide();
+    if (nothingSetUp(nodes)) await openGuide();
   } else {
     localStorage.setItem("tourDone", "1");
   }

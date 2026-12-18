@@ -42,6 +42,7 @@ copyFileSync("src/renderer/desktop-bar.html", "dist/desktop-bar.html");
 copyFileSync("build/icon.png", "dist/lepons.png");
 cpSync("src/renderer/fonts", "dist/fonts", { recursive: true });
 cpSync("src/renderer/pet", "dist/pet", { recursive: true });
+cpSync("src/renderer/bot-pics", "dist/bot-pics", { recursive: true });
 cpSync("node_modules/material-icon-theme/icons", "dist/icons", { recursive: true });
 copyFileSync("node_modules/material-icon-theme/LICENSE", "dist/icons/LICENSE");
 copyFileSync("THIRD_PARTY_NOTICES.md", "dist/THIRD_PARTY_NOTICES.md");

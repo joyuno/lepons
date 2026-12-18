@@ -84,17 +84,29 @@ export function remoteDelegateLine(repoPath: string, instructions: string, comma
   return `export ${SESSION_VARIABLE}=${NO_SESSION_KEY} && cd ${posixQuote(repoPath)} && printf '%s' ${posixQuote(instructions)} | ${command}`;
 }
 
+/** A read-only run: the command is required, so a missing one can never fall back to the delegate line that skips permissions. */
+export function runReadOnly(kind: AgentKind, repoPath: string, instructions: string, command: string, connect?: ConnectOptions, env?: NodeJS.ProcessEnv): Promise<string> {
+  if (!command?.trim()) return Promise.reject(new Error(`no_read_only_command: ${agents[kind].label} has no read-only line`));
+  return runDelegatedTask(kind, repoPath, instructions, connect, env, command);
+}
+
+/** How long a remote read-only run may take. */
+const LOOK_MS = 20 * 60_000;
+
 export async function runDelegatedTask(
   kind: AgentKind,
   repoPath: string,
   instructions: string,
   connect?: ConnectOptions,
   env?: NodeJS.ProcessEnv,
+  /** Replaces the delegate line (the read-only look-around); never falls back when set. */
+  line?: string,
 ): Promise<string> {
-  const command = agents[kind].can.delegate;
+  const command = line ?? agents[kind].can.delegate;
   if (command === null) throw new Error(`not_delegatable: ${agents[kind].label} takes no delegated tasks`);
   if (connect) {
-    const result = await runRemoteStatus(connect, inLoginShell(remoteDelegateLine(repoPath, instructions, command)));
+    // A read-only look-around has its own bound: one that hangs must not hold its bot's next look-around.
+    const result = await runRemoteStatus(connect, inLoginShell(remoteDelegateLine(repoPath, instructions, command)), line === undefined ? undefined : LOOK_MS);
     if (!result) throw new Error(t("delegate.unreachableRun"));
     if (result.code !== 0) throw new Error(t("delegate.runFailed", { agent: agents[kind].label, code: result.code, output: result.output }));
     return result.output;

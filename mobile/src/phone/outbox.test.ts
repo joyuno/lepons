@@ -278,3 +278,45 @@ test("a long paste the PC typed in two pieces lands: the bubble goes once the tr
   const one: Waiting = { item: { kind: "user", text: sent, at: 1000 }, after: 1000, timer: setTimeout(() => undefined, 0) };
   assert.deepEqual(stillWaiting([one], items), []);
 });
+
+test("kept at the PC: the bubble says so and stays past 5 minutes, through the PC's longest hold", (t) => {
+  const { sends } = setUp(t);
+  sends.begin("s", "나중에", 0);
+  sends.accepted("s", "id-1");
+  assert.equal(sends.waiting("s")[0]?.held, "id-1");
+  (t.mock.timers as unknown as { tick(ms: number): void }).tick(10 * 60_000);
+  assert.equal(sends.waiting("s").length, 1, "the PC may hold it 10 minutes and then type it");
+  sends.landed("s", [{ kind: "user", text: "나중에", at: 1 }]);
+  assert.equal(sends.waiting("s").length, 0, "typed: shown by the transcript as any other");
+});
+
+test("a kept line the PC dropped: its bubble goes and the box gets the words back, with what was typed since and the reason", (t) => {
+  const { drafts, sends } = setUp(t);
+  const back: Array<[string, string]> = [];
+  sends.onReturned("s", (box, why) => back.push([box, why]));
+  drafts.edit("s", "먼저");
+  sends.begin("s", "먼저", 0);
+  sends.accepted("s", "id-1");
+  sends.begin("s", "다음", 0);
+  sends.accepted("s");
+  sends.typed("s", "쓰는 중");
+  sends.dropped("s", ["id-0"], "PC가 넣지 못했어요");
+  assert.equal(sends.waiting("s").length, 2, "another line's id: nothing");
+  sends.dropped("s", ["id-0", "id-1"], "PC가 넣지 못했어요");
+  assert.deepEqual(sends.waiting("s").map((one) => one.item.text), ["다음"]);
+  assert.deepEqual(back, [["먼저\n쓰는 중", "PC가 넣지 못했어요"]]);
+  assert.equal(drafts.peek("s"), "먼저\n쓰는 중");
+  sends.dropped("s", ["id-1"], "PC가 넣지 못했어요");
+  assert.equal(back.length, 1, "told once: the list names it until it is old");
+});
+
+test("words sent again after no answer go with the same mark, so the PC types them once; a new send gets a new one", (t) => {
+  const { sends } = setUp(t);
+  const first = sends.mark("s", "계속");
+  assert.equal(sends.mark("s", "계속"), first, "no answer came: the same send");
+  assert.notEqual(sends.mark("s", "다른 말"), first);
+  const other = sends.mark("s", "계속");
+  sends.answered("s");
+  assert.notEqual(sends.mark("s", "계속"), other, "the PC answered: the same words again are a new send");
+  assert.match(first, /^[\w-]{1,64}$/);
+});

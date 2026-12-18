@@ -8,7 +8,7 @@
 
 <p align="center"><b>One screen for the AI agents on all your PCs</b></p>
 
-<p align="center">Split the screen for AI sessions, terminals, files, Git and a browser, and share code between computers. Manage remote PCs and several AI accounts in one place, hand scheduled work to bots, and check and answer sessions from your phone when away.</p>
+<p align="center">Split the screen for AI sessions, terminals, files, Git and a browser, and share code between computers. Manage remote PCs and several AI accounts in one place, split work among a team of bots, and check and answer sessions from your phone when away.</p>
 
 <!-- SCREENSHOT: hero
      File: added later by the screenshot job (e.g. screenshots/hero.png)
@@ -42,12 +42,14 @@ It was made for working on a closed company network, for files you'd rather not 
 
 The receiving AI cannot edit those files directly, but can delegate work to an AI on the computer that owns the folder. Delegated work runs without permission prompts, so share only between computers you trust. Values resembling keys or tokens are masked before being sent.
 
+The receiving AI also reads the Claude and Codex conversations held in that folder, masked the same way. The sharing map fills the window, and its lines can be dragged into shape and stay there.
+
 ### 2. Every machine's AI agents in one window
 
-- Click a folder and choose **Claude Code, Codex, Grok, Antigravity, Cursor, OpenCode** or a terminal, and it opens in that folder, whether on this PC or on a VM or server you reach over SSH.
+- Click a folder and choose **Claude Code, Codex, Grok, Antigravity, Cursor, OpenCode** or a terminal, and it opens in that folder, whether on this PC or on a VM or server you reach over SSH. When this PC and a Claude you started in one of its terminals have gone unused for 10 minutes, that Claude moves into Lepons and carries on the same conversation (**Also bring Claude opened in a terminal into Lepons** in **⚙ Settings**).
 - **Local LLMs and API-key models**: run a model on your own server (Ollama, LM Studio, vLLM) or behind an OpenRouter, OpenAI, Anthropic, Google Gemini, DeepSeek or Groq API key in OpenCode. Pick it under **My LLM** when you open a session; API keys stay encrypted on this PC only under **⚙ Settings → My API keys**, and your authenticator code shows the originals.
-- Split right or down, up to eight panes. A pane gathers one project's (one machine and folder's) AI sessions, terminals and files as tabs; drag a tab to a pane's edge to split off a new pane.
-- **Chat UI (beta)**: turn it on in **⚙ Settings → Display** and Claude Code and Codex sessions show as message bubbles instead of a terminal, with code and tables laid out to read. Attach files and switch models right there.
+- Pick a shape across and down in **Pane layout** in the title bar to split the screen evenly into up to twelve panes (six per row at most). Each new session grows the layout one step. A pane gathers one project's (one machine and folder's) AI sessions, terminals and files as tabs; drag a tab to a pane's edge to split off a new pane.
+- **Chat UI (beta)**: turn it on in **⚙ Settings → Display** and Claude Code and Codex sessions show as message bubbles instead of a terminal, with code and tables laid out to read. Attach files and switch models right there. In a Claude session, type `/config` or `/permissions` to change the permission mode, auto-compact, answer language and permission rules in a Lepons window; `/agents`, `/hooks` and `/status` show subagents, hooks, the account and usage limits.
 - Markdown, code, images, PDF and HTML open in a pane, and files on remote machines can be edited in place and saved with **Ctrl+S** (**⌘+S** on macOS).
 - **Git tab**: press **Git** at the top of a pane to see that folder's branches, worktrees and changed files on one screen. Check the changed lines, then commit, push and pull there. **AI draft** has the AI on that PC write the commit message, in the app's language. Secret files such as `.env` or key files start out left out of the commit. Without git you get **Install git**, and when GitHub wants you signed in, **Log in to GitHub**.
 - **Browser in a pane**: the 🌐 at the top of a pane opens a web tab. Ctrl+click a `localhost` address in the terminal and it opens in the pane; a dev server started on a remote PC opens at the same address. Sign-ins are kept separately for each PC. **Screenshot** or **Pick an element** puts what you see into the message box of the AI in the same folder.
@@ -72,12 +74,16 @@ See what each session set out to do, how far it got, what it is doing now and wh
 
 ### 4. Bots
 
-An AI does the work on schedule. Say "run the tests every morning at 9" in a session and a window asks whether to make it a bot. Check the time and the job (edit them if you like) and allow it. You can also make one from **Bots** at the bottom left, and a bot can work in a remote folder (tmux needed).
+A bot is an AI with a name, an @name, a picture, a role and a memory. Each bot has its own chat and works in a folder on this PC or a remote one (remote needs tmux). Press **Bots** at the top left to open the **Control room**.
 
-- Bots run while Lepons is open. A turn missed while it was closed is offered once when you open it.
-- Your phone gets a notification when a bot is done.
-- Tell the bot "from now on, do it this way" and it remembers it for next time.
-- A bot edits files and runs commands without asking, so however it is made, you confirm it first.
+- **Control room and the leader.** A leader bot is there from the start. Write a task in the Control room and the leader hands it out to the right bots; when one finishes, the next picks up. Add an @name and only that bot answers. Bots also ask each other and hand work on.
+- **Making bots.** In **+ New bot**, choose **With the helper** (the Bot maker asks a few questions and proposes bots, each approved one by one), **8 templates**, **Blank bot** or **From a file**. Saying "run the tests every morning at 9" in a session also brings up a window offering to make a bot.
+- **AI and account.** Each bot has its own Claude Code, Codex or OpenCode and account, and can run on a model from **My LLMs** or **My API keys**. Such a bot needs a Claude or Codex sign-in on its PC to run.
+- **Schedules.** Press **Schedules** at the top left. Under today's timeline, bot schedules, folder AI schedules and PC schedules sit in one list. **Run now** starts one at once and **Pause** stops it. Bot schedules run while Lepons is open; a missed turn is offered when you open it.
+- **Memory.** When a bot finishes a job, it writes what it learned to its **Memory**, split into **Recent** and **To keep**. You can edit, forget or add lines yourself.
+- **For you.** A bot's question cards (with a ★ recommended answer), missed or failed runs and **Look-around suggestions** gather here. Your phone is notified when a bot is done or a run waits for approval.
+- **Permissions.** In a chat a bot asks with a card before it edits files or runs commands (**Ask first**). When a Claude bot works on a schedule set to **Go ahead**, commands that are hard to undo, such as deleting files or a force push, are blocked. Set this per bot in its settings.
+- **Sharing.** **Export to a file** in a bot's settings sends the bot as a file; the other side adds it with **From a file** in **+ New bot**. Memory goes along only if you choose, and the received bot's schedules arrive paused.
 - A bot uses the browser or the desktop only when **Allow using the browser** or **Allow controlling the desktop** is on in its settings. Both are off by default.
 
 ### 5. Carry on with another AI or account
@@ -104,8 +110,9 @@ Add only your own accounts. Using someone else's account or token may break the 
 
 - **Home at a glance.** See right away how many tasks are working, waiting for you or done; the ones that need an answer come first. Each AI's remaining usage and the last 7 days are here too.
 - **Session management.** Open and close sessions on each PC, and reconnect any that dropped. Work split into worktrees stays folded under its project until you tap to unfold it.
-- **Chat.** Pick up the conversation you started on the PC. Tap a choice the AI offers, type your own reply, or attach a photo or file.
+- **Chat.** Pick up the conversation you started on the PC. Tap a choice or question card the AI offers, type your own reply, or attach a photo or file.
 - **Notifications.** You are notified when an AI puts up a choice or stops on an error or a usage limit. Several at once become one, and nothing is sent while you are looking at the phone app. A notification carries the folder, AI and PC names and one fixed line.
+- **Bots.** The Bots tab opens on one chat with all your bots. Write a task and the leader bot hands it out to the right bots; add an @name and only that bot answers. Tap a bot in the **Bot list** to open its chat and see its role, memory and schedules. **Run now** starts a schedule at once, and a bot can be paused and resumed. A bot's questions and requests to make a bot gather in **For you**. Start a new bot from a template, with the helper, or blank.
 - **Workflow.** See on a map how your PCs, servers, folders and AI tasks connect. Tap a task for a short summary of its goal, progress and what it is doing now.
 - **Terminal and files.** Open your PC's terminal on your phone and run commands. Browse project folders with support for attaching and viewing images, readable code, and HTML.
 - **Secure connection.** Scan a QR code once to connect. Everything is end-to-end encrypted on its way through the relay (`relay.lepons.app`), which cannot read it, and signing in takes a password plus an authenticator code.
@@ -134,7 +141,7 @@ On the first launch a short guide walks through the main buttons. To see it agai
 - **This PC**: Windows 10/11 or macOS (Apple Silicon)
 - **Remote machines**: SSH access (password or key); tmux recommended
 - **AI agents**: the agents you use, installed and signed in. If one is missing, Lepons offers to install it and types the official installer into that machine's terminal.
-- **Phone (optional)**: the Lepons app. It does not have to be on the same network as the PC. One phone connects to a PC, and one phone can keep several PCs paired.
+- **Phone (optional)**: the Lepons app. It does not have to be on the same network as the PC. When the PC wakes or its network comes back, it reconnects to the phone at once. One phone connects to a PC, and one phone can keep several PCs paired.
 
 ## What Lepons connects to
 
@@ -158,9 +165,6 @@ Lepons checks for a new version when it starts and tells you. **Update now** dow
 
 **How long does a phone sign-in last?**
 Ten hours. The phone cannot reach a PC that is asleep, so turn off sleep in the PC's power settings.
-
-**How is this different from VS Code Remote-SSH or a terminal app?**
-Remote-SSH installs VS Code Server on the remote machine to build a dev environment there. Lepons installs nothing remotely, puts agent sessions from many machines in one window, and shows what they are doing on the map and on your phone.
 
 **Is it free?**
 Yes. Lepons is an open-source project under the MIT License, and its source code is in this repository.

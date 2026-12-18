@@ -5,7 +5,7 @@ import type { PcState } from "../shared/status.ts";
 import { answersOf } from "./answer.ts";
 import { passwordMatches, type PhoneAuth } from "./auth.ts";
 import type { CommandSuggestion } from "./suggest.ts";
-import type { AccountState, PhoneApproval, PhoneApprovalAnswer, PhoneBot, PhoneEvent, PhoneExecutor, PhoneNewBot, PhoneEvents, PhoneFailure, PhoneRoute, PhoneScreen, PhoneSessionView, PhonePc, PhoneState, PhoneUsage, PhoneUsageWindow, QueryName, ReplyOf, Unproven } from "./contract.ts";
+import type { AccountState, PhoneApproval, PhoneApprovalAnswer, PhoneBot, PhoneEvent, PhoneExecutor, PhoneFeedItem, PhoneNewBot, PhoneRoomItem, PhoneTemplate, PhoneEvents, PhoneFailure, PhoneRoute, PhoneScreen, PhoneSessionView, PhonePc, PhoneState, PhoneUsage, PhoneUsageWindow, QueryName, ReplyOf, Unproven } from "./contract.ts";
 import { extensionOf, safePath, viewTypes, type PhoneFileEntry } from "./docs.ts";
 import { validPushToken } from "./push.ts";
 import { inputFor } from "./input.ts";
@@ -92,11 +92,15 @@ export interface PhoneDeps {
   accounts(): Promise<Array<{ pc: string; agents: AccountRow[] }>>;
   /**
    * Types into a session, the pieces in order (see inputFor). False when the
-   * session is not open to take it; "queued" when it is kept to be typed once the person at the PC stops typing there.
+   * session is not open to take it; `queued` (its id) when it is kept to be typed once the person at the PC stops there.
+   * `n`: the phone's mark for the text, the same on a send again (POST /api/input).
    */
-  write(key: string, pieces: string[]): boolean | Promise<boolean | "queued">;
-  /** Has the PC type a whole question set's answers (phone/answer.ts): "stale" when `form` is not the set on screen, "bad" when the answers do not fit it. */
-  answer(key: string, form: string, answers: PhoneAnswer[]): Promise<PhoneAnswerResult | "stale" | "bad">;
+  write(key: string, pieces: string[], n?: string): boolean | Promise<boolean | { queued: string }>;
+  /**
+   * Has the PC type a whole question set's answers (phone/answer.ts): "stale" when `form` is not the set on screen, "bad" when the answers do not fit it.
+   * A bot's card only: "paused" (its bot is paused), "empty" (no words), "failed" (could not be passed on). A held card only: "answered" (the PC answered first).
+   */
+  answer(key: string, form: string, answers: PhoneAnswer[]): Promise<PhoneAnswerResult | "stale" | "bad" | "paused" | "empty" | "failed" | "answered">;
   /** The session's workflow, as the desktop's workflow view reads it. */
   /** With `before`, the events before that time instead of the newest. */
   workflow(key: string, before?: number): Promise<SessionWorkflowResult>;
@@ -122,8 +126,8 @@ export interface PhoneDeps {
   upload(key: string, name: string, bytes: Buffer): Promise<string | undefined>;
   /** How many phones are signed in, after any change to it. */
   signedIn(count: number): void;
-  /** The paired phone's Expo push token, already checked; undefined forgets it. `done`: the all-done push is wanted. */
-  pushToken(token: string | undefined, done: boolean): void;
+  /** The paired phone's Expo push token, already checked; undefined forgets it. `done`: the all-done push is wanted. `holds`: it answers held cards. */
+  pushToken(token: string | undefined, done: boolean, holds: boolean): void;
   /** The bots made on this PC and what its scheduler is doing for each (main/bot-scheduler.ts). */
   bots(): BotSource[];
   /** The 자동화 view's own buttons (main/index.ts). runBot and settleMissed throw "busy: ..." while a run is under way. */
@@ -134,6 +138,21 @@ export interface PhoneDeps {
   openBot(id: string): void;
   /** The AIs a bot may run, for the phone's 봇 만들기. */
   executors(): PhoneExecutor[];
+  /** 내가 볼 것's open items, as the phone shows them (main/index.ts). */
+  feed(): PhoneFeedItem[];
+  /** 봇 만들기's starting points. */
+  templates(): PhoneTemplate[];
+  /** The 지휘실's record; undefined before it is up. */
+  room(): PhoneRoomItem[] | undefined;
+  /** A line typed into the 지휘실, routed as the PC's own; the engine's reason when it went nowhere (no_target, chief_paused, ...). */
+  sendRoom(text: string): Promise<{ ok: true } | { ok: false; error: string }>;
+  /** A listed bot's role and memory lines, read from its profile; undefined when that could not be read. */
+  botMemory(id: string): Promise<{ role: string; memory: string[] } | undefined>;
+  /**
+   * The folder's 만들기 도우미, made if need be, its session opened: that session's key, or undefined when it could not be.
+   * `helper_file`: an old bot's profile file is where the helper's goes, which only the PC's own window asks about.
+   */
+  botHelper(nodeId: string, repoId: string): Promise<string | { error: "helper_file" } | undefined>;
   /** A bot made on the phone, which asked its own question: saved as the PC's form saves one. The PC's reason when it is not. */
   newBot(nodeId: string, repoId: string, bot: Omit<PhoneNewBot, "f">): Promise<{ ok: true } | { ok: false; error: string }>;
   /** The AI request waiting for a yes on this PC (main/approval.ts), as the phone shows it. */
@@ -146,7 +165,7 @@ export interface PhoneDeps {
 
 /** One bot as main hands it over: the 자동화 view's row of it (index.ts botRow), and where it is. botView makes the phone's PhoneBot of it. */
 export interface BotSource {
-  bot: Pick<BotRow, "id" | "name" | "fresh" | "paused" | "jobs" | "nextRun" | "last" | "runs" | "missed">;
+  bot: Pick<BotRow, "id" | "name" | "fresh" | "paused" | "jobs" | "nextRun" | "last" | "runs" | "missed" | "role" | "handle" | "picture" | "chief">;
   /** Its session's key (sessionKey's). */
   key: string;
   nodeId: string;
@@ -158,11 +177,14 @@ export interface BotSource {
   profile?: string;
 }
 
-/** The first line of a job's instructions, at most 80 characters. */
-const jobLine = (text: string): string => {
-  const chars = [...(text.trim().split("\n")[0] ?? "").trim()];
-  return chars.length > 80 ? `${chars.slice(0, 79).join("")}…` : chars.join("");
+/** Trimmed, at most `max` code points: past it, `max - 1` and "…". */
+const cut = (text: string, max: number): string => {
+  const chars = [...text.trim()];
+  return chars.length > max ? `${chars.slice(0, max - 1).join("")}…` : chars.join("");
 };
+const firstLine = (text: string): string => text.trim().split("\n")[0] ?? "";
+/** The first line of a job's instructions, at most 80 characters. */
+const jobLine = (text: string): string => cut(firstLine(text), 80);
 
 /**
  * What the phone is told of a bot: the 자동화 view's row less what is not the phone's -- a run's answer, its end, paths
@@ -182,10 +204,14 @@ export function botView(source: BotSource, open: boolean): PhoneBot {
     next: bot.nextRun ?? null,
     last: bot.last ? run(bot.last) : null,
     missed: bot.missed ? { ...bot.missed } : null,
-    jobs: bot.jobs.map((job) => ({ id: job.id, when: job.when, text: jobLine(job.instructions) })),
+    jobs: bot.jobs.map((job) => ({ id: job.id, when: job.when, text: jobLine(job.instructions), ...(job.paused ? { paused: true as const } : {}) })),
     runs: (bot.runs ?? []).slice(0, 10).map((each) => ({ ...run(each), ...text(each.jobId) })),
     ...(source.profile ? { profilePath: source.profile } : {}),
     sessionId: open ? sessionId(source.key) : null,
+    role: cut(bot.role, 200),
+    ...(bot.handle ? { handle: bot.handle } : {}),
+    ...(bot.picture ? { picture: bot.picture } : {}),
+    ...(bot.chief ? { chief: true as const } : {}),
   };
 }
 
@@ -319,6 +345,7 @@ export function createPhoneApi(deps: PhoneDeps, auth: PhoneAuth, now: () => numb
         ...(session.worktreeOf === undefined ? {} : { worktreeOf: session.worktreeOf, ...(session.worktree === undefined ? {} : { worktree: session.worktree }) }),
         ...(session.auto ? { auto: session.auto } : {}),
         ...(session.bot ? { bot: session.bot } : {}),
+        ...(session.dropped?.length ? { dropped: session.dropped } : {}),
       }))
       .sort((a, b) => moodOrder.indexOf(a.mood) - moodOrder.indexOf(b.mood)),
     pcs: pcList().map(({ id, label, state }): PhonePc => ({ id, label, state })),
@@ -573,12 +600,12 @@ export function createPhoneApi(deps: PhoneDeps, auth: PhoneAuth, now: () => numb
       const fields = (body ?? {}) as Unproven<typeof at>;
       const value = fields.token;
       if (value !== null && !validPushToken(value)) return fail(400, "token");
-      // Optional { done: false }: no all-done push for this phone.
-      const prefs = fields.prefs as { done?: unknown } | undefined;
-      if (prefs !== undefined && (typeof prefs !== "object" || prefs === null || Array.isArray(prefs) || (prefs.done !== undefined && typeof prefs.done !== "boolean"))) {
+      // Optional { done: false }: no all-done push for this phone. { holds: true }: it answers held cards.
+      const prefs = fields.prefs as { done?: unknown; holds?: unknown } | undefined;
+      if (prefs !== undefined && (typeof prefs !== "object" || prefs === null || Array.isArray(prefs) || [prefs.done, prefs.holds].some((one) => one !== undefined && typeof one !== "boolean"))) {
         return fail(400, "prefs");
       }
-      deps.pushToken(value ?? undefined, prefs?.done !== false);
+      deps.pushToken(value ?? undefined, prefs?.done !== false, prefs?.holds === true);
       return ok(at, { ok: true });
     }
 
@@ -650,9 +677,11 @@ export function createPhoneApi(deps: PhoneDeps, auth: PhoneAuth, now: () => numb
       }
       // An option's digit come after its question closed (a second tap, late over the relay) would be typed into the
       // agent's prompt as words. Enter, Esc and the arrows still go: an unnumbered picker and more take them.
-      if (!shell && typeof fields.key === "string" && /^[1-9]$/.test(fields.key) && !session?.ask) return fail(410, "no question");
-      const written = await deps.write(key, pieces);
-      if (written === "queued") return ok(at, { ok: true, queued: true });
+      // A bot's open card (phone-host decisionForm) is answered with its form only: its digit would be typed as words too.
+      // So is a card held for Claude's hook (held.ts): the terminal shows no question to take it.
+      if (!shell && typeof fields.key === "string" && /^[1-9]$/.test(fields.key) && (!session?.ask || /^(?:decision|hook)-/.test(session.ask.form?.id ?? ""))) return fail(410, "no question");
+      const written = await deps.write(key, pieces, typeof fields.n === "string" && /^[\w-]{1,64}$/.test(fields.n) ? fields.n : undefined);
+      if (typeof written === "object") return ok(at, { ok: true, queued: true, id: written.queued });
       if (written) liveInput(key);
       return written ? ok(at, { ok: true }) : fail(409, "closed");
     }
@@ -668,8 +697,10 @@ export function createPhoneApi(deps: PhoneDeps, auth: PhoneAuth, now: () => numb
       const answers = answersOf(fields.answers);
       if (typeof fields.form !== "string" || !/^[\w-]{1,100}$/.test(fields.form) || !answers) return fail(400, "answers");
       const result = await deps.answer(key, fields.form, answers);
-      if (result === "stale") return fail(409, "stale");
+      if (result === "stale" || result === "paused" || result === "answered") return fail(409, result);
       if (result === "bad") return fail(400, "answers");
+      if (result === "empty") return fail(400, "empty");
+      if (result === "failed") return fail(500, "failed");
       liveInput(key);
       return ok(at, result);
     }
@@ -678,12 +709,40 @@ export function createPhoneApi(deps: PhoneDeps, auth: PhoneAuth, now: () => numb
     if (at === "GET /api/bots") {
       const open = new Set(deps.sessions().map((session) => session.key));
       const places = deps.folders().map(({ nodeId, repoId, pc, folder, worktreeOf }) => ({ id: sessionId(`${nodeId}::${repoId}`), pc, folder, ...(worktreeOf === undefined ? {} : { worktreeOf }) }));
-      return ok(at, { bots: deps.bots().map((source) => botView(source, open.has(source.key))), places, executors: deps.executors() });
+      const feed = deps.feed().slice(0, 50).map((item) => ({ ...item, text: cut(item.text, 200) }));
+      const room = deps.room();
+      const last = room?.at(-1);
+      return ok(at, {
+        bots: deps.bots().map((source) => botView(source, open.has(source.key))), places, executors: deps.executors(), feed, templates: deps.templates(),
+        ...(room ? { room: last ? { preview: `${last.kind === "bot" ? `${last.from}: ` : ""}${cut(firstLine(last.text), 80)}`.trim(), at: last.at } : {} } : {}),
+      });
     }
-    if (at === "POST /api/bots/new") {
+    // The 지휘실: its last lines, each cut, and a line typed into it, checked as bot:room-send checks the window's.
+    if (at === "GET /api/bots/room") {
+      const room = deps.room();
+      if (!room) return fail(404, "room");
+      return ok(at, { items: room.slice(-50).map((item) => ({ ...item, text: cut(item.text, 2000) })) });
+    }
+    if (at === "POST /api/bots/room") {
+      if (body === "bad") return fail(400, "body");
+      const { text } = (body ?? {}) as Unproven<typeof at>;
+      if (typeof text !== "string" || text.trim() === "") return fail(400, "text");
+      if (text.length > 4000) return fail(413, "long");
+      if (!deps.room()) return fail(404, "room");
+      const sent = await deps.sendRoom(text);
+      if (sent.ok) return ok(at, { ok: true });
+      return sent.error === "no_target" ? fail(400, "no_target") : sent.error === "chief_paused" ? fail(409, "chief_paused") : sent.error === "paused" ? fail(409, "paused") : fail(500, "send");
+    }
+    if (at === "POST /api/bots/new" || at === "POST /api/bots/helper") {
+      if (body === "bad") return fail(400, "body");
       const fields = (body ?? {}) as Unproven<"POST /api/bots/new">;
       const folder = typeof fields.f === "string" ? deps.folders().find((one) => sessionId(`${one.nodeId}::${one.repoId}`) === fields.f) : undefined;
       if (!folder) return fail(404, "folder");
+      if (at === "POST /api/bots/helper") {
+        const key = await deps.botHelper(folder.nodeId, folder.repoId);
+        if (typeof key === "object") return fail(409, key.error);
+        return key === undefined ? fail(500, "helper") : ok(at, { sessionId: sessionId(key) });
+      }
       const text = (value: unknown, max: number) => (typeof value === "string" && value.length <= max ? value : undefined);
       const jobs = Array.isArray(fields.jobs) && fields.jobs.length <= 20
         ? fields.jobs.map((job: unknown) => {
@@ -696,8 +755,14 @@ export function createPhoneApi(deps: PhoneDeps, auth: PhoneAuth, now: () => numb
       const name = text(fields.name, 100);
       const role = text(fields.role, 4000);
       const executor = text(fields.executor, 40);
-      if (name === undefined || role === undefined || executor === undefined || !jobs || jobs.some((job) => job === undefined)) return fail(400, "bad bot");
-      const saved = await deps.newBot(folder.nodeId, folder.repoId, { name, role, executor, jobs: jobs as Array<{ when: string; instructions: string }> });
+      // Optional: absent stays absent, any other type is refused.
+      const handle = fields.handle === undefined ? undefined : text(fields.handle, 40) ?? null;
+      const template = fields.template === undefined ? undefined : text(fields.template, 64) ?? null;
+      if (name === undefined || role === undefined || executor === undefined || !jobs || jobs.some((job) => job === undefined) || handle === null || template === null) return fail(400, "bad bot");
+      const saved = await deps.newBot(folder.nodeId, folder.repoId, {
+        name, role, executor, jobs: jobs as Array<{ when: string; instructions: string }>,
+        ...(handle === undefined ? {} : { handle }), ...(template === undefined ? {} : { template }),
+      });
       return saved.ok ? ok(at, { ok: true }) : fail(400, saved.error);
     }
     if (at === "POST /api/approval" || at === "POST /api/approval/seen") {
@@ -706,7 +771,7 @@ export function createPhoneApi(deps: PhoneDeps, auth: PhoneAuth, now: () => numb
       if (at === "POST /api/approval/seen") return deps.seeApproval(id) ? ok(at, { ok: true }) : fail(409, "gone");
       return deps.answerApproval(body as PhoneApprovalAnswer) ? ok(at, { ok: true }) : fail(409, "gone");
     }
-    if (at === "POST /api/bots/run" || at === "POST /api/bots/pause" || at === "POST /api/bots/missed" || at === "POST /api/bots/open") {
+    if (at === "POST /api/bots/run" || at === "POST /api/bots/pause" || at === "POST /api/bots/missed" || at === "POST /api/bots/open" || at === "POST /api/bots/memory") {
       if (body === "bad") return fail(400, "body");
       const fields = (body ?? {}) as Unproven<"POST /api/bots/run"> & Unproven<"POST /api/bots/pause"> & Unproven<"POST /api/bots/missed">;
       const found = typeof fields.id === "string" ? deps.bots().find((one) => one.bot.id === fields.id) : undefined;
@@ -718,12 +783,19 @@ export function createPhoneApi(deps: PhoneDeps, auth: PhoneAuth, now: () => numb
           await start();
           return ok("POST /api/bots/run", { ok: true });
         } catch (error) {
-          return /^busy/.test(error instanceof Error ? error.message : "") ? fail(409, "busy") : fail(500, "run");
+          const said = error instanceof Error ? error.message : "";
+          // Paused after the check below: refused as the check would have.
+          return /^busy/.test(said) ? fail(409, "busy") : /^paused/.test(said) ? fail(409, "paused") : fail(500, "run");
         }
       };
       if (at === "POST /api/bots/open") {
         deps.openBot(id);
         return ok(at, { sessionId: sessionId(found.key) });
+      }
+      // Only that bot's memory, read on its PC now: not kept here.
+      if (at === "POST /api/bots/memory") {
+        const read = await deps.botMemory(id);
+        return read ? ok(at, { role: cut(read.role, 4000), memory: read.memory.slice(0, 200).map((line) => cut(line, 500)) }) : fail(500, "memory");
       }
       if (at === "POST /api/bots/pause") {
         if (typeof fields.paused !== "boolean") return fail(400, "paused");

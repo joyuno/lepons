@@ -1,9 +1,9 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 
-import { t } from "../i18n/i18n.ts";
+import { setLocale, t } from "../i18n/i18n.ts";
 import { sameQuestion, type ChatCard } from "./chat-ask.ts";
-import { GONE_MS, chatViewsNow, hookAction, hookChatCard, writeWaits, recheckIn, screenCardShown, terminalAnswered } from "./hook-cards.ts";
+import { GONE_MS, answeringHere, chatViewsNow, decisionAction, decisionChatCard, decisionFailure, hookAction, hookChatCard, newAsks, writeWaits, recheckIn, screenCardShown, terminalAnswered } from "./hook-cards.ts";
 
 const perm = (id = "1", always?: string) => ({ id, session: "local::a", kind: "permission" as const, tool: "Bash", target: "rm -rf b", ...(always ? { always } : {}) });
 
@@ -130,4 +130,60 @@ test("the screen card of an answered hook is hidden until the screen reads diffe
   assert.equal(screenCardShown(card, "b"), card);
   assert.equal(screenCardShown(card, undefined), card);
   assert.equal(screenCardShown(undefined, "a"), undefined);
+});
+
+const decision = { kind: "decision" as const, id: "f-1", botId: "b1", at: "2026-12-15T00:00:00Z", question: "어느 쪽?", options: [{ label: "A" }, { label: "B", detail: "느림" }, { label: "C", detail: "빠름" }], recommended: 2 };
+
+test("a decision card puts the recommended option first, starred, and maps presses back to the original option", () => {
+  const card = decisionChatCard(decision);
+  assert.deepEqual(card.options.map((o) => o.label), ["★ C", "A", "B", t("chat.ask.other"), t("chat.ask.chat")]);
+  assert.equal(card.options[0]!.detail, `${t("chat.decision.recommended")} · 빠름`);
+  assert.deepEqual(card.options.map((o) => o.n), [1, 2, 3, 4, 5]);
+  assert.deepEqual(decisionAction(decision, { do: "pick", n: 1 }), { pick: 2 });
+  assert.deepEqual(decisionAction(decision, { do: "pick", n: 2 }), { pick: 0 });
+});
+
+test("words on the free-text row answer it; the chat row dismisses", () => {
+  assert.deepEqual(decisionAction(decision, { do: "write", n: 4, text: " 다른 방법 " }), { text: "다른 방법" });
+  assert.deepEqual(decisionAction(decision, { do: "pick", n: 5 }), { dismiss: true });
+  assert.equal(decisionAction(decision, { do: "write", n: 4, text: "  " }), undefined);
+});
+
+test("a failed answer shows its own copy by the code before the colon, and drops the card only when it is gone", () => {
+  assert.deepEqual(decisionFailure("paused: the bot is paused"), { drop: false, note: t("bot.err.paused") });
+  assert.deepEqual(decisionFailure("bad_pick"), { drop: false, note: t("bot.err.bad_pick") });
+  for (const code of ["already", "gone", "unknown_feed: no such item"]) assert.equal(decisionFailure(code).drop, true);
+  assert.deepEqual(decisionFailure("no_such_code: x"), { drop: false });
+});
+
+test("a bot's permission card says 승인, never 허락", () => {
+  setLocale("ko");
+  const card = hookChatCard({ kind: "permission", id: "1", tool: "Bash", target: "npm test", always: "npm test:*" } as never, undefined, true);
+  assert.deepEqual(card.options.map((o) => o.label), ["승인", "항상 승인", "거절"]);
+  assert.equal(card.question, "Bash 사용을 승인할까요?");
+});
+
+test("answeringHere: a held question whose card on screen has a box, words or a step of its set -- not in a pane hidden by a zoom or another view", () => {
+  const ask = { id: "h1", session: "local::a", kind: "ask" as const, questions: [] };
+  const perm = { id: "p1", session: "local::a", kind: "permission" as const, tool: "Bash", target: "ls" };
+  const view = (answering: boolean, laidOut = true) => ({ answering: () => answering, element: { offsetParent: laidOut ? {} : null } });
+  const none = new Map<string, unknown>();
+  assert.equal(answeringHere("local::a", [ask], none, view(true)), true, "boxes or words on its card");
+  assert.equal(answeringHere("local::a", [ask], new Map([["h1", {}]]), view(false)), true, "a step of its set taken");
+  assert.equal(answeringHere("local::a", [ask], none, view(false)), false, "nothing begun");
+  // visibleSessions still lists a pane behind another's zoom or the map: nothing laid out, so no card to answer on.
+  assert.equal(answeringHere("local::a", [ask], new Map([["h1", {}]]), view(true, false)), false, "hidden pane");
+  assert.equal(answeringHere("local::a", [ask], none, undefined), false, "no chat");
+  assert.equal(answeringHere("local::b", [ask], none, view(true)), false, "another session's question");
+  assert.equal(answeringHere("local::a", [perm], none, view(true)), false, "a permission is held anyway");
+  // As sendHookViews puts them together: away, only the session answering on a laid-out card stays.
+  const views = new Map([["local::a", view(true)], ["local::b", view(true, false)]]);
+  const hooks = [ask, { ...ask, id: "h2", session: "local::b" }];
+  assert.deepEqual(chatViewsNow(["local::a", "local::b"], () => true, true, (key) => answeringHere(key, hooks, none, views.get(key))), ["local::a"]);
+});
+
+test("a held question come, in sight or not, rings once; the same card again or a permission (drawn in the terminal) does not", () => {
+  const ask = (id: string, session = "local::a") => ({ id, session, kind: "ask" as const, questions: [{ header: "H", question: "Q?", multiSelect: false, options: [{ label: "A" }] }] });
+  assert.deepEqual(newAsks([], [ask("1"), ask("2", "local::b")]).map((card) => card.id), ["1", "2"]);
+  assert.deepEqual(newAsks([ask("1")], [ask("1"), perm("p")]), [], "the same card again, or a permission, rings no more");
 });

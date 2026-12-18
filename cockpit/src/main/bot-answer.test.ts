@@ -45,6 +45,26 @@ test("two changed files mean no answer", async () => {
   assert.equal(await answerOfRun(r.machine, "claude", FOLDER, before, START, 5), undefined);
 });
 
+test("with several bots in one folder, only the bot's own changed record counts", async () => {
+  const r = rig();
+  r.put("bot.jsonl", rows(["user", "a", START - 9000]), 100);
+  r.put("other.jsonl", rows(["user", "b", START - 9000]), 100);
+  const before = await r.before();
+  r.put("bot.jsonl", rows(["user", "a", START - 9000], ["assistant", "봇.", START + 2000]), 300);
+  r.put("other.jsonl", rows(["user", "b", START - 9000], ["assistant", "다른 봇.", START + 2000]), 300);
+  const mine = async (id: string) => id.endsWith("bot.jsonl");
+  assert.equal(await answerOfRun(r.machine, "claude", FOLDER, before, START, 5, mine), "봇.");
+});
+
+test("a record whose ownership check fails (an SSH timeout) counts as not the bot's", async () => {
+  const r = rig();
+  r.put("bot.jsonl", rows(["user", "a", START - 9000]), 100);
+  const before = await r.before();
+  r.put("bot.jsonl", rows(["user", "a", START - 9000], ["assistant", "봇.", START + 2000]), 300);
+  const mine = async (): Promise<boolean> => { throw new Error("timeout"); };
+  assert.equal(await answerOfRun(r.machine, "claude", FOLDER, before, START, 5, mine), undefined);
+});
+
 test("a note older than the run's start is rejected, after one retry", async () => {
   const r = rig();
   r.put("bot.jsonl", rows(["user", "a", START - 9000]), 100);

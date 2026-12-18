@@ -1,4 +1,6 @@
+import { normalHandle } from "./mention.ts";
 import type { Mood, PcState, PhoneBot, When } from "./types.ts";
+import { memoryOf } from "./validate.ts";
 
 /** The words these put together, from i18n.ts: kept out, so they read the same under any language in a test. */
 export interface TimeWords {
@@ -52,35 +54,35 @@ export function botStatus(bot: Pick<PhoneBot, "state" | "last">): { word: "runni
 export const runTone = (status: PhoneBot["runs"][number]["status"]): "go" | "live" | "stop" | "muted" =>
   status === "done" ? "go" : status === "missed" ? "live" : status === "failed" ? "stop" : "muted";
 
-/** Today's due times of the bots not paused, minutes after midnight, in time order: the 오늘 card's dots. */
-export function todayPoints(bots: ReadonlyArray<Pick<PhoneBot, "name" | "paused" | "jobs">>, now: Date): Array<{ at: number; name: string }> {
-  const points = new Map<string, { at: number; name: string }>();
-  for (const bot of bots) {
-    if (bot.paused) continue;
-    for (const { when } of bot.jobs) {
-      if (when.days && !when.days.includes(now.getDay())) continue;
-      for (const hour of when.hour === undefined ? Array.from({ length: 24 }, (_, h) => h) : [when.hour]) {
-        const at = hour * 60 + when.minute;
-        points.set(`${at}\0${bot.name}`, { at, name: bot.name });
-      }
-    }
-  }
-  return [...points.values()].sort((a, b) => a.at - b.at);
-}
-
-/** The next due time of the bots not paused, and whose: the 오늘 card's "다음". */
-export function nextBot<B extends Pick<PhoneBot, "name" | "paused" | "next">>(bots: readonly B[]): { at: string; name: string } | undefined {
-  return bots.filter((bot) => !bot.paused && bot.next !== null)
-    .map((bot) => ({ at: bot.next!, name: bot.name }))
-    .sort((a, b) => Date.parse(a.at) - Date.parse(b.at))[0];
-}
-
 /** How a bot button's ask went (POST /api/bots/*): done, refused while a run is on or while paused, a bot gone, or not reached. */
 export function botReply(reply: { status: number; body?: unknown } | undefined): "ok" | "busy" | "paused" | "gone" | "failed" {
   const error = typeof reply?.body === "object" && reply.body !== null ? (reply.body as { error?: unknown }).error : undefined;
   if (reply?.status === 200) return "ok";
   if (reply?.status === 409) return error === "paused" ? "paused" : "busy";
   return reply?.status === 404 && error === "bot" ? "gone" : "failed";
+}
+
+/** POST /api/bots/memory: the role and memory lines; "old": a PC without the route; "gone": the bot is not on the PC; else "failed". */
+export function memoryReply(reply: { status: number; body?: unknown } | undefined): { status: "ok"; role: string; memory: string[] } | { status: "old" | "gone" | "failed" } {
+  const error = typeof reply?.body === "object" && reply.body !== null ? (reply.body as { error?: unknown }).error : undefined;
+  const got = reply?.status === 200 ? memoryOf(reply.body) : undefined;
+  if (got) return { status: "ok", ...got };
+  return { status: reply?.status === 404 ? (error === "bot" ? "gone" : error === "not found" ? "old" : "failed") : "failed" };
+}
+
+/** A line the bot wrote after work, `YYYY-MM-DD · what it learned` (same rule as the PC's memoryParts); any other line is to keep. */
+const DATED = /^(\d{4}-\d{2}-\d{2})(?:\s*[·:-]\s*|\s+)(.+)$/;
+
+/** Memory lines as the phone shows them: `recent`, dated, newest first (on one day, the later line first); `lasting`, the undated rest, in order. */
+export function memoryParts(lines: readonly string[]): { recent: { date: string; text: string }[]; lasting: string[] } {
+  const recent: { date: string; text: string }[] = [];
+  const lasting: string[] = [];
+  for (const line of lines) {
+    const m = DATED.exec(line);
+    if (m) recent.push({ date: m[1]!, text: m[2]! });
+    else lasting.push(line);
+  }
+  return { recent: recent.reverse().sort((a, b) => b.date.localeCompare(a.date)), lasting };
 }
 
 /** The PC groups in the order saved on this phone: the saved ones as saved, then new ones in the PC's order. */
@@ -148,19 +150,84 @@ export function wordsWhen(text: string): When | undefined {
 }
 
 /** Why the PC said no to a bot or a request's answer (its reason's code, before the colon), where the phone has words for it. */
-export const botProblems = ["no_folder", "same_name", "no_name", "name_too_long", "no_role", "too_long", "unsupported_schedule", "too_often", "no_instructions", "no_jobs", "no_tmux"] as const;
+export const botProblems = ["no_folder", "same_name", "no_name", "name_too_long", "no_role", "too_long", "unsupported_schedule", "too_often", "no_instructions", "no_jobs", "no_tmux", "handle_taken", "handle_reserved", "handle_empty", "handle_bad", "needs_login", "helper_file"] as const;
 export type BotProblem = (typeof botProblems)[number];
 
 /**
- * How POST /api/bots/new or /api/approval went: done; "gone", the request no longer waits; "old", a PC without the
+ * How POST /api/bots/new, /api/bots/helper or /api/approval went: done; "gone", the request no longer waits; "old", a PC without the
  * route; a reason the phone can word; else "failed" (refused for a reason it cannot, or not reached).
  */
 export function makeReply(reply: { status: number; body?: unknown } | undefined): "ok" | "gone" | "old" | BotProblem | "failed" {
   const error = typeof reply?.body === "object" && reply.body !== null ? (reply.body as { error?: unknown }).error : undefined;
   if (reply?.status === 200) return "ok";
   if (reply?.status === 409 && error === "gone") return "gone";
+  // POST /api/bots/helper: an old bot's profile file is where the helper's goes, asked about on the PC only.
+  if (reply?.status === 409 && error === "helper_file") return "helper_file";
   if (reply?.status === 404 && error === "not found") return "old";
   // A folder taken off the PC's list since it was read answers 404 "folder".
-  const code = reply?.status === 400 && typeof error === "string" ? error.split(":")[0]! : reply?.status === 404 && error === "folder" ? "no_folder" : "";
+  const said = reply?.status === 400 && typeof error === "string" ? error.split(":")[0]! : reply?.status === 404 && error === "folder" ? "no_folder" : "";
+  // A 부르는 이름 taken, reserved or empty has its own words; the rest (chars, length) is one "can't be used".
+  const code = said.startsWith("handle_") && !["handle_taken", "handle_reserved", "handle_empty"].includes(said) ? "handle_bad" : said;
   return (botProblems as readonly string[]).includes(code) ? (code as BotProblem) : "failed";
 }
+
+const PIC_RE = /^pic:(0[1-9]|1\d|20)(?::h([0-2]\d\d|3[0-5]\d))?$/;
+
+/** The 1-20 of a bot's picture id ("pic:07", or "pic:07:h300" recoloured), else undefined. */
+// ponytail: the phone draws a recoloured picture (pic:NN:hHHH) in its base colour; tint the body when two look alike in practice
+export const pictureNumber = (picture: string | undefined): number | undefined => {
+  const m = picture === undefined ? null : PIC_RE.exec(picture);
+  return m ? Number(m[1]) : undefined;
+};
+
+/** Each picture's body hue, pic:01 first: copied from cockpit/src/agent/bot-pictures.ts PICTURES (a test keeps them in step). */
+export const PICTURE_HUES: readonly number[] = [191, 36, 219, 11, 149, 260, 335, 212, 76, 36, 285, 153, 29, 2, 45, 216, 177, 19, 235, 22];
+
+/**
+ * A bot's own colour, as the PC picks it: its picture's hue, or the hue it was recoloured to (pic:NN:hHHH). `darkGround`:
+ * drawn on a dark ground (dark mode's page, light mode's ink bubble), so lighter. Undefined without a picture the phone knows.
+ */
+export function botColor(picture: string | undefined, darkGround: boolean): string | undefined {
+  const m = picture === undefined ? null : PIC_RE.exec(picture);
+  if (!m) return undefined;
+  const hue = m[2] !== undefined ? Number(m[2]) : PICTURE_HUES[Number(m[1]) - 1]!;
+  return darkGround ? `hsl(${hue}, 75%, 70%)` : `hsl(${hue}, 70%, 28%)`;
+}
+
+/** The 대화 list: a bot waiting on you first, then working ones, the rest in the PC's order. Preview: its open session's, else its role's first line. */
+export function botRows<B extends { id: string; sessionId: string | null; state: PhoneBot["state"]; role?: string }>(
+  bots: readonly B[],
+  sessions: ReadonlyArray<{ id: string; mood: Mood; preview?: string }>,
+): Array<{ bot: B; preview: string; badge?: "turn" | "working" | "missed" | "paused" }> {
+  const rank = { turn: 0, working: 1, paused: 3 } as const;
+  return bots
+    .map((bot) => {
+      const session = bot.sessionId === null ? undefined : sessions.find((s) => s.id === bot.sessionId);
+      const badge: "turn" | "working" | "missed" | "paused" | undefined =
+        session?.mood === "waiting" ? "turn" : session?.mood === "working" || bot.state === "running" ? "working"
+          : bot.state === "missed" || bot.state === "paused" ? bot.state : undefined;
+      return { bot, preview: session?.preview ?? bot.role?.split("\n")[0] ?? "", badge };
+    })
+    .map((row, i) => ({ row, i }))
+    .sort((a, b) => (rank[a.row.badge as keyof typeof rank] ?? 2) - (rank[b.row.badge as keyof typeof rank] ?? 2) || a.i - b.i)
+    .map(({ row }) => row.badge ? row : { bot: row.bot, preview: row.preview });
+}
+
+/** The 부르는 이름 prefilled from a name, as the PC's defaultHandle starts: lower case, Hangul/a-z/0-9/_ only, 16 characters, else "bot". */
+export const handleFrom = (name: string): string => [...normalHandle(name).replace(/[^가-힣a-z0-9_]/gu, "")].slice(0, 16).join("") || "bot";
+
+/**
+ * The bot just made, in the list read after: by its 부르는 이름 when one was sent, else by its name as the PC's saveBot
+ * keeps it: its clean() (control characters, bidi marks) and then " ` $ ; \ and line breaks removed, trimmed.
+ */
+export function madeBot<B extends { pc: string; folder: string; name: string; handle?: string }>(
+  bots: readonly B[], place: { pc: string; folder: string }, name: string, handle?: string,
+): B | undefined {
+  const saved = name.replace(/[\x00-\x1f\x7f-\x9f‎‏‪-‮⁦-⁩"`$;\\]/g, "").trim();
+  const sent = handle === undefined ? undefined : normalHandle(handle);
+  return bots.find((bot) => bot.pc === place.pc && bot.folder === place.folder
+    && (sent === undefined ? bot.name === saved : normalHandle(bot.handle ?? "") === sent));
+}
+
+/** The templates whose bot gets the browser (cockpit agent/bot-templates.ts `browser: true`; PhoneTemplate does not carry it). */
+export const templateBrowses = (id: string | undefined): boolean => id === "research";

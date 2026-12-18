@@ -4,6 +4,7 @@ import type { SessionState } from "../session/state.ts";
 import type { SessionStatus, TurnEnd } from "./status.ts";
 import type { BrowseResult } from "../browse/types.ts";
 import type { AgentKind, Executor, McpServer, Resume } from "../agent/agents.ts";
+import type { ClaudeAgent, ClaudeSettingsView, SettingsEdit, SettingsEditResult } from "../agent/claude-config.ts";
 import type { Locale } from "../i18n/i18n.ts";
 import { botSlug, type Bot } from "../agent/bots.ts";
 import type { DescribeItem, OsJob } from "../agent/os-jobs.ts";
@@ -44,17 +45,12 @@ interface NodeCommon {
   name?: string;
   /** Which coding agent this machine's sessions run. */
   agent: AgentKind;
-  /** This account's home on that machine, used to place the extra roots. */
+  /** This account's home on that machine, where its agents keep the folders' session records. */
   home: string;
   repos: RepoConfig[];
   /** False: not connected when Lepons starts, only when clicked. Absent means on. */
   autoConnect?: boolean;
 }
-
-/** Extra roots a machine offers beyond the folders explicitly registered. */
-export const extraRoots = {
-  agentData: [".claude", ".codex"],
-} as const;
 
 /**
  * A machine the cockpit can open a terminal on.
@@ -102,6 +98,10 @@ export function tmuxAtLeast(version: string | undefined, major: number, minor: n
 
 /** The id of the one local machine; there is never more than one. */
 export const localNodeId = "local";
+
+/** Nothing set up yet: no PC but this one, and no folder. This PC's entry alone is made at start (main's default 총괄). */
+export const nothingSetUp = (nodes: ReadonlyArray<{ kind: string; repos: readonly unknown[] }>): boolean =>
+  nodes.every((node) => node.kind === "local" && node.repos.length === 0);
 
 /** What connecting to a new machine found out about it. */
 export interface ConnectReport {
@@ -238,6 +238,9 @@ export function sessionKey(nodeId: string, repoId: string | null, terminal = fal
   if (bot !== undefined && repoId !== null) return `${nodeId}::${repoId}::bot:${botSlug(bot)}`;
   return repoId === null ? nodeId : `${nodeId}::${repoId}${terminal ? "::terminal" : ""}`;
 }
+
+/** A bot's own session: keyed by its fixed slug, so a rename keeps it. */
+export const botKey = (bot: Pick<Bot, "nodeId" | "repoId" | "slug">): string => sessionKey(bot.nodeId, bot.repoId, false, bot.slug);
 
 /** A session's project: its folder's key, the folder's own terminal and bots included. */
 export function projectOf(key: string): string {
@@ -460,6 +463,14 @@ export interface ScheduleForm {
 
 export type ScheduleDone = { ok: true } | { ok: false; error: string };
 
+/** One line of the 지휘실 record (userData/bot-room.json); bot fields hold bot ids. */
+export type RoomItem = { id: string; at: number } & (
+  | { kind: "user"; text: string; mode: "auto" | "at"; to: string[] }
+  | { kind: "reply"; bot: string; text?: string; failed?: string }
+  | { kind: "handoff"; from: string; to: string; mode: "ask" | "handoff" | "answer"; text: string }
+);
+export type BotMemoryDone = { ok: true; lines: string[] } | { ok: false; error: string };
+
 /** What a button on an existing job (launchd, cron, systemd, Task Scheduler) can do; edit takes a `when` as schedule_task words it. */
 export type OsJobDo = "pause" | "resume" | "run" | "log" | "edit";
 
@@ -484,6 +495,22 @@ export interface BotRow extends Bot {
   missed?: { count: number; at: string; jobId: string };
 }
 
+/**
+ * One thing in 내가 볼 것. A `failed` with reason `needs_approval`: a Codex or OpenCode run waits at an approval prompt
+ * (it settles when the run ends). Open = no `done`; `failed` on an open one = its answer could not be delivered.
+ */
+export type FeedBody =
+  | { kind: "missed"; jobId: string; due: string }
+  | { kind: "failed"; jobId: string; reason: string }
+  /** A bot's ask_you card. `room`: asked from a 지휘실 turn. `proposal`: the helper's bots to make. */
+  | { kind: "decision"; question: string; options: Array<{ label: string; detail?: string }>; recommended?: number; why?: string; room?: true; proposal?: BotProposal[] }
+  | { kind: "suggestion"; title: string; why: string }
+  /** A bot (`botId`) messaged another (`to`, a bot id) with message_bot; never settled. */
+  | { kind: "handoff"; to: string; mode: "ask" | "handoff"; text: string };
+export type FeedItem = FeedBody & { id: string; botId: string; at: string; done?: { at: string; choice?: string }; failed?: string };
+/** One bot the helper proposes to make, as create_bot takes it (`llm`: a 내 LLM's id or name). */
+export type BotProposal = { name: string; handle: string; intro: string; role: string; executor: AgentKind; llm?: string };
+
 /** The bot form: a new bot names its PC and folder; an edit its id. Each job's `when` is what schedule_task takes. */
 export interface BotForm {
   id?: string;
@@ -493,13 +520,25 @@ export interface BotForm {
   role: string;
   executor?: string;
   fresh?: boolean;
-  /** In run order; a kept job carries its id, so an edit keeps what is queued or due for it. */
-  jobs: Array<{ id?: string; when: string; instructions: string }>;
+  /** In run order; a kept job carries its id, so an edit keeps what is queued or due for it; absent paused keeps the kept job's. */
+  jobs: Array<{ id?: string; when: string; instructions: string; paused?: boolean }>;
   /** Existing OS jobs (OsJob ids) shown under this bot; absent keeps what it had. */
   linked?: string[];
   /** Absent keeps what the bot had; a new bot has both off. */
   browser?: boolean;
   desktop?: boolean;
+  /** Absent keeps what the bot had; llmId null clears it, and one given makes the bot OpenCode. */
+  handle?: string;
+  picture?: string;
+  intro?: string;
+  llmId?: string | null;
+  /** The Claude or Codex account its session starts on (설정 → AI 계정 id); null clears it (기본: the account order). */
+  account?: string | null;
+  /** A Claude bot on an Anthropic key (`account`): its model; null clears it. */
+  model?: string | null;
+  permit?: import("../agent/bots.ts").BotPermit;
+  chief?: boolean;
+  lookAround?: boolean;
 }
 
 /** 내 LLM connections (agent/local-llm.ts), which folder's OpenCode runs on which by session key, and 내 API 키 without the keys. */
@@ -538,15 +577,22 @@ export interface PhoneAsk {
 /**
  * A pending AskUserQuestion as Claude's record has it, sent only while it is the one on screen. `id` is its
  * tool_use id. Four questions at most, four options each; labels at most 120 characters, descriptions 200, questions 500
- * (an older phone drops a set with a longer one), each whole in questionFull (2000) when longer.
+ * (an older phone drops a set with a longer one), each whole in questionFull (2000) when longer. A bot's open ask_you
+ * card goes as a one-question set (`decision-<feed id>`); `recommended`: its ★ option, 0-based. A question or permission
+ * main holds for Claude's hook goes as `hook-<hold id>` (phone/held.ts); `permission`: a held permission, with no 직접 입력.
  */
 export interface PhoneAskForm {
   id: string;
-  questions: Array<{ header: string; question: string; questionFull?: string; multiSelect: boolean; options: Array<{ label: string; description?: string }> }>;
+  questions: Array<{ header: string; question: string; questionFull?: string; multiSelect: boolean; options: Array<{ label: string; description?: string }>; recommended?: number }>;
+  permission?: true;
 }
 
-/** One question's answer from the phone: its options' indexes (0-based), or a single-select's typed words. */
-export type PhoneAnswer = { picks: number[] } | { text: string };
+/**
+ * One question's answer from the phone: its options' indexes (0-based), or a single-select's typed words; or, for a
+ * multi-select of a held card only (`hook-…`, phone/held.ts), its ticks (none or more) and words together, as the PC's
+ * chat card sends ticks with 직접 입력. A phone sends that only for a held card, which only a PC that takes it shows.
+ */
+export type PhoneAnswer = { picks: number[] } | { text: string } | { picks: number[]; text: string };
 /**
  * How the PC's typing of a form went (phone/answer.ts). `step`: the question it stopped at, 0-based, the questions'
  * count for the review. "where": the set is not on screen; "stuck": a key did not show; "typed": the words did not;
@@ -599,6 +645,8 @@ export interface PhoneSession {
   worktree?: string;
   /** A bot's session: the renderer sends its slug (botOfKey), main swaps in the bot's name before the phone sees it. */
   bot?: string;
+  /** The phone's lines main kept for the window and then saw dropped (phone-host write), newest last. Main adds it. */
+  dropped?: string[];
 }
 
 /**
@@ -679,6 +727,8 @@ export interface SettingsInfo {
   logsDir: string;
   /** 자리를 오래 비우면 원격 연결 닫기 (main/away-close.ts). */
   awayClose: "off" | "2h" | "8h";
+  /** 터미널에서 연 Claude도 Lepons로 가져오기 (agent/outside-claude.ts); on unless turned off. */
+  adoptTerminal: boolean;
   /** 다른 PC에서 연결 is on: Lepons' allow left its record of what was there before (allow-ssh.ts ssh-prev.json). Windows only. */
   allowed?: boolean;
   /** Connected networks Windows calls Public: Lepons' rule does not open there. */
@@ -704,7 +754,7 @@ export interface AgentAccount {
 /** Where a sign-in run out of sight got to first: the address it opened (and Codex's code), done already, or back to the terminal. */
 export type AgentLoginStart = { url: string; code?: string } | { done: true } | { fallback: true };
 
-export type SettingsAction = "disconnect" | "disconnectPc" | "checkUpdate" | "allowOn" | "allowOff" | "copyKey" | "petChoose" | "petImport" | "petDelete" | "petOpenFolder" | "openLogs" | "phoneMenu" | "awayClose";
+export type SettingsAction = "disconnect" | "disconnectPc" | "checkUpdate" | "allowOn" | "allowOff" | "copyKey" | "petChoose" | "petImport" | "petDelete" | "petOpenFolder" | "openLogs" | "phoneMenu" | "awayClose" | "adoptTerminal";
 
 /** One PC's load, as far as it could be read; a field it could not read is left out. Sizes in bytes. */
 export interface PcResources {
@@ -854,6 +904,8 @@ export interface CockpitApi {
    */
   restartSession(nodeId: string, repoId: string | null, cols: number, rows: number, executor?: Executor, resume?: Resume, bypass?: boolean, terminal?: boolean, firstPrompt?: string, bot?: string, model?: string): Promise<SessionState>;
   writeSession(key: string, data: string): void;
+  /** Right after the chat composer's line and its Enter: what was typed last leaves no draft on the prompt line (bot-scheduler). */
+  lineSent(key: string): void;
   resizeSession(key: string, cols: number, rows: number): void;
   /**
    * A remote tmux session's scrolling, which lives in tmux rather than in the terminal: where its view is, after
@@ -963,12 +1015,19 @@ export interface CockpitApi {
   scheduleSave(form: ScheduleForm): Promise<ScheduleDone>;
   /** Comments out or restores its crontab line, or disables or enables its task. */
   schedulePause(id: string, paused: boolean): Promise<ScheduleDone>;
+  scheduleRunNow(id: string): Promise<ScheduleDone>;
   scheduleRemove(id: string): Promise<ScheduleDone>;
   /** The bots made here, each with its next wake-up and latest run. */
   botList(): Promise<BotRow[]>;
   /** Makes or rewrites one, after the same kind of question schedule_task asks. */
   botSave(form: BotForm): Promise<ScheduleDone>;
   botRemove(id: string): Promise<ScheduleDone>;
+  botMemory(id: string): Promise<BotMemoryDone>;
+  botMemorySave(id: string, before: string[], after: string[]): Promise<BotMemoryDone>;
+  /** Saves the bot as a .lepons-bot file the person picks; memory only when asked. */
+  botExport(id: string, withMemory: boolean): Promise<{ ok: true; path: string } | { ok: false; error: string }>;
+  /** Opens a .lepons-bot file and saves it here, paused and asking first, after the usual question. */
+  botImport(nodeId: string, repoId: string): Promise<{ ok: true; id: string; warning?: string } | { ok: false; error: string }>;
   botPause(id: string, paused: boolean): Promise<ScheduleDone>;
   /** A PC's existing timetable jobs, read only. */
   osJobs(nodeId: string): Promise<{ ok: true; jobs: OsJob[] } | { ok: false; error: string }>;
@@ -989,10 +1048,29 @@ export interface CockpitApi {
   osJobRename(nodeId: string, jobId: string, name: string): Promise<void>;
   /** The AI's one line per job, by item key: kept answers as they are, the rest (up to 20 of the items) in one Haiku call. A job it could not describe is left out; `failed`: the call got no answer. */
   osJobDescribe(items: DescribeItem[], locale: string): Promise<{ lines: Record<string, string>; failed?: true }>;
-  /** Wakes a bot now with its first job's instructions. */
-  botRunNow(id: string): Promise<ScheduleDone>;
+  /** Wakes a bot now with one job's instructions (its first without `jobId`), a paused job's too. */
+  botRunNow(id: string, jobId?: string): Promise<ScheduleDone>;
+  /** Pauses or resumes one of a bot's jobs. No approval: it only stops a timetable. */
+  botJobPause(botId: string, jobId: string, paused: boolean): Promise<ScheduleDone>;
+  /** The window started the bot's session again for its edit: `retired` (the AI it was for) is cleared. No approval. */
+  botRetiredDone(id: string, retired: AgentKind): Promise<void>;
+  /** One timetable added or edited: only a new job or new instructions ask, about that job alone. */
+  botJobSave(botId: string, job: { id?: string; when: string; instructions: string; paused?: boolean }): Promise<ScheduleDone>;
+  botJobRemove(botId: string, jobId: string): Promise<ScheduleDone>;
   /** Clears a bot's missed-run notice; with `run`, first runs the job it missed once. */
   botMissed(id: string, run: boolean): Promise<ScheduleDone>;
+  /** Everything in 내가 볼 것, oldest first, answered ones too. */
+  botFeed(): Promise<FeedItem[]>;
+  /** Answers one item: a missed run `run`/`skip`, a failed one `retry`/`dismiss`, a card `pick:<n>`/`text:<words>`/`dismiss`, a suggestion `start`/`skip`. */
+  botFeedAnswer(id: string, choice: string): Promise<ScheduleDone>;
+  onBotFeedChanged(handler: (items: FeedItem[]) => void): void;
+  /** The 지휘실 record, oldest first. */
+  botRoomList(): Promise<RoomItem[]>;
+  /** Says something in the 지휘실: no @ goes to the leader, with @ only to the @-named bots. Errors: no_target, chief_paused, paused, empty, bad_request. */
+  botRoomSend(text: string): Promise<ScheduleDone>;
+  onBotRoomChanged(handler: (items: RoomItem[]) => void): void;
+  /** The folder's hidden 만들기 도우미 bot, made on first call; open its chat by the id. */
+  botHelper(nodeId: string, repoId: string): Promise<{ ok: true; id: string } | { ok: false; error: string }>;
   /** Commits and changed files a worktree has beyond its base; null when git could not say. */
   worktreeChanges(nodeId: string, repoId: string): Promise<number | null>;
   /** The worktree's changes file by file, for comparing AIs side by side; null when git could not say. */
@@ -1057,7 +1135,7 @@ export interface CockpitApi {
   /** 멈추기 and 계속하게 하기 on a tab's band. */
   driveStop(tab: string): void;
   driveResume(tab: string): void;
-  /** 이 폴더 항상 허락 취소: the folder's sessions are asked again. */
+  /** 이 폴더 항상 허용 취소: the folder's sessions are asked again. */
   driveForget(project: string): void;
   /** Desktop control's state; onDesktopState hears each change (download progress included). */
   desktopState(): Promise<DesktopState>;
@@ -1068,7 +1146,7 @@ export interface CockpitApi {
   onDesktopBar(handler: (state: DesktopBarView | null) => void): void;
   /** The bar's 멈추기. */
   desktopStop(): void;
-  /** The bar's 이 폴더 항상 허락 취소 (shown only when the folder is always allowed). */
+  /** The bar's 이 폴더 항상 허용 취소 (shown only when the folder is always allowed). */
   desktopForget(): void;
   /** The bar's height in px as drawn (its ▾ list open or shut): the window follows. */
   desktopBarFit(height: number): void;
@@ -1125,6 +1203,12 @@ export interface CockpitApi {
   chatCommands(nodeId: string, repoId: string, agent: AgentKind, own: boolean): Promise<Array<{ name: string; description: string }>>;
   /** The session's MCP servers as `claude mcp list` prints them in its folder on its PC, its account's; undefined: it did not answer in 20 s. */
   chatMcp(nodeId: string, repoId: string, key: string): Promise<McpServer[] | undefined>;
+  /** The session's three Claude settings files on its PC, rules and hooks masked; undefined: no such session. */
+  claudeSettings(nodeId: string, repoId: string): Promise<ClaudeSettingsView | undefined>;
+  /** One rule or default-mode change to one of those files (main/claude-config-io.ts editClaudeSettings). */
+  claudeSettingsEdit(nodeId: string, repoId: string, edit: SettingsEdit): Promise<SettingsEditResult>;
+  /** The session's user and project subagents, descriptions masked; undefined: no such session. */
+  claudeAgents(nodeId: string, repoId: string): Promise<ClaudeAgent[] | undefined>;
   /**
    * The chat's /rewind: the session's record (`recordPath`, on its PC) copied up to just before the person's message
    * `userUuid`, under a new conversation id, beside it; the original is left as it is. The new id, or undefined.
@@ -1145,6 +1229,8 @@ export interface CockpitApi {
   /** The OS clipboard, for the terminal's copy/paste keys. */
   readClipboard(): string;
   writeClipboard(text: string): void;
+  /** Ctrl+V's own paste into what has the keyboard (webContents.paste): the chat's right-click menu, as the page cannot paste itself. */
+  pasteHere(): void;
   clipboardHasImage(): boolean;
   /** The path of a file copied in Explorer or Finder, or "". */
   clipboardFile(): string;
@@ -1173,18 +1259,20 @@ export interface CockpitApi {
    * The account a folder's Claude or Codex has just started on (agent/claude-accounts.ts), or is on after a `/login` in
    * it: `direct` its e-mail ("" unread) when that login is no account set up.
    */
-  onSessionAccount(handler: (key: string, agent: import("../agent/claude-accounts.ts").AccountAgent, account: string, direct?: string) => void): void;
+  onSessionAccount(handler: (key: string, agent: import("../agent/claude-accounts.ts").AccountAgent, account: string, direct?: string, pin?: string) => void): void;
   /** An AI session's read of a shared folder began (`start`) or ended (`end`, with `ok`). */
   onRepoRead(handler: (read: RepoRead) => void): void;
-  onHookCards(handler: (cards: HookCard[]) => void): void;
+  /** `answered`: the ids lately resolved with an answer (the phone's too), newest last. */
+  onHookCards(handler: (cards: HookCard[], answered: string[]) => void): void;
   hookAnswer(id: string, answer: HookAnswer): Promise<boolean>;
   hookRelease(id: string): void;
-  hookViews(sessions: string[]): void;
+  /** `open`: sessions whose chat view is on in a pane, shown or not (behind a zoom, another tab, the window away). */
+  hookViews(sessions: string[], answering: string[], open: string[]): void;
   /** A folder's AI moves to its next account; `why` "auth" when its sign-in failed rather than its limit. */
   claudeSwitch(nodeId: string, repoId: string, why?: "limit" | "auth"): Promise<{ account: string } | { none: true }>;
   /** The folder's AI onto the first account in its order not at its limit, the same conversation going on; none when already there. */
   /** Onto the first account not at its limit, or onto `account` when the operator picked one (its limit mark taken off). */
-  accountTop(nodeId: string, repoId: string, account?: string): Promise<{ account: string } | { none: true }>;
+  accountTop(nodeId: string, repoId: string, account?: string | { unpin: true }): Promise<{ account: string } | { none: true }>;
   /** A picture saved as a file in that PC's temp: the clipboard's (another PC's terminal), or `bytes` of `type` (the chat's composer, this PC too). */
   pasteImage(nodeId: string, bytes?: Uint8Array, type?: string): Promise<{ ok: true; path: string } | { ok: false; error: string }>;
   /** Files dropped onto a session on another PC, copied into a new folder in its temp: their paths there. */
@@ -1261,6 +1349,10 @@ export interface CockpitApi {
   /** A phone pressed "다시 연결" for this PC (node id). */
   onPhoneReconnect(handler: (nodeId: string) => void): void;
   /** A phone opened the terminal tab of a folder whose plain terminal is not open. */
+  /** A Claude from a terminal was ended there and its folder added: open it in a pane, going on with that conversation. */
+  onOutsideMoved(handler: (nodeId: string, repoId: string, sessionId: string, nodes: NodeConfig[]) => void): void;
+  /** Whether a Claude under that conversation id runs on this PC now, asked for up to a minute. */
+  outsideResumed(sessionId: string): Promise<boolean>;
   /** The phone asked for a closed folder's AI to be opened (POST /api/open). */
   onPhoneOpen(handler: (nodeId: string, repoId: string) => void): void;
   onPhoneTerminal(handler: (nodeId: string, repoId: string) => void): void;
@@ -1276,10 +1368,13 @@ export interface CockpitApi {
   /**
    * The phone's input for a session (POST /api/input, `pieces` as inputFor made them), typed by the window once the
    * person at its pane is not typing and the screen asks what it asked then: replyPhoneInput "go" once typed (main logs
-   * it), "queued" while it is kept past the wait (it still goes later), "gone" when its session closed for good.
+   * it), "queued" while it is kept past the wait (it still goes later), "gone" when it was dropped (its session closed,
+   * its question gone, its hold over, or 버리기).
    */
   onPhoneInputWait(handler: (requestId: string, key: string, pieces: string[]) => void): void;
   replyPhoneInput(requestId: string, step: "go" | "queued" | "gone"): void;
+  /** Main gave up on that phone input (no word from the window in its time) and told the phone it was dropped: never typed now. */
+  onPhoneInputCancel(handler: (requestId: string) => void): void;
 }
 
 /** What creating a secret-bearing file inside a repository found out. */
@@ -1377,6 +1472,7 @@ export const channels = {
   usageChanged: "app:usage-changed",
   setMcpAgents: "share:mcp-agents",
   pasteImage: "app:paste-image",
+  pasteHere: "app:paste-here",
   dropFiles: "app:drop-files",
   powerAction: "window:power-action",
   toggleMaximize: "window:toggle-maximize",
@@ -1424,6 +1520,7 @@ export const channels = {
   restartSession: "session:restart",
   writeSession: "session:write",
   resizeSession: "session:resize",
+  lineSent: "session:line-sent",
   tmuxScroll: "session:tmux-scroll",
   stopSession: "session:stop",
   data: "session:data",
@@ -1493,10 +1590,15 @@ export const channels = {
   scheduleLog: "schedule:log",
   scheduleSave: "schedule:save",
   schedulePause: "schedule:pause",
+  scheduleRunNow: "schedule:run-now",
   scheduleRemove: "schedule:remove",
   botList: "bot:list",
   botSave: "bot:save",
   botRemove: "bot:remove",
+  botMemory: "bot:memory",
+  botMemorySave: "bot:memory-save",
+  botExport: "bot:export",
+  botImport: "bot:import",
   botPause: "bot:pause",
   osJobs: "osjobs:list",
   osJobsCached: "osjobs:cached",
@@ -1507,7 +1609,18 @@ export const channels = {
   osJobRename: "osjobs:rename",
   osJobDescribe: "osjobs:describe",
   botRunNow: "bot:run",
+  botJobPause: "bot:job-pause",
+  botRetiredDone: "bot:retired-done",
+  botJobSave: "bot:job-save",
+  botJobRemove: "bot:job-remove",
   botMissed: "bot:missed",
+  botFeed: "bot:feed",
+  botFeedAnswer: "bot:feed-answer",
+  botFeedChanged: "bot:feed-changed",
+  botRoomList: "bot:room-list",
+  botRoomSend: "bot:room-send",
+  botRoomChanged: "bot:room-changed",
+  botHelper: "bot:helper",
   worktreeChanges: "worktree:changes",
   gitChanges: "git:changes",
   gitBadge: "git:badge",
@@ -1547,6 +1660,9 @@ export const channels = {
   chatPhoto: "workflow:chat-photo",
   chatCommands: "chat:commands",
   chatMcp: "chat:mcp",
+  claudeSettings: "chat:claudeSettings",
+  claudeSettingsEdit: "chat:claudeSettingsEdit",
+  claudeAgents: "chat:claudeAgents",
   rewindConversation: "chat:rewind",
   makeFolder: "files:make-folder",
   makeFile: "files:make-file",
@@ -1568,7 +1684,10 @@ export const channels = {
   askForm: "phone:ask-form",
   phoneInputWait: "phone:input-wait",
   phoneInputReply: "phone:input-reply",
+  phoneInputCancel: "phone:input-cancel",
   phoneOpen: "phone:open",
+  outsideMoved: "outside:moved",
+  outsideResumed: "outside:resumed",
   phoneForgot: "phone:forgot",
   phoneQr: "phone:qr",
   relayAction: "phone:relay",
@@ -1604,6 +1723,8 @@ export interface TerminalMenuMore {
   otherAi?: boolean;
   /** The AI's accounts (more than one), the one it is on marked. */
   accounts?: Array<{ id: string; label: string; on: boolean }>;
+  /** The item back to the default order (action `unpin`), while the session's account is pinned: its label. */
+  unpin?: string;
   /** Open the folder's terminal. */
   terminal?: boolean;
   /** Show only this pane, or the layout again. */

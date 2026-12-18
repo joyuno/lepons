@@ -1,3 +1,5 @@
+import { appendFile, rename, stat } from "node:fs/promises";
+
 import { encodeMessage, Inbox, pcRespond, type Handshake, type KeyPair, type Message } from "./protocol.ts";
 
 /**
@@ -69,6 +71,8 @@ export interface RelayClientOptions {
   timers?: RelayTimers;
   random?: () => number;
   now?: () => number;
+  /** One line per drop, per link back and per wake that dialed (relay.log, appendRelayLog): never the room id past its first 6. */
+  log?(line: string): void;
 }
 
 const realTimers: RelayTimers = {
@@ -86,6 +90,31 @@ export const backoffMs = (attempt: number, random: number) => Math.min(60_000, 1
  */
 const STEADY_LINK_MS = 5 * 60_000;
 export const replacedWaitMs = (times: number) => Math.min(600_000, 60_000 * 2 ** times);
+
+/** relay.log's size before it moves to relay.log.1: some 2,500 lines, two files at most. */
+export const RELAY_LOG_BYTES = 256 * 1024;
+
+/** Every relay log write, one after another: two at the cap would each move the file, the second a fresh one over .1. */
+let relayLogWrites: Promise<void> = Promise.resolve();
+
+/**
+ * A time-stamped line to the relay log; one past `max` bytes moves the file to `.1` first (the older .1 goes).
+ * A file that cannot move (held open without delete sharing) takes the line anyway and moves on a later one.
+ */
+export function appendRelayLog(file: string, line: string, at = new Date(), max = RELAY_LOG_BYTES): Promise<void> {
+  const write = async () => {
+    if ((await stat(file).then((info) => info.size, () => 0)) >= max) await rename(file, `${file}.1`).catch(() => undefined);
+    await appendFile(file, `${at.toISOString()} ${line}\n`);
+  };
+  const done = relayLogWrites.then(write);
+  relayLogWrites = done.catch(() => undefined);
+  return done;
+}
+
+/** The relay pings every 30 s and closes a socket whose pong is 10 s late (relay/main.go pingEvery, pongWait): away this long, ours is gone. */
+export const RELAY_GONE_MS = 40_000;
+
+const secs = (ms: number) => `${(ms / 1000).toFixed(1)}s`;
 
 interface Link {
   handshake: Handshake;
@@ -106,6 +135,13 @@ export class RelayClient {
   #attempt = 0;
   #evictions = 0;
   #linkUpAt: number | undefined;
+  /** While a 4000's wait is on: a wake leaves it. */
+  #replaced = false;
+  /** When the socket opened; undefined while dialing. */
+  #upAt: number | undefined;
+  /** For the log: when the relay was last lost, and the dials since. */
+  #droppedAt: number | undefined;
+  #dials = 0;
   #running = false;
   #joined = false;
   #link: Link | undefined;
@@ -127,8 +163,31 @@ export class RelayClient {
     this.#dial();
   }
 
+  /**
+   * This PC woke from sleep, was unlocked, or its network came back: a backoff wait ends now and counts from the start.
+   * A 4000's wait stands: another device has the seat. Waking from sleep or the network back also dials afresh over an
+   * open socket no phone is on: it may have died with no word (the client sends nothing on its own to find out). One a
+   * phone is on only when `awayMs` (asleep or offline) reached RELAY_GONE_MS: the relay has closed it and told the phone,
+   * and the close never got here. Under that the relay may still hold it, and a live phone is not cut off on a guess.
+   */
+  wake(why: "resume" | "unlock" | "online", awayMs = 0): void {
+    if (!this.#running || this.#replaced) return;
+    if (this.#timer !== undefined) {
+      this.#timers.clear(this.#timer);
+      this.#timer = undefined;
+      this.#note(`wake=${why}`);
+    } else if (why !== "unlock" && this.#upAt !== undefined && (!this.#link || awayMs >= RELAY_GONE_MS)) {
+      this.#hangUp();
+      this.#lost();
+      this.#note(`wake=${why}${awayMs > 0 ? ` away=${secs(awayMs)}` : ""} redial`);
+    } else return;
+    this.#attempt = 0;
+    this.#dial();
+  }
+
   stop(status: RelayStatus = { kind: "off" }): void {
     this.#running = false;
+    this.#droppedAt = undefined;
     if (this.#timer !== undefined) this.#timers.clear(this.#timer);
     this.#timer = undefined;
     this.#hangUp();
@@ -163,7 +222,38 @@ export class RelayClient {
     this.stop();
   }
 
+  #now(): number {
+    return (this.#options.now ?? Date.now)();
+  }
+
+  #note(line: string): void {
+    this.#options.log?.(`room=${this.#options.roomId.slice(0, 6)} ${line}`);
+  }
+
+  /** The relay was lost: the clock for "back after" starts, unless it already runs. */
+  #lost(): void {
+    if (this.#droppedAt !== undefined) return;
+    this.#droppedAt = this.#now();
+    this.#dials = 0;
+  }
+
+  /** Logs the drop of the socket that was up since `upAt`, then what follows. */
+  #dropped(what: string, upAt: number | undefined, next: string): void {
+    this.#note(`drop ${what} up=${upAt === undefined ? "-" : secs(this.#now() - upAt)} next=${next}`);
+  }
+
+  #opened(): void {
+    this.#upAt = this.#now();
+    // Back in the room is back on its feet: a drop now starts the backoff over, phone or not.
+    this.#attempt = 0;
+    if (this.#droppedAt !== undefined) this.#note(`back after=${secs(this.#upAt - this.#droppedAt)} dials=${this.#dials}`);
+    this.#droppedAt = undefined;
+    this.#options.status({ kind: "waiting" });
+  }
+
   #dial(): void {
+    this.#replaced = false;
+    this.#dials++;
     this.#options.status({ kind: "connecting" });
     let socket: RelaySocket;
     try {
@@ -174,16 +264,19 @@ export class RelayClient {
     }
     this.#socket = socket;
     socket.binaryType = "arraybuffer";
-    socket.onopen = () => this.#options.status({ kind: "waiting" });
+    socket.onopen = () => this.#opened();
     socket.onmessage = (event) => this.#receive(event.data);
     socket.onclose = (event) => this.#closed(event.code);
     // A close always follows.
     socket.onerror = () => undefined;
   }
 
-  #retry(): void {
+  /** Returns the wait. */
+  #retry(): number {
     this.#options.status({ kind: "connecting" });
-    this.#dialIn(backoffMs(this.#attempt++, (this.#options.random ?? Math.random)()));
+    const ms = backoffMs(this.#attempt++, (this.#options.random ?? Math.random)());
+    this.#dialIn(ms);
+    return ms;
   }
 
   #dialIn(ms: number): void {
@@ -194,26 +287,33 @@ export class RelayClient {
   }
 
   #closed(code: number): void {
+    const upAt = this.#upAt;
     this.#socket = undefined;
     this.#hangUp();
     if (!this.#running) return;
+    this.#lost();
     if (code === 4000) {
       this.#options.status({ kind: "replaced" });
-      const now = (this.#options.now ?? Date.now)();
+      const now = this.#now();
       if (this.#linkUpAt !== undefined && now - this.#linkUpAt >= STEADY_LINK_MS) this.#evictions = 0;
       this.#linkUpAt = undefined;
-      this.#dialIn(replacedWaitMs(this.#evictions++));
+      const ms = replacedWaitMs(this.#evictions++);
+      this.#replaced = true;
+      this.#dialIn(ms);
+      this.#dropped(`code=${code}`, upAt, `replaced wait=${secs(ms)}`);
     } else if (code === 1003 || code === 1009) {
       console.warn(`[relay] closed ${code}`);
       this.stop({ kind: "error" });
+      this.#dropped(`code=${code}`, upAt, "error");
     }
-    else this.#retry();
+    else this.#dropped(`code=${code}`, upAt, `retry wait=${secs(this.#retry())}`);
   }
 
   /** Our own end of the socket and the link on it, without a status. */
   #hangUp(): void {
     this.#endLink();
     this.#joined = false;
+    this.#upAt = undefined;
     const socket = this.#socket;
     this.#socket = undefined;
     if (!socket) return;
@@ -223,8 +323,11 @@ export class RelayClient {
 
   /** A frame that does not open kills the session: drop the socket and dial again for fresh keys. */
   #fail(): void {
+    const upAt = this.#upAt;
     this.#hangUp();
-    if (this.#running) this.#retry();
+    if (!this.#running) return;
+    this.#lost();
+    this.#dropped("bad-frame", upAt, `retry wait=${secs(this.#retry())}`);
   }
 
   #endLink(): void {

@@ -3,7 +3,9 @@ import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
 import { EventEmitter } from "node:events";
 
-import { agentKinds, agents, agentSpec, codexTokenVariable, programOf, delegateAgents, envPrefix, isAgentKind, isConversationId, botDenyFlag, launchFlags, launchResume, mcpCommandAgents, mcpFileAgents, mcpFileWith, mcpRegisterScript, mcpUnregisterScript, resumeLine, signedInFrom, startQuestion, toolsBridgeAgents, typeWhenSettled, usageLimitAgents, withUpdate, type AgentCapabilities, type AgentKind } from "./agents.ts";
+import { readFileSync } from "node:fs";
+
+import { agentKinds, agents, agentSpec, answerTrust, asksAtStart, trustKey, codexTokenVariable, programOf, delegateAgents, envPrefix, isAgentKind, isConversationId, botDenyFlag, launchFlags, launchResume, mcpCommandAgents, mcpFileAgents, mcpFileWith, mcpRegisterScript, mcpUnregisterScript, resumeLine, signedInFrom, startQuestion, toolsBridgeAgents, typeWhenSettled, usageLimitAgents, withUpdate, type AgentCapabilities, type AgentKind } from "./agents.ts";
 import { startupLine, type Session } from "../session/state.ts";
 
 /** The command that registers the endpoint with an agent that has one. */
@@ -499,6 +501,136 @@ test("a resumed Antigravity is told to fork once its screen settles", () => {
     up = true;
     mock.timers.tick(1500);
     assert.deepEqual(s4.written, ["봇 머리말"], "typed at the first quiet after it is known up, with no new output needed");
+  } finally {
+    mock.timers.reset();
+  }
+});
+
+test("a folder-trust question's key goes to its yes; no other question gets one", () => {
+  // Claude 2.1.327: unnumbered, its cursor on "No, exit" first.
+  const picker = readFileSync(new URL("../phone/fixtures/claude-trust.txt", import.meta.url), "utf8");
+  assert.equal(trustKey(picker), "\x1b[B");
+  assert.equal(trustKey(picker.replace(" ❯ No, exit", "   No, exit").replace("   Yes, I trust this folder", " ❯ Yes, I trust this folder")), "\r");
+  assert.equal(trustKey("\x1b[1mDo you trust the files in this folder?\x1b[0m\r\n\x1b[36m❯ 1. Yes, proceed\x1b[0m\r\n  2. No, exit"), "\r");
+  // Codex: a folder that is no repository opens on its no.
+  assert.equal(trustKey("Do you trust the contents of this directory?\r\n  1. Yes, continue\r\n› 2. No, quit\r\n Press enter to continue"), "1");
+  assert.equal(trustKey("you may wish to allow Codex to work in this folder without asking for approval.\r\n› 1. Yes, allow Codex to work in this folder\r\n  2. No, ask me"), "\r");
+  // Whose default is No, or that is no folder's trust: left alone.
+  assert.equal(trustKey("Do you want to use this API key?\r\n  1. Yes\r\n❯ 2. No (recommended)"), undefined);
+  assert.equal(trustKey("Bypass Permissions mode\r\n❯ 1. No, exit\r\n  2. Yes, I accept"), undefined);
+  assert.equal(trustKey("Hooks need review\r\n› 2. Trust all and continue"), undefined);
+  // A trust screen still in the tail (a title OSC in it) and an API key question drawn after it: not answered as trust.
+  const stale = "Quick safety check: Is this a project you created or one you trust?\r\n\x1b]0;Claude\x07❯ No, exit\r\n   Yes, I trust this folder\r\n";
+  assert.equal(trustKey(`${stale} Do you want to use this API key?\r\n  1. Yes\r\n❯ 2. No (recommended)`), undefined);
+  assert.equal(trustKey(stale), "\x1b[B", "the OSC is no text");
+  // Wrapped on a narrow pane; Claude's ">" cursor as menu.ts reads it.
+  assert.equal(trustKey(" Quick safety check: Is this a project you created or one you\r\n trust?\r\n ❯ No, exit\r\n   Yes, I trust this folder"), "\x1b[B");
+  assert.equal(trustKey("Do you trust the files in this folder?\r\n> 1. Yes, proceed\r\n  2. No, exit"), "\r");
+  // A redraw of the cursor's cells alone is no question.
+  assert.equal(trustKey("\x1b[14;2H \x1b[15;2H❯"), undefined);
+});
+
+test("a bot's folder-trust question is answered, then its line typed; an API key question still holds it", () => {
+  mock.timers.enable({ apis: ["setTimeout"] });
+  try {
+    const fake = () => Object.assign(new EventEmitter(), { written: [] as string[], screen: "", write(data: string) { this.written.push(data); } });
+    const s = fake();
+    s.on("data", (chunk: Buffer) => void (s.screen += String(chunk)));
+    answerTrust(s as unknown as Session, agents.claude.readyMark);
+    typeWhenSettled(s as unknown as Session, "봇 머리말", 3000, startQuestion, undefined, agents.claude.readyMark);
+    const picker = readFileSync(new URL("../phone/fixtures/claude-trust.txt", import.meta.url), "utf8");
+    s.emit("data", Buffer.from(picker));
+    mock.timers.tick(500);
+    assert.deepEqual(s.written, ["\x1b[B"], "to the yes row first");
+    assert.equal(asksAtStart(s.screen, agents.claude.readyMark), true, "a scheduled run still waits");
+    s.emit("data", Buffer.from(picker.replace(" ❯ No, exit", "   No, exit").replace("   Yes, I trust this folder", " ❯ Yes, I trust this folder")));
+    mock.timers.tick(500);
+    assert.deepEqual(s.written, ["\x1b[B", "\r"], "Enter once the cursor is seen on it");
+    s.emit("data", Buffer.from("\x1b[2J❯ \r\n  ? for shortcuts"));
+    assert.equal(asksAtStart(s.screen, agents.claude.readyMark), false, "and a scheduled run goes on");
+    mock.timers.tick(400);
+    mock.timers.tick(1000);
+    assert.deepEqual(s.written, ["\x1b[B", "\r", "봇 머리말", "\r"]);
+    s.emit("data", Buffer.from(picker));
+    mock.timers.tick(60_000);
+    assert.equal(s.written.length, 4, "answered once");
+
+    // A terminal that redraws only the cells that changed: the cursor's, after the arrow.
+    const cells = fake();
+    answerTrust(cells as unknown as Session, agents.claude.readyMark);
+    cells.emit("data", Buffer.from(`\x1b]0;Claude\x07${picker}`));
+    mock.timers.tick(500);
+    assert.deepEqual(cells.written, ["\x1b[B"]);
+    cells.emit("data", Buffer.from("\x1b[14;2H \x1b[15;2H\x1b[36m❯\x1b[0m"));
+    mock.timers.tick(500);
+    assert.deepEqual(cells.written, ["\x1b[B", "\r"]);
+    assert.equal(cells.listenerCount("data"), 0, "done at its Enter");
+
+    // A digit that only moved the cursor: Enter once the question shows it on the yes; one that answered: nothing more.
+    const codex = "Do you trust the contents of this directory?\r\n  1. Yes, continue\r\n› 2. No, quit\r\n Press enter to continue";
+    const moved = fake();
+    answerTrust(moved as unknown as Session, agents.codex.readyMark);
+    moved.emit("data", Buffer.from(codex));
+    mock.timers.tick(500);
+    assert.deepEqual(moved.written, ["1"]);
+    moved.emit("data", Buffer.from(codex.replace("  1. Yes", "› 1. Yes").replace("› 2. No", "  2. No")));
+    mock.timers.tick(500);
+    assert.deepEqual(moved.written, ["1", "\r"]);
+    const answered = fake();
+    answerTrust(answered as unknown as Session, agents.codex.readyMark);
+    answered.emit("data", Buffer.from(codex));
+    mock.timers.tick(500);
+    answered.emit("data", Buffer.from("› Ask Codex to do anything"));
+    mock.timers.tick(500);
+    assert.deepEqual(answered.written, ["1"], "an arrow's cell rule is not a digit's");
+    assert.equal(answered.listenerCount("data"), 1, "still listening until the prompt's mark");
+    answered.emit("data", Buffer.from("\x1b]7501;state=idle:app=codex\x1b\\"));
+    mock.timers.tick(500);
+    assert.equal(answered.listenerCount("data"), 0);
+
+    const key = fake();
+    answerTrust(key as unknown as Session, agents.claude.readyMark);
+    typeWhenSettled(key as unknown as Session, "봇 머리말", 3000, startQuestion, undefined, agents.claude.readyMark);
+    key.emit("data", Buffer.from("Do you want to use this API key?\r\n  1. Yes\r\n❯ 2. No (recommended)"));
+    mock.timers.tick(60_000);
+    assert.deepEqual(key.written, [], "held for the person");
+    mock.timers.tick(120_000);
+    assert.equal(key.listenerCount("state"), 1, "the answerer gone after its while; the line still waits");
+  } finally {
+    mock.timers.reset();
+  }
+});
+
+test("Claude 2.1.348's trust screen as Windows' ConPTY draws it: answered, and no line typed into it meanwhile", () => {
+  // Its words apart by ESC[1C, its rows by ESC[r;cH; after Down only the two rows' changed cells come again.
+  const captured = JSON.parse(readFileSync(new URL("./claude-trust-conpty.json", import.meta.url), "utf8")) as Record<string, { start: string[]; afterDown: string[] }>;
+  mock.timers.enable({ apis: ["setTimeout"] });
+  try {
+    const fake = () => Object.assign(new EventEmitter(), { written: [] as string[], write(data: string) { this.written.push(data); } });
+    for (const [cols, { start, afterDown }] of Object.entries(captured)) {
+      assert.equal(trustKey(start.join("")), "\x1b[B", `${cols} columns`);
+      assert.equal(asksAtStart(start.join(""), agents.claude.readyMark), true, `${cols} columns`);
+      const s = fake();
+      answerTrust(s as unknown as Session, agents.claude.readyMark);
+      typeWhenSettled(s as unknown as Session, "봇 머리말", 3000, startQuestion, () => true, agents.claude.readyMark);
+      for (const chunk of start) s.emit("data", Buffer.from(chunk));
+      mock.timers.tick(5000);
+      assert.deepEqual(s.written, ["\x1b[B"], `${cols} columns: Down, nothing typed`);
+      for (const chunk of afterDown) s.emit("data", Buffer.from(chunk));
+      mock.timers.tick(5000);
+      assert.deepEqual(s.written, ["\x1b[B", "\r"], `${cols} columns: Enter once the cursor is drawn on the yes`);
+      s.emit("data", Buffer.from("\x1b[2J❯ \r\n  ? for shortcuts"));
+      mock.timers.tick(400);
+      mock.timers.tick(1000);
+      assert.deepEqual(s.written, ["\x1b[B", "\r", "봇 머리말", "\r"], `${cols} columns: then the line`);
+
+      // Nobody answering: the line never goes in, nor its Enter, while the cursor is on "No, exit".
+      const alone = fake();
+      typeWhenSettled(alone as unknown as Session, "봇 머리말", 3000, startQuestion, () => true, agents.claude.readyMark);
+      for (const chunk of start) alone.emit("data", Buffer.from(chunk));
+      mock.timers.tick(60_000);
+      assert.deepEqual(alone.written, [], `${cols} columns`);
+    }
   } finally {
     mock.timers.reset();
   }

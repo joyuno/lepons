@@ -91,6 +91,10 @@ test("accounts: a login of its own is added, renamed and removed; a token's name
     again.host.markSpent("claude", token.id, Date.now() + 60_000);
     const cleared = await again.call(channels.claudeAccountsSet, { spent: { [login]: 0, [token.id + "x"]: Date.now() + 9e9 } }, "claude") as { spent?: Record<string, number> };
     assert.deepEqual(Object.keys(cleared.spent ?? {}), [login], "a mark is taken off by hand, and none is put on");
+    assert.ok((again.host.accounts("claude").back?.[token.id] ?? 0) > 0, "a mark taken off by hand is noted as back now");
+    assert.equal(again.host.accounts("claude").back?.[login], undefined);
+    const byReading = await again.call(channels.claudeAccountsSet, { back: { [login]: 0 } }, "claude") as { back?: Record<string, number> };
+    assert.ok((byReading.back?.[login] ?? 0) > 0, "an account full only by its reading is taken off by hand too");
     accounts = await again.call(channels.accountRemove, "claude", login) as typeof accounts;
     assert.deepEqual(accounts.order, ["", token.id]);
     assert.equal(accounts.names[login], undefined);
@@ -124,6 +128,73 @@ test("Cursor's accounts are its API keys in 내 API 키, and it takes no login o
     assert.equal((await call(channels.accountAdd, "grok", "개인") as { logins: string[] }).logins.length, 1, "Grok takes one");
   } finally {
     host.stop();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("a bot's 내 LLM goes by its own id; one removed since is unreachable, not another model", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "llm-host-"));
+  const handlers = new Map<string, (event: unknown, ...args: unknown[]) => unknown>();
+  const local = { id: "local", kind: "local" } as never;
+  const host = startLlmHost({
+    userData: dir,
+    ipcMain: { handle: (channel: string, run: (event: unknown, ...args: unknown[]) => unknown) => void handlers.set(channel, run) } as never,
+    nodes: () => [],
+    machineOf: () => { throw new Error("no machine"); },
+    sshOptions: () => { throw new Error("no ssh"); },
+    vault: { isEncryptionAvailable: () => true, encryptString: (text) => Buffer.from(text).reverse(), decryptString: (data) => Buffer.from(data).reverse().toString() },
+    twoFactor: { ready: () => false, check: () => false, onRenew: () => {} },
+  });
+  const call = (channel: string, ...args: unknown[]) => handlers.get(channel)!({}, ...args);
+  try {
+    await call(channels.llmSave, { name: "GPU PC · Qwen", baseUrl: "http://127.0.0.1:1/v1", model: "qwen" });
+    const [one] = host.llms();
+    assert.deepEqual(host.llms().map((l) => l.name), ["GPU PC · Qwen"]);
+    assert.deepEqual(Object.keys(one!).sort(), ["id", "name"], "never the URL or a key");
+    await call(channels.setFolderLlm, "local", "r1", one!.id);
+    assert.equal(await host.launchFor("local::r1::bot:리뷰어", local, "gone"), "unreachable");
+    assert.equal(await host.launchFor("local::r1::bot:리뷰어", local), "", "a bot with no llmId has none: the folder's is not borrowed");
+  } finally {
+    host.stop();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("a bot's own LLM wins over its folder's; a folder keeps its own", async () => {
+  const { createServer } = await import("node:http");
+  const server = createServer((_req, res) => res.end(JSON.stringify({ data: [{ id: "qwen" }, { id: "llama" }] })));
+  await new Promise<void>((done) => server.listen(0, "127.0.0.1", done));
+  const base = `http://127.0.0.1:${(server.address() as { port: number }).port}/v1`;
+  const dir = mkdtempSync(join(tmpdir(), "llm-host-"));
+  const handlers = new Map<string, (event: unknown, ...args: unknown[]) => unknown>();
+  const local = { id: "local", kind: "local" } as never;
+  const host = startLlmHost({
+    userData: dir,
+    ipcMain: { handle: (channel: string, run: (event: unknown, ...args: unknown[]) => unknown) => void handlers.set(channel, run) } as never,
+    nodes: () => [],
+    machineOf: () => { throw new Error("no machine"); },
+    sshOptions: () => { throw new Error("no ssh"); },
+    vault: { isEncryptionAvailable: () => true, encryptString: (text) => Buffer.from(text).reverse(), decryptString: (data) => Buffer.from(data).reverse().toString() },
+    twoFactor: { ready: () => false, check: () => false, onRenew: () => {} },
+  });
+  const call = (channel: string, ...args: unknown[]) => handlers.get(channel)!({}, ...args);
+  try {
+    await call(channels.llmSave, { name: "folder's", baseUrl: base, model: "qwen" });
+    await call(channels.llmSave, { name: "bot's", baseUrl: base, model: "llama" });
+    const [folderLlm, botLlm] = host.llms();
+    await call(channels.setFolderLlm, "local", "r1", folderLlm!.id);
+    const mine = await host.launchFor("local::r1::bot:리뷰어", local, botLlm!.id);
+    const folders = await host.launchFor("local::r1", local);
+    const bots = await host.launchFor("local::r1", local, botLlm!.id);
+    assert.notEqual(typeof mine, "string");
+    assert.notEqual(typeof folders, "string");
+    assert.match((mine as { flags: string }).flags, /llama/);
+    assert.match((folders as { flags: string }).flags, /qwen/, "a folder's own key keeps its folder binding");
+    assert.match((bots as { flags: string }).flags, /llama/, "llmId wins over folders[key]");
+    assert.notEqual((mine as { env: Record<string, string> }).env.OPENCODE_CONFIG, (folders as { env: Record<string, string> }).env.OPENCODE_CONFIG);
+  } finally {
+    host.stop();
+    server.close();
     rmSync(dir, { recursive: true, force: true });
   }
 });

@@ -55,7 +55,7 @@ export function place(
 }
 
 /** The band hues: as many as a screen has panes (MAX_PANES), so the projects on one screen never share one. */
-export const BAND_HUES = [35, 190, 140, 275, 320, 60, 220, 0];
+export const BAND_HUES = [35, 190, 140, 275, 320, 60, 220, 0, 100, 250, 165, 300];
 
 /**
  * A project's first choice of band. Mixed (FNV-1a, then an avalanche) rather than `hash * 31 + char`: that

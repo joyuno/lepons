@@ -10,7 +10,7 @@ export interface NodeCapabilities {
   tmux: boolean;
   /** What `tmux -V` says, "tmux " off: "2.7", "3.2a". Undefined without one. */
   tmuxVersion?: string;
-  /** The account home, needed to expose agent data or the whole machine. */
+  /** The account home, where its agents keep the folders' session records. */
   home: string;
   /** Versions of the agents that machine already has. */
   agentVersions: Partial<Record<AgentKind, string>>;

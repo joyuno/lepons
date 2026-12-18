@@ -4,10 +4,15 @@ import { posixQuote } from "../session/state.ts";
 
 /**
  * Whose record a file is, when a bot and a person work in one folder: a bot's
- * first prompt is its preamble (botPreamble, `너는 "<name>" 봇이다. …`), every
- * bot run and hand-opened bot session typing it first, and each `/clear` starts
- * a file of its own. So a record is the bot's whose opening holds a typed prompt
- * that starts with its preamble, and a person's when it holds no such prompt.
+ * first prompt is its preamble (botPreamble, `너는 "<slug>" 봇이다. …`): a
+ * hand-opened bot session types it first, and a scheduled run (or a message) that
+ * opens the session types its Lepons line (`[레폰스:예약] …`) with the preamble after.
+ * So a record is the bot's whose opening holds a typed prompt that starts with its
+ * preamble, or, only when no such plain-preamble prompt began the record, whose first
+ * Lepons-line prompt ends with its preamble; and a person's when it holds neither.
+ * Lepons lines carry other people's words (plan 2's room and replies), so only the
+ * first one counts, only its closing preamble names the bot,
+ * and a preamble quoted inside it names no one.
  * Only a prompt's own shape counts: a tool's output that quotes a preamble
  * (Claude keeps those as arrays or "stdout") is no prompt.
  */
@@ -31,6 +36,18 @@ const prompts = [
   String.raw`"type":"user_message","message":"너는 [\\]"`,
   String.raw`"type":"UserMessage"[^[]*\[{"type":"text","text":"너는 [\\]"`,
 ];
+/** The same shapes for a prompt that starts with a Lepons line (agent/bots.ts leponsLine). */
+const tagged = prompts.map((prompt) => prompt.replace(String.raw`너는 [\\]"`, String.raw`\[레폰스:`));
+/**
+ * Such a prompt whose text ends with a preamble: its opening words, its last words, then the string's close, or the
+ * paste's (Claude 2.1: `\n</pasted_content id="…">`).
+ */
+const closing = tagged.map((prompt) =>
+  String.raw`${prompt}.*너는 [\\]".*[\\]" 봇이다\..*덧붙인다\.${prompt.includes("pasted_content") ? String.raw`[\\n]*</pasted_content[^>]*>` : ""}"`);
+/** A plain prompt's shape with a preamble's opening words after it: what `named` reads, for grep. */
+const plainNamed = prompts.map((prompt) => String.raw`${prompt}.*[\\]" 봇이다\.`);
+const PREAMBLE = String.raw`너는 \"`;
+const NAMED = String.raw`\" 봇이다.`;
 const json = (name: string) => JSON.stringify(name).slice(1, -1);
 /** Each prompt shape with the preamble's name after it, as JSON wrote it (a quote in it escaped too). */
 const named = prompts.map((prompt) => new RegExp(`${prompt}(.*?)\\\\" 봇이다\\.`, "g"));
@@ -53,6 +70,16 @@ async function botsOf(path: string): Promise<string[] | undefined> {
     const { bytesRead } = await handle.read(head, 0, ownerBytes, 0);
     const text = head.toString("utf8", 0, bytesRead);
     const found = named.flatMap((pattern) => [...text.matchAll(pattern)].map((match) => match[1]!));
+    // Only when no preamble prompt began it (a bot session opened by hand gets reply lines later): the first
+    // Lepons-line prompt, as grep -m1, named by its last preamble, as sed keeps it.
+    const at = found.length > 0 ? Infinity : Math.min(...tagged.map((prompt) => new RegExp(prompt).exec(text)?.index ?? Infinity));
+    const end = text.indexOf("\n", at);
+    const line = at === Infinity ? "" : text.slice(text.lastIndexOf("\n", at) + 1, end < 0 ? undefined : end);
+    if (closing.some((prompt) => new RegExp(prompt).test(line))) {
+      const rest = line.slice(line.lastIndexOf(PREAMBLE) + PREAMBLE.length);
+      const cut = rest.indexOf(NAMED);
+      if (cut >= 0) found.push(rest.slice(0, cut));
+    }
     if (found.length > 0 || bytesRead === ownerBytes) settled.set(path, found);
     return found;
   } finally {
@@ -60,18 +87,42 @@ async function botsOf(path: string): Promise<string[] | undefined> {
   }
 }
 
-/** Whether the record at `path` is the bot `bot`'s (by name), or with none, a person's. */
-export async function owns(path: string, bot: string | undefined): Promise<boolean> {
+/**
+ * The names a bot's preamble may carry: its slug, and its name for records from before slug, whose preamble named it.
+ * ponytail: a bot renamed again after the upgrade matches only its current name, not the one its old records hold; and
+ * a name may equal a twin's slug (a bot named "리뷰어-2" beside the second 리뷰어), which then reads that twin's records.
+ * Upgrade path: keep the name a bot had at the upgrade in bots.json and pass that instead of the current one.
+ */
+export type BotNames = string | readonly string[];
+const namesOf = (bot: BotNames): string[] => [...new Set(typeof bot === "string" ? [bot] : bot)];
+
+/** Whether the record at `path` is the bot `bot`'s (by any of its names), or with none, a person's. */
+export async function owns(path: string, bot: BotNames | undefined): Promise<boolean> {
   const found = await botsOf(path);
-  return found !== undefined && (bot === undefined ? found.length === 0 : found.includes(json(bot)));
+  return found !== undefined && (bot === undefined ? found.length === 0 : namesOf(bot).some((name) => found.includes(json(name))));
 }
 
-/** The same in sh, of the file in "$f": succeeds when it is theirs. The prompt's line, then the bot's name in it. */
-export const ownsScript = (bot: string | undefined): string => {
-  const lines = `head -c ${ownerBytes} "$f" | LC_ALL=C grep ${bot === undefined ? "-q " : ""}${prompts.map((prompt) => `-e ${posixQuote(prompt)}`).join(" ")}`;
-  return bot === undefined ? `! ${lines}` : `${lines} | LC_ALL=C grep -qF -e ${posixQuote(needle(bot))}`;
+/**
+ * The same in sh, of the file in "$f": succeeds when it is theirs. The preamble prompts' lines cut to their leading
+ * preamble, or with none, the first Lepons-line prompt cut to its last one when it ends with one; each then cut after
+ * its name (`너는 \"<name>\" 봇이다.`), as JS reads it, and matched whole against the bot's names, or for a person, none.
+ */
+export const ownsScript = (bot: BotNames | undefined): string => {
+  const grep = (flags: string, list: string[]) => `LC_ALL=C grep ${flags}${list.map((prompt) => `-e ${posixQuote(prompt)}`).join(" ")}`;
+  const sed = (list: string[]) => `LC_ALL=C sed ${list.map((script) => `-e ${posixQuote(script)}`).join(" ")}`;
+  const head = `head -c ${ownerBytes} "$f"`;
+  const preamble = PREAMBLE.replace("\\", "\\\\");
+  // To the line's first preamble, which is the prompt's own (nothing before a prompt's text holds one). Not by the shapes:
+  // GNU sed reads `[\\n]` in a bracket apart from grep. A one-byte mark stands in for a non-greedy match.
+  const leading = sed([`s/${preamble}/\x01&/`, "s/^[^\x01]*\x01//"]);
+  const last = sed([`s/.*${preamble}/${preamble}/`]);
+  const named = sed([String.raw`s/\\" 봇이다\..*/\\" 봇이다./`]);
+  const lines = `{ ${head} | ${grep("-q ", plainNamed)} && ${head} | ${grep("", plainNamed)} | ${leading} || ${head} | ${grep("-m1 ", tagged)} | ${grep("", closing)} | ${last}; } | ${named}`;
+  return bot === undefined
+    ? `! ${lines} | LC_ALL=C grep -q ${posixQuote(String.raw`[\\]" 봇이다\.$`)}`
+    : `${lines} | LC_ALL=C grep -qxF ${namesOf(bot).map((name) => `-e ${posixQuote(needle(name))}`).join(" ")}`;
 };
 
 /** In sh: the newest of the records `glob` names that are theirs, among the newest few. Prints its path, or nothing. Run it in `$(…)`: it sets IFS, as a home folder's name may hold a space. */
-export const pickScript = (glob: string, bot: string | undefined): string =>
+export const pickScript = (glob: string, bot: BotNames | undefined): string =>
   `IFS='\n'; for f in $(ls -t ${glob} 2>/dev/null | head -${ownerScan}); do ${ownsScript(bot)} && { echo "$f"; break; }; done`;

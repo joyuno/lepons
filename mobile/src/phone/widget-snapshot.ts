@@ -80,7 +80,9 @@ export function widgetSnapshot(
       // and so does a multi-select (ticks, then Tab) and an unnumbered picker (arrows, then Enter). Claude's questions
       // always carry that row, so leaving it out of the buttons -- rather than the whole menu -- is what lets them be
       // answered from the widget at all.
-      const picks = menu && !menu.some((option) => option.checked !== undefined || option.keys !== undefined) ? menu.filter((option) => !option.freeText) : undefined;
+      // A question the PC holds for Claude (a form `hook-…`) is answered in the app only: the PC refuses its digits.
+      const held = ask?.form?.id.startsWith("hook-") === true;
+      const picks = menu && !held && !menu.some((option) => option.checked !== undefined || option.keys !== undefined) ? menu.filter((option) => !option.freeText) : undefined;
       const plain = picks && picks.length > 0 && picks.length <= 9 ? picks : undefined;
       const question = ask ? ask.question : text ? menuQuestion(lines) : undefined;
       return {

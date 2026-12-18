@@ -2,6 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 
 import { chatFrom, inlineRuns, markdownBlocks } from "./chat.ts";
+import { botPreamble } from "../agent/bots.ts";
 import { parseTranscript } from "../workflow/transcript.ts";
 import { parseCodexRollout } from "../workflow/codex.ts";
 
@@ -94,4 +95,20 @@ test("a numbered list broken up by a nested bullet or a description keeps its ow
   assert.deepEqual(blocks.filter((block) => block.type === "list" && block.ordered).map((block) => block.type === "list" && [block.start, block.items]), [
     [1, ["Fast"]], [2, ["Safe"]], [3, ["Later"]],
   ]);
+});
+
+test("a line Lepons typed is its own quiet row, never the person's words", () => {
+  assert.deepEqual(chatFrom([{ kind: "prompt", at: 2, text: "[레폰스:@검토봇 넘김] 노트 써 줘" }])[0], { kind: "lepons", tag: "@검토봇 넘김", text: "노트 써 줘", at: 2 });
+  assert.equal(chatFrom([{ kind: "prompt", at: 3, text: "안녕" }])[0]!.kind, "user");
+});
+
+test("a bot's preamble is a Lepons row too, first or trailing a scheduled line", () => {
+  const preamble = botPreamble({ slug: "정리봇", name: "정리봇", handle: "정리봇", folder: "/x" });
+  // (a) A first prompt: the preamble first, then what was given.
+  assert.deepEqual(chatFrom([{ kind: "prompt", at: 4, text: `${preamble} [레폰스:첫 대화] 두 줄로 자기소개를 해.` }])[0], { kind: "lepons", tag: "preamble", text: "[레폰스:첫 대화] 두 줄로 자기소개를 해.", at: 4 });
+  assert.deepEqual(chatFrom([{ kind: "prompt", at: 5, text: preamble }])[0], { kind: "lepons", tag: "preamble", text: "", at: 5 });
+  // (b) A scheduled run that opened the session: the preamble after the instructions comes off.
+  assert.deepEqual(chatFrom([{ kind: "prompt", at: 6, text: `[레폰스:예약] 오늘 이슈 정리 ${preamble}` }])[0], { kind: "lepons", tag: "예약", text: "오늘 이슈 정리", at: 6 });
+  // A person who writes "너는" is still the person.
+  assert.equal(chatFrom([{ kind: "prompt", at: 7, text: "너는 누구야?" }])[0]!.kind, "user");
 });

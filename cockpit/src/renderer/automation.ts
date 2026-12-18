@@ -1,18 +1,21 @@
 import { currentLocale, formatDate, t, type t as translate } from "../i18n/i18n.ts";
-import { localNodeId, sessionKey, type BotForm, type BotRow, type BotRun, type OsJobDo, type ScheduleDone, type ScheduleForm, type ScheduleList, type ScheduleRow } from "../shared/ipc.ts";
+import { botKey, localNodeId, type BotRow, type BotRun, type OsJobDo, type ScheduleDone, type ScheduleForm, type ScheduleList, type ScheduleRow } from "../shared/ipc.ts";
 import { describeItem, jobOrigin, jobProgram, jobTitle, scheduleText, type JobOrigin, type OsJob, type OsSchedule } from "../agent/os-jobs.ts";
 import { rruleSchedule, type CodexAutomation, type CodexCloudTask } from "../agent/codex-automations.ts";
-import { MAX_SCHEDULE_TEXT, NO_SESSION, describeWhen, parseWhen, presetCron, presetOf, type When } from "../agent/schedule.ts";
-import { botProfilePath } from "../agent/bots.ts";
-import { dialogShell } from "./dialog-shell.ts";
-import { menuMove } from "./chat-view.ts";
+import { describeWhen, MAX_SCHEDULE_TEXT, NO_SESSION, parseWhen, presetCron, presetOf, type When } from "../agent/schedule.ts";
 import { agents, delegateAgents, type AgentKind } from "../agent/agents.ts";
+import type { BotJob } from "../agent/bots.ts";
+import { approvalWaits, jobTitle as botJobTitle, missedRows, runWords, scheduleRows, skipText, whoOptions, type Missed, type SchedRow } from "./bot-schedules.ts";
+import { botPicture } from "./bot-picture.ts";
+import { saveError } from "./bots-model.ts";
+import { removePress } from "./bot-settings.ts";
+import { openBot } from "./bots-view.ts";
 
 /**
- * The 자동화 view the rail's 봇 button opens: today's runs on one line, the
- * bots as cards, every PC's timetable jobs and Lepons' own schedules as one
- * paged list whose buttons show on hover, and Claude routines under it. A bot
- * card opens the bot.
+ * The 예약 작업 view the rail's 예약 button opens: today's runs on one line,
+ * missed bot runs, then one list of 봇 예약, 폴더의 AI 예약 and PC 예약
+ * (every PC's timetable jobs, a page at a time) whose buttons show on hover,
+ * and Claude routines and Codex under it.
  *
  * Nothing here touches the DOM or window.cockpit at load, so the pure parts
  * are tested under node.
@@ -46,7 +49,7 @@ export interface AutomationActions {
   /** Paints a session's lamp the way the rail does, and keeps it current. */
   lamp(element: HTMLElement, key: string): void;
   openFile(nodeId: string, repoId: string, path: string): void;
-  /** Shows the bot's session, opening it if it is not running. */
+  /** Opens the bot on the bot page, on its 설정. */
   goToBot(bot: BotRow): void;
   /** The bots as last read, for the tabs that show a bot's name. */
   botsChanged(bots: BotRow[]): void;
@@ -165,20 +168,10 @@ const pcJobs = new Map<string, AutomationPc>();
 let pcPicked: string | undefined;
 /** The page of the picked PC's list (from 0); back to the first when another PC is picked. */
 let jobsPage = 0;
-/** Bot shown on its own page. */
-let botOpen: string | undefined;
-/** The bot form that is open: "new", a bot's id, or none. */
-let botForm: string | undefined;
-/** The bot form opened with "일 추가": it starts with an empty job. */
-let botFormAdd = false;
-/** Fills the open bot form's list of the PC's jobs again, as that list may arrive after the form. */
-let refillLinks: (() => void) | undefined;
 /** A PC's jobs and the schedule list read less than this long ago are not read again on opening; 새로 고침 always reads. */
 const FRESH_MS = 60_000;
 /** When each PC's jobs were last asked for. */
 const readAt = new Map<string, number>();
-/** The bot page's ⋯ is open. */
-let botMenu = false;
 /** OS job logs opened under their rows, by job id. */
 const jobLogs = new Map<string, string>();
 /** OS jobs whose details (full name, command, author, file) are open under their rows. */
@@ -244,10 +237,13 @@ const keep = (key: string, make: () => HTMLElement): HTMLElement => {
 export function initAutomation(element: HTMLElement, given: AutomationActions): void {
   host = element;
   actions = given;
-  // A press anywhere but the bot page's ⋯ and its menu closes the menu.
-  document.addEventListener("pointerdown", (event) => {
-    if (botMenu && !(event.target as Element).closest(".autoMore")) dropMenu();
-  }, true);
+  // 승인 기다림 follows 내가 볼 것 as it changes. The view lives as long as the window, so the subscription is never dropped.
+  window.cockpit.onBotFeedChanged((feed) => {
+    const now = approvalWaits(feed);
+    if ([...now].join() === [...waits].join()) return;
+    waits = now;
+    render();
+  });
 }
 
 /**
@@ -306,27 +302,21 @@ function syncReading(): void {
 }
 
 /**
- * Esc on the view, one step at a time (true): the bot page's ⋯ menu, a job's
- * time form or name field closes first, then a bot's own page goes back to the list.
- * Otherwise false, and the view is left.
+ * Esc on the view, one step at a time (true): a job's time form or name field
+ * closes first, then an open schedule form. Otherwise false, and the view is left.
  */
 export function automationEscape(): boolean {
-  if (botMenu) {
-    botMenu = false;
-    render();
-    host?.querySelector<HTMLElement>('[data-focus="botMore"]')?.focus();
-    return true;
-  } else if (jobEdit !== undefined) jobEdit = undefined;
+  if (jobEdit !== undefined) jobEdit = undefined;
   else if (nameEdit !== undefined) nameEdit = undefined;
-  else if (botOpen !== undefined) {
-    botOpen = undefined;
-    botForm = undefined;
-  } else return false;
+  else if (schedForm !== undefined) schedForm = undefined;
+  else return false;
   render();
   return true;
 }
 
 function render(): void {
+  // Its dot is drawn anew (or the view is gone): no mouseleave or blur will come to hide it.
+  hideTodayTip();
   if (!host || !actions || host.hidden) return;
   // A PC taken off the list takes its jobs with it (today's line, counts), even one read while it was removed.
   const listed = new Set(actions.pcs().map((pc) => pc.nodeId));
@@ -335,19 +325,16 @@ function render(): void {
     pcJobs.delete(id);
     readAt.delete(id);
   }
-  const open = new Set([`bot:${botForm}`, `sched:${schedForm}`, `edit:${jobEdit}`, `name:${nameEdit}`]);
+  const open = new Set([`sched:${schedForm}`, `edit:${jobEdit}`, `name:${nameEdit}`]);
   for (const key of kept.keys()) if (!open.has(key)) kept.delete(key);
-  if (botForm === undefined) refillLinks = undefined;
   const focused = document.activeElement;
   const focusKey = focused instanceof HTMLElement && host.contains(focused) ? focused.dataset.focus : undefined;
-  renderAutomation(host, { bots, jobs: [...pcJobs.values()], ...(routines.text ? { routines: routines.text } : {}) }, actions);
+  renderAutomation(host, { bots, jobs: [...pcJobs.values()], ...(routines.text ? { routines: routines.text } : {}) });
   // The focus survives the redraw: a kept field has it back, a redrawn button by its data-focus.
   if (focused instanceof HTMLElement && focused !== document.activeElement) {
     if (host.contains(focused)) focused.focus();
     else if (focusKey) host.querySelector<HTMLElement>(`[data-focus="${CSS.escape(focusKey)}"]`)?.focus();
   }
-  refillLinks?.();
-  formDialog();
   // A point on today's line was clicked: its row, once drawn, is brought into view (it flashes: markRow).
   if (flash && !flash.scrolled) {
     const row = host.querySelector<HTMLElement>(`[data-row="${CSS.escape(flash.id)}"]`);
@@ -361,71 +348,10 @@ function render(): void {
   }
 }
 
-/** The form open in the dialog, if any: "+ 새 예약 작업"'s, or a bot's (new or changed). */
-const dialogKey = (): string | undefined => (schedForm === "new" ? "sched:new" : botForm !== undefined ? `bot:${botForm}` : undefined);
-/** The data-focus of the control that opened the dialog, focused again when it closes (it was redrawn meanwhile). */
-let dialogReturn: string | undefined;
-
-/**
- * The new-schedule and bot forms, in one modal: a title on top, the form
- * scrolling between, and its buttons in a footer that stays on screen
- * (primary on the right). Esc, a backdrop press and 취소 close it; saving
- * closes it once it went through; what a save said shows inside it.
- */
-let dialogBox: { dialog: HTMLDialogElement; head: HTMLHeadingElement; said: HTMLParagraphElement; body: HTMLDivElement; foot: HTMLDivElement } | undefined;
-function formDialog(): void {
-  const key = dialogKey();
-  const editing = botForm !== undefined && botForm !== "new" ? bots.find((each) => each.id === botForm) : undefined;
-  const spec = key === "sched:new" && schedList ? { title: t("schedules.new"), form: () => scheduleFormBox({ t }, schedList!) }
-    : key === "bot:new" ? { title: t("automation.newBot"), form: () => botFormBox() }
-    : editing ? { title: t("automation.editBotTitle", { name: editing.name }), form: () => botFormBox(editing, botFormAdd) }
-    : undefined;
-  if (!key || !spec) {
-    if (dialogBox?.dialog.open) dialogBox.dialog.close();
-    return;
-  }
-  if (!dialogBox) {
-    const { dialog, head, body, foot } = dialogShell();
-    const said = make("p", "autoSaid");
-    dialog.addEventListener("close", () => {
-      if (dialogKey() !== undefined) {
-        // Esc or the backdrop: what an earlier try said goes with it.
-        if (schedForm === "new") schedForm = undefined;
-        else botForm = undefined;
-        schedSaid = "";
-        render();
-      }
-      // The control that opened it was redrawn meanwhile: the focus goes to the new one.
-      if (dialogReturn) host?.querySelector<HTMLElement>(`[data-focus="${CSS.escape(dialogReturn)}"]`)?.focus();
-    });
-    dialogBox = { dialog, head, said, body, foot };
-  }
-  const { dialog, head, said, body, foot } = dialogBox;
-  head.textContent = spec.title;
-  dialog.setAttribute("aria-label", spec.title);
-  // While it is open, what the save said is shown here, not behind the backdrop.
-  said.textContent = schedSaid;
-  said.hidden = !schedSaid;
-  const form = keep(key, spec.form);
-  if (body.lastChild !== form) {
-    body.replaceChildren(form);
-    // The form's own buttons, and what a save said, move to the footer, which stays put while the form scrolls.
-    const actions = form.querySelector(".formActions");
-    const problem = form.querySelector(".formProblem");
-    foot.replaceChildren(said, ...(problem ? [problem] : []), ...(actions ? [actions] : []));
-  }
-  if (!dialog.open) {
-    // The first field opens with the focus, not the scrolling body (a scroller is focusable too, and the dialog would pick it).
-    dialog.showModal();
-    body.querySelector<HTMLElement>("input, select, textarea, button")?.focus();
-  }
-}
-
-/** The view opens on this bot's own page (the workflow map's 봇 페이지 열기). */
-export function openBotPage(id: string): void {
-  botOpen = id;
-  botForm = undefined;
-  botMenu = false;
+/** The view opens on its list (a bot's 설정 "예약 작업에서 보기"): `botId`'s first row, once drawn, is brought into view and flashes. */
+export function openSchedulesFor(botId?: string): void {
+  if (botId) flash = { id: `bot:${botId}`, at: Date.now(), scrolled: false };
+  render();
 }
 
 /** A bot was saved or removed: an open view reads its list again. */
@@ -433,11 +359,17 @@ export function botsUpdated(): void {
   if (host && !host.hidden) loadBots();
 }
 
+/** Bot jobs whose run waits at an approval prompt, from 내가 볼 것. */
+let waits = new Set<string>();
 function loadBots(): void {
-  void window.cockpit.botList().then((list) => {
-    bots = list;
-    actions?.botsChanged(list);
-  }, () => undefined).finally(render);
+  void Promise.allSettled([
+    window.cockpit.botList().then((list) => {
+      // The hidden 만들기 도우미 has no rows here; main's botsByKey still gets every bot.
+      bots = list.filter((bot) => !bot.helper);
+      actions?.botsChanged(list);
+    }),
+    window.cockpit.botFeed().then((feed) => { waits = approvalWaits(feed); }),
+  ]).finally(render);
 }
 
 /**
@@ -595,19 +527,13 @@ export function whenText(iso: string): string {
   return `${formatDate(at, { month: "short", day: "numeric", weekday: "short" })} ${time}`;
 }
 
-const botKey = (bot: BotRow) => sessionKey(bot.nodeId, bot.repoId, false, bot.name);
 const pcLabel = (nodeId: string) => actions?.pcs().find((pc) => pc.nodeId === nodeId)?.label ?? nodeId;
 
-export function renderAutomation(target: HTMLElement, data: AutomationData, given: AutomationActions): void {
+export function renderAutomation(target: HTMLElement, data: AutomationData): void {
   const page = make("div", "auto");
-  const bot = botOpen === undefined ? undefined : data.bots.find((each) => each.id === botOpen);
-  if (bot) page.append(...botPage(bot, data, given));
-  else {
-    page.append(todaySection(data));
-    // While the new-schedule dialog is open, what it said is shown in it, not behind the backdrop.
-    if (schedSaid && !dialogKey()) page.append(make("p", "autoSaid", schedSaid));
-    page.append(botsSection(data, given), jobsSection(data), routinesSection(), codexSection());
-  }
+  page.append(todaySection(data));
+  if (schedSaid) page.append(make("p", "autoSaid", schedSaid));
+  page.append(...missedRows(data.bots).map(missedBanner), listSection(data), routinesSection(), codexSection());
   target.replaceChildren(page);
 }
 
@@ -643,7 +569,8 @@ function showTodayTip(dot: HTMLElement, parts: { time: string; name: string; chi
   todayTip.style.top = `${above >= 8 ? above : box.bottom + 8}px`;
   dot.setAttribute("aria-describedby", todayTip.id);
 }
-const hideTodayTip = () => { if (todayTip) todayTip.hidden = true; };
+/** Also on each redraw and when the view is left: the tooltip lives on the body, over whatever shows next. */
+export const hideTodayTip = () => { if (todayTip) todayTip.hidden = true; };
 
 /** A row to bring into view and flash once it is drawn (data-row), after a click on today's line. */
 let flash: { id: string; at: number; scrolled: boolean } | undefined;
@@ -658,39 +585,35 @@ function markRow(row: HTMLElement, id: string): void {
 }
 
 /**
- * A point clicked: an OS job or a Lepons schedule opens its PC's list, on the
- * filter and page that hold it; a bot's job opens the bot.
+ * A point clicked: a bot's job or a Lepons schedule flashes its row in the
+ * list; an OS job opens its PC's list, on the filter and page that hold it.
  */
 function goToToday(item: TodayItem): void {
   hideTodayTip();
   // Off the dot first, so the redraw does not give it the focus back (and its tooltip with it).
   if (document.activeElement instanceof HTMLElement && document.activeElement.classList.contains("autoDot")) document.activeElement.blur();
-  if (item.kind === "bot") {
-    botOpen = item.bot.id;
-    botMenu = false;
-    loadJobs(item.bot.nodeId);
+  if (item.kind !== "job") {
+    flash = { id: item.kind === "bot" ? `bot:${item.bot.id}` : `sched:${item.row.id}`, at: Date.now(), scrolled: false };
     render();
-    host?.scrollTo({ top: 0 });
     return;
   }
-  const nodeId = item.kind === "job" ? item.nodeId : item.row.nodeId;
-  const id = item.kind === "job" ? `job:${item.job.id}` : `sched:${item.row.id}`;
+  const { nodeId } = item;
+  const id = `job:${item.job.id}`;
   pcPicked = nodeId;
   loadJobs(nodeId);
   // Unfolded, on a filter that shows it, at the page that holds it.
   if (folds?.delete("jobs")) try { localStorage.setItem("automationFolds", JSON.stringify([...folds])); } catch { /* this start only */ }
   const folders = actions?.pcs().find((pc) => pc.nodeId === nodeId)?.folders ?? [];
   const kind = filterOf(nodeId);
-  const row: ListRow = item.kind === "job" ? { job: item.job } : { schedule: item.row };
-  if (kind !== "all" && rowKind(row, folders) !== kind) {
+  if (kind !== "all" && rowKind({ job: item.job }, folders) !== kind) {
     filters = { ...filters, [nodeId]: "all" };
     try { localStorage.setItem("automationFilter", JSON.stringify(filters)); } catch { /* this start only */ }
   }
   const read = pcJobs.get(nodeId);
   const jobs = read ? read.jobs.filter((job) => job.source !== "lepons") : [];
-  const all = listRows(bots.filter((bot) => bot.nodeId === nodeId), jobs, schedList?.schedules.filter((each) => each.nodeId === nodeId) ?? []);
+  const all = listRows(bots.filter((bot) => bot.nodeId === nodeId), jobs, []);
   const shown = filterOf(nodeId) === "all" ? all : all.filter((each) => rowKind(each, folders) === filterOf(nodeId));
-  const at = shown.findIndex((each) => ("job" in each ? `job:${each.job.id}` : `sched:${each.schedule.id}`) === id);
+  const at = shown.findIndex((each) => "job" in each && `job:${each.job.id}` === id);
   jobsPage = Math.max(0, Math.floor(at / PAGE_SIZE));
   flash = { id, at: Date.now(), scrolled: false };
   render();
@@ -727,14 +650,6 @@ function todaySection(data: AutomationData): HTMLElement {
   const section = make("section", "autoSection");
   section.setAttribute("aria-label", t("automation.today"));
   const head = make("div", "autoHead");
-  const create = linkButton(t("automation.newBotButton"), () => {
-    botForm = "new";
-    dialogReturn = "newBot";
-    schedSaid = "";
-    render();
-  });
-  create.dataset.focus = "newBot";
-  create.classList.add("autoHeadEnd");
   head.append(make("span", "autoTitle", t("automation.today")), make("span", "autoMuted", t("automation.todayCount", { past, left: points.length - past })));
   // Which PC's points: all, or one, as the jobs list's chips.
   if (pcs.length > 1) {
@@ -751,7 +666,6 @@ function todaySection(data: AutomationData): HTMLElement {
       head.append(chip);
     }
   }
-  head.append(create);
   const track = make("div", "autoLine");
   const pct = (at: number) => `${(at / 1440) * 100}%`;
   const gone = make("div", "autoGone");
@@ -797,98 +711,30 @@ function todaySection(data: AutomationData): HTMLElement {
   return section;
 }
 
-function botsSection(data: AutomationData, given: AutomationActions): HTMLElement {
-  const section = make("section", "autoSection");
-  section.setAttribute("aria-label", t("automation.bots"));
-  section.append(make("span", "autoTitle", t("automation.bots")));
-  if (data.bots.length === 0) {
-    section.append(make("p", "autoMuted", t("automation.noBots")));
-    return section;
-  }
-  const cards = make("div", "autoCards");
-  cards.append(...data.bots.map((bot) => botCard(bot, given)));
-  section.append(cards);
-  return section;
-}
-
-/** Why a run was skipped, in words. */
-export const skipText = (reason?: string): string =>
-  t(`automation.skip.${["busy", "unreachable", "timeout", "open_failed", "paused", "interrupted", "no_folder", "edited"].includes(reason ?? "") ? reason : "other"}`);
-
-/** How a run went, in words; the AI's own last words when it left some. */
-function runText(run: BotRun): string {
-  if (run.answer) return run.answer;
-  if (run.state === "skipped") return skipText(run.reason);
-  return t(run.state === "failed" ? "automation.runFailed" : run.state === "missed" ? "automation.runMissed" : "automation.runDone");
-}
-
-/** "놓친 실행 1회 (어제 09:00)", with running the missed job once or letting it go; either clears it. */
-function missedNote(bot: BotRow): HTMLElement[] {
-  if (!bot.missed) return [];
-  const note = make("span", "autoMissed");
+/** A missed bot run: when, who and what, with running it now (not while the bot is paused) or letting it go; either clears it. */
+function missedBanner(missed: Missed): HTMLElement {
+  const { bot } = missed;
+  const banner = make("div", "schedMissed");
   const act = (text: string, run: boolean) => {
-    const element = make("button", "autoBtn", text);
-    element.type = "button";
-    element.addEventListener("click", (event) => {
-      event.stopPropagation();
-      botChange(window.cockpit.botMissed(bot.id, run), run ? t("automation.started", { name: bot.name }) : "");
-    });
-    return element;
+    const button = make("button", run ? "autoGo" : "autoBtn", text);
+    button.type = "button";
+    button.addEventListener("click", () => botChange(window.cockpit.botMissed(bot.id, run), run ? t("automation.started", { name: bot.name }) : ""));
+    return button;
   };
-  note.append(make("span", "", t("automation.missed", { count: bot.missed.count, time: whenText(bot.missed.at) })));
+  banner.append(make("span", "schedMissedChip", t("bots.sched.missed")), botPicture(bot.picture, 22),
+    make("span", "schedMissedText", t("bots.sched.missedLine", { when: whenText(missed.at), handle: bot.handle, what: botJobTitle(missed.job) })));
   // Paused, a run would only be called off and the notice gone with it: only letting it go is offered.
-  if (!bot.paused) note.append(act(t("automation.missedRun"), true));
-  note.append(act(t("automation.missedSkip"), false));
-  return [note];
-}
-
-function botCard(bot: BotRow, given: AutomationActions): HTMLElement {
-  const card = make("div", `autoCard${bot.paused ? " paused" : ""}`);
-  card.tabIndex = 0;
-  card.setAttribute("role", "button");
-  const open = () => {
-    botOpen = bot.id;
-    botMenu = false;
-    // Its PC's jobs, for the ones grouped under it (skipped if read within the minute).
-    loadJobs(bot.nodeId);
-    render();
-  };
-  card.addEventListener("click", open);
-  card.addEventListener("keydown", (event) => {
-    if (event.key === "Enter" && event.target === card) open();
-  });
-  const head = make("span", "autoCardHead");
-  const lamp = make("span", "lamp");
-  if (!bot.paused) given.lamp(lamp, botKey(bot));
-  head.append(lamp, make("strong", "", bot.name), make("span", "autoMuted", pcLabel(bot.nodeId)));
-  const body = make("span", "autoCardBody", bot.paused ? t("automation.paused") : bot.last ? runText(bot.last) : t("automation.never"));
-  const foot = make("span", "autoCardFoot");
-  // A paused bot says when it would run again; `nextRun` is its next due time whether paused or not.
-  const due = bot.nextRun && new Date(bot.nextRun).toDateString() === new Date().toDateString()
-    ? clock(new Date(bot.nextRun).getHours() * 60 + new Date(bot.nextRun).getMinutes()) : bot.nextRun && whenText(bot.nextRun);
-  foot.append(make("span", "autoCardNext", bot.paused ? due ? t("automation.pausedFrom", { time: due }) : t("automation.pausedNext")
-    : bot.nextRun ? t("automation.nextRun", { time: whenText(bot.nextRun) }) : t("automation.noNext")));
-  // Shown instead of the line above while its session waits on a question (CSS, so it follows the lamp).
-  if (!bot.paused) foot.append(make("span", "autoCardWait", t("automation.waiting")));
-  const acts = make("span", "autoActs");
-  acts.append(
-    iconButton("run", t("automation.runNow"), () => botChange(window.cockpit.botRunNow(bot.id), t("automation.started", { name: bot.name }))),
-    bot.paused
-      ? iconButton("resume", t("osjob.action.resume"), () => botChange(window.cockpit.botPause(bot.id, false)))
-      : iconButton("pause", t("osjob.action.pause"), () => botChange(window.cockpit.botPause(bot.id, true))),
-  );
-  foot.append(acts);
-  card.append(head, body, ...missedNote(bot), foot);
-  return card;
+  if (!bot.paused) banner.append(act(t("bots.sched.runNow"), true));
+  banner.append(act(t("bots.sched.skip"), false));
+  return banner;
 }
 
 /** Runs a bot change, then reads the bots again; what went wrong stays on screen. */
-function botChange(change: Promise<ScheduleDone>, done?: string, after?: () => void): void {
+function botChange(change: Promise<ScheduleDone>, done?: string): void {
   schedSaid = t("schedules.working");
   render();
   void change.then((result) => {
     schedSaid = result.ok ? done ?? "" : scheduleError(t, result.error);
-    if (result.ok) after?.();
     loadBots();
   }, (error: unknown) => {
     schedSaid = scheduleError(t, String(error));
@@ -896,18 +742,345 @@ function botChange(change: Promise<ScheduleDone>, done?: string, after?: () => v
   });
 }
 
-function jobsSection(data: AutomationData): HTMLElement {
-  const section = make("section", "autoSection");
-  section.setAttribute("aria-label", t("automation.jobs"));
+/**
+ * One list under one header (할 일 · 누가 · 언제 · 지난번): 봇 예약, 폴더의 AI
+ * 예약, then PC 예약. + 예약 opens the new-schedule form above it.
+ */
+function listSection(data: AutomationData): HTMLElement {
+  const section = make("div", "autoSection");
+  const pcs = actions?.pcs() ?? [];
+  const head = make("div", "autoHead");
+  const tools = make("span", "autoTools");
+  const create = linkButton(t("bots.sched.add"), () => {
+    schedForm = schedForm === "new" ? undefined : "new";
+    schedSaid = "";
+    render();
+  });
+  create.dataset.focus = "newSchedule";
+  create.setAttribute("aria-expanded", String(schedForm === "new"));
+  // The folder AI's form needs the list's places; it comes with the first read.
+  create.disabled = !schedList;
+  tools.append(create, refreshButton("refresh", reading(), () => {
+    const picked = pcs.find((pc) => pc.nodeId === pcPicked) ?? pcs[0];
+    if (picked) loadJobs(picked.nodeId, true);
+    loadSchedules();
+    loadBots();
+    render();
+  }));
+  head.append(tools);
+  section.append(head);
+  if (schedForm === "new" && schedList) section.append(keep("sched:new", newFormBox));
+
+  const list = make("div", "autoSet schedList");
+  const columns = make("div", "schedHead");
+  for (const key of ["bots.sched.what", "bots.sched.who", "bots.sched.when", "bots.sched.last"]) columns.append(make("span", "", t(key)));
+  columns.append(make("span"));
+  list.append(columns);
+  const botRows = scheduleRows(data.bots);
+  if (botRows.length > 0) list.append(make("div", "schedGroup", t("bots.sched.groupBot")));
+  for (const row of botRows) list.append(...botSchedRow(row));
+  const folderRows = schedList?.schedules ?? [];
+  if (folderRows.length > 0) list.append(make("div", "schedGroup", t("bots.sched.groupFolder")));
+  for (const row of folderRows) list.append(...folderRow(row));
+  if (!schedList && schedLoading) list.append(make("p", "autoMuted schedEmpty", t("schedules.loading")));
+  else if (botRows.length === 0 && folderRows.length === 0) list.append(make("p", "autoMuted schedEmpty", t("bots.sched.empty")));
+  list.append(pcSection(data));
+  section.append(list, make("p", "autoMuted", t("bots.sched.note")));
+  return section;
+}
+
+const note = (text: string) => make("p", "setNote", text);
+/** "오늘", "어제" or the date: whenText without its time. */
+const dayOf = (iso: string) => whenText(iso).replace(/\s*\d\d:\d\d$/, "");
+
+/** What a row's change says under it, by row key: `working` while it runs (a folder schedule's goes over SSH), what went wrong after. */
+const rowSaid = new Map<string, { text: string; bad?: true }>();
+/** Rows whose change is under way: their buttons are off until it answers. */
+const rowBusy = new Set<string>();
+function rowChange(key: string, change: Promise<ScheduleDone>, words: (error: string) => string, reread: () => void, working?: string): void {
+  if (rowBusy.has(key)) return;
+  rowBusy.add(key);
+  if (working) rowSaid.set(key, { text: working });
+  else rowSaid.delete(key);
+  render();
+  void change.then((result) => {
+    if (result.ok) rowSaid.delete(key);
+    else rowSaid.set(key, { text: words(result.error), bad: true });
+  }, (error: unknown) => { rowSaid.set(key, { text: words(String(error)), bad: true }); }).finally(() => {
+    rowBusy.delete(key);
+    reread();
+  });
+}
+/** A bot change's refusal in words: a run already under way and a job gone meanwhile here, the rest as a bot save's. */
+const jobError = (error: string): string =>
+  /^busy\b/.test(error) ? t("bots.sched.busy") : /^unknown_job\b/.test(error) ? t("bots.sched.unknownJob") : /^paused\b/.test(error) ? t("bot.err.paused") : saveError(error);
+const saidUnder = (key: string): HTMLElement[] => {
+  const said = rowSaid.get(key);
+  return said ? [make("p", `autoMuted schedSaid${said.bad ? " bad" : ""}`, said.text)] : [];
+};
+
+/** A row's edit form, indented under it. */
+function formUnder(form: HTMLElement): HTMLElement {
+  const box = make("div", "schedForm");
+  box.append(form);
+  return box;
+}
+
+/** A text button that shows with the row's hover or focus; off while the row's change (`key`) is under way. */
+function rowButton(key: string, text: string, click: () => void): HTMLButtonElement {
+  const button = make("button", "schedBtn", text);
+  button.type = "button";
+  button.disabled = rowBusy.has(key);
+  button.addEventListener("click", click);
+  return button;
+}
+
+/** A row's first cell: ▸/▾ and its title, opening its history. */
+function rowTitle(key: string, title: string, full?: string): HTMLButtonElement {
+  const open = openScheds.has(key);
+  const what = make("button", "schedWhat");
+  what.type = "button";
+  what.dataset.focus = key;
+  what.setAttribute("aria-expanded", String(open));
+  if (full) what.title = full;
+  what.append(make("span", "schedArrow", open ? "▾" : "▸"), make("span", "schedName", title));
+  what.addEventListener("click", () => {
+    if (!openScheds.delete(key)) openScheds.add(key);
+    render();
+  });
+  return what;
+}
+
+/**
+ * A bot schedule: its title, the bot (to its page), when and when next, the
+ * last result (실행 중 while the bot's session works), and on hover 지금
+ * 실행, 일시정지 and the pencil. A bot paused as a whole has one 다시 켜기 for
+ * the bot, on its first row, in place of the job's pause. Open, its recent runs.
+ */
+function botSchedRow(row: SchedRow): HTMLElement[] {
+  const { bot, job } = row;
+  const key = `bot:${bot.id}:${job.id}`;
+  const line = make("div", `schedRow${row.paused ? " paused" : ""}`);
+  // The bot's first row is where its 설정's "예약 작업에서 보기" lands.
+  if (row.first) markRow(line, `bot:${bot.id}`);
+  const who = make("button", "schedWho");
+  who.type = "button";
+  who.title = bot.name;
+  who.append(botPicture(bot.picture, 22), make("span", "schedName", `@${bot.handle}`));
+  who.addEventListener("click", () => actions?.goToBot(bot));
+  const when = make("span", "schedWhen");
+  when.append(make("span", "", describeWhen(job.when)), make("span", "autoMuted", row.paused ? t("bots.sched.paused") : row.next ? t("bots.sched.next", { when: whenText(row.next) }) : ""));
+  const last = make("span", "schedLast");
+  if (waits.has(`${bot.id}\n${job.id}`)) last.append(make("span", "schedTone wait", t("bots.sched.waitApproval")));
+  else {
+    if (row.last) {
+      const tone = make("span", `schedTone ${toneOf(row.last)}`, row.last.state === "done" ? `${t("bots.sched.done")} · ${dayOf(row.last.startedAt)}` : t(`bots.sched.${row.last.state}`));
+      // A skip says why on hover; its runs (opened) say it in the line.
+      if (row.last.state === "skipped") tone.title = skipText(row.last.reason);
+      last.append(tone);
+    }
+    if (!bot.paused) {
+      last.append(make("span", "schedRunning", t("bots.sched.running")));
+      // The bot's session lamp, unseen: while it works, CSS shows 실행 중 in place of the last result, kept current by the 1 s lamp tick.
+      const lamp = make("span", "lamp");
+      actions?.lamp(lamp, botKey(bot));
+      last.append(lamp);
+    }
+  }
+  const acts = make("span", "autoActs");
+  // A bot paused as a whole runs nothing (main says `paused`), as the missed banner offers no run for it.
+  if (!bot.paused) acts.append(rowButton(key, t("bots.sched.runNow"), () => rowChange(key, window.cockpit.botRunNow(bot.id, job.id), jobError, loadBots)));
+  if (!bot.paused) acts.append(rowButton(key, job.paused ? t("bots.sched.resume") : t("bots.sched.pause"), () => rowChange(key, window.cockpit.botJobPause(bot.id, job.id, !job.paused), jobError, loadBots)));
+  else if (row.first) {
+    // The whole bot is paused (봇 설정's 봇 멈추기): turning it back on is the bot's change, not this job's.
+    const resume = rowButton(key, t("bots.sched.resume"), () => rowChange(key, window.cockpit.botPause(bot.id, false), jobError, loadBots));
+    resume.title = t("bots.sched.resumeBot", { handle: bot.handle });
+    acts.append(resume);
+  }
+  acts.append(
+    iconButton("edit", t("schedules.edit"), () => {
+      schedForm = schedForm === key ? undefined : key;
+      render();
+    }),
+  );
+  line.append(rowTitle(key, botJobTitle(job), job.instructions), who, when, last, acts);
+  const out: HTMLElement[] = [line, ...saidUnder(key)];
+  if (schedForm === key) out.push(formUnder(keep(`sched:${key}`, () => botJobForm(bot, job))));
+  if (openScheds.has(key)) out.push(botRuns(row));
+  return out;
+}
+
+const toneOf = (run: BotRun) => (run.state === "done" ? "good" : run.state === "skipped" ? "" : "bad");
+
+/** 최근 실행: each of the job's runs as "{when} · {how} · {n분} · {answer}", with 대화에서 보기 but for a missed one. */
+function botRuns(row: SchedRow): HTMLElement {
+  const box = make("div", "schedRuns");
+  box.append(make("span", "autoMuted", t("bots.sched.recent")));
+  if (row.runs.length === 0) box.append(make("span", "autoMuted", t("automation.never")));
+  for (const run of row.runs) {
+    const [how, ...rest] = runWords(run);
+    const line = make("div", "schedRun");
+    line.append(`${whenText(run.startedAt)} · `, make("span", `schedTone ${toneOf(run)}`, how), ...rest.map((each) => ` · ${each}`));
+    if (run.state !== "missed") {
+      line.append(" · ", linkButton(t("bots.sched.inChat"), () => {
+        actions?.goToBot(row.bot);
+        openBot(row.bot.id, "chat");
+      }));
+    }
+    box.append(line);
+  }
+  return box;
+}
+
+/**
+ * A bot schedule's form: when and what, saved as one job (main asks only about
+ * a new job or new instructions). Editing one, 누가 is fixed and 지우기 takes the
+ * job off the bot. What went wrong shows in the form.
+ */
+function botJobForm(bot: BotRow, job?: BotJob): HTMLElement {
+  const box = make("div", "setSchedForm");
+  const when = whenPicker(t, job?.cron);
+  const what = make("textarea");
+  what.rows = 4;
+  what.maxLength = MAX_SCHEDULE_TEXT;
+  what.value = job?.instructions ?? "";
+  what.placeholder = t("bots.sched.what");
+  what.setAttribute("aria-label", t("bots.sched.what"));
+  const said = make("p", "autoSaid");
+  said.hidden = true;
+  const send = (change: Promise<ScheduleDone>) => {
+    if (saving.disabled) return;
+    saving.disabled = true;
+    said.hidden = true;
+    void change.then((result) => {
+      if (result.ok) {
+        schedForm = undefined;
+        return loadBots();
+      }
+      // The bot changed meanwhile: read again, and said so.
+      const changed = /^(changed|unknown_job)\b/.test(result.error);
+      said.textContent = changed ? t("bots.sched.changed") : jobError(result.error);
+      said.hidden = false;
+      if (changed) loadBots();
+    }, (error: unknown) => {
+      said.textContent = jobError(String(error));
+      said.hidden = false;
+    }).finally(() => { saving.disabled = false; });
+  };
+  const save = buttons(
+    [t("bots.sched.save"), () => {
+      // The job's own pause as it is now (it may have changed while the form was open), not as it was when it opened.
+      const paused = job && bots.find((each) => each.id === bot.id)?.jobs.find((each) => each.id === job.id)?.paused;
+      send(window.cockpit.botJobSave(bot.id, { ...(job ? { id: job.id, ...(paused !== undefined ? { paused } : {}) } : {}), when: when.value(), instructions: what.value }));
+    }],
+    [t("bots.sched.cancel"), () => {
+      schedForm = undefined;
+      render();
+    }],
+  );
+  const saving = save.querySelector("button")!;
+  saving.classList.add("go");
+  if (job) save.append(removeLink(t, `${bot.id}:${job.id}`, () => send(window.cockpit.botJobRemove(bot.id, job.id)), t("bots.sched.remove"), t("bots.sched.removeSure")));
+  if (job) box.append(note(`${t("bots.sched.who")} · @${bot.handle}`));
+  box.append(note(t("bots.sched.when")), when.row, note(t("bots.sched.what")), what, said, save);
+  return box;
+}
+
+/** + 예약: 누가 first; 폴더의 AI keeps the folder-schedule form, a bot gets when and what. */
+function newFormBox(): HTMLElement {
+  const box = make("div", "autoSet schedNew");
+  const who = select(t("bots.sched.who"), whoOptions(bots), "");
+  const form = make("div");
+  const show = () => {
+    const bot = bots.find((each) => each.id === who.value);
+    form.replaceChildren(bot ? botJobForm(bot) : scheduleFormBox({ t }, schedList ?? { schedules: [], places: [] }));
+  };
+  who.addEventListener("change", show);
+  show();
+  box.append(note(t("bots.sched.who")), who, form);
+  return box;
+}
+
+/**
+ * A folder AI schedule: its name, 폴더의 AI with its PC and folder, when, the
+ * last result, and on hover 지금 실행, 일시정지 and the pencil. Open, its
+ * runs' output and 삭제; one its PC no longer has can only be let go of.
+ */
+function folderRow(row: ScheduleRow): HTMLElement[] {
+  const key = row.id;
+  const line = make("div", `schedRow${row.paused ? " paused" : ""}`);
+  markRow(line, `sched:${row.id}`);
+  const who = make("span", "schedWho schedFolder");
+  who.append(make("span", "schedName", [t("bots.sched.folderAi"), row.agent].filter(Boolean).join(" · ")), make("span", "autoMuted schedName", row.folder ? `${row.machine} · ${row.folder}` : row.machine));
+  const when = make("span", "schedWhen");
+  when.append(make("span", "", row.when ?? row.cron ?? ""), make("span", "autoMuted", row.paused ? t("bots.sched.paused") : ""));
+  const last = make("span", "schedLast");
+  const acts = make("span", "autoActs");
+  const out: HTMLElement[] = [line];
+  if (row.state !== "ok") {
+    last.append(make("span", "schedTone bad", t(row.state === "missing" ? "schedules.missing" : "schedules.unreachable", { machine: row.machine })));
+  } else {
+    const ran = row.last;
+    const noSession = ran?.reason === NO_SESSION;
+    const tone = row.paused || !ran ? "" : noSession ? "bad" : ran.skipped ? "" : ran.exitCode === 0 ? "good" : "bad";
+    const text = row.paused ? t("schedules.paused")
+      : !ran ? t("schedules.never")
+      : noSession ? t("schedules.notRun")
+      : ran.skipped ? t("schedules.skipped")
+      : ran.exitCode === 0 ? t("schedules.ok") : t("schedules.failedCode", { code: ran.exitCode });
+    last.append(make("span", `schedTone ${tone}`, ran && !row.paused ? `${text} · ${dayOf(ran.startedAt)}` : text));
+    acts.append(
+      rowButton(key, t("bots.sched.runNow"), () => rowChange(key, window.cockpit.scheduleRunNow(row.id), (error) => scheduleError(t, error), () => loadSchedules(), t("schedules.working"))),
+      rowButton(key, row.paused ? t("bots.sched.resume") : t("bots.sched.pause"), () => rowChange(key, window.cockpit.schedulePause(row.id, !row.paused), (error) => scheduleError(t, error), () => loadSchedules(), t("schedules.working"))),
+      iconButton("edit", t("schedules.edit"), () => {
+        schedForm = schedForm === key ? undefined : key;
+        render();
+      }),
+    );
+    out.push(...saidUnder(key));
+    if (noSession && !row.paused) out.push(make("p", "autoMuted schedSaid bad", t("schedule.pushNoSession")));
+    if (row.signedInOnly) out.push(make("p", "autoMuted schedSaid", t("schedules.signedInOnly")));
+    if (schedForm === key && schedList) out.push(formUnder(keep(`sched:${key}`, () => scheduleFormBox({ t }, schedList!, row))));
+  }
+  line.append(rowTitle(key, row.name ?? row.id, row.instructions), who, when, last, acts);
+  if (!openScheds.has(key)) return out;
+  const details = make("div", "setSchedDetails schedRuns");
+  if (row.state === "ok") {
+    const output = make("pre", "setLog", row.tail?.trim() || t("schedules.noOutput"));
+    // Older runs: their names come from the PC when asked, then one of them in place of the latest output.
+    const runs = select(t("schedules.runs"), [["", t("schedules.latest")]], "");
+    void window.cockpit.scheduleLogs(row.id).then((names) => {
+      runs.append(...names.map((each) => new Option(formatDate(Date.parse(each.replace(/^(\d{4})(\d\d)(\d\d)T(\d\d)(\d\d)(\d\d)Z\.log$/, "$1-$2-$3T$4:$5:$6Z")), { dateStyle: "medium", timeStyle: "medium" }), each)));
+    });
+    runs.addEventListener("change", () => {
+      if (!runs.value) {
+        output.textContent = row.tail?.trim() || t("schedules.noOutput");
+        return;
+      }
+      output.textContent = t("schedules.loading");
+      void window.cockpit.scheduleLog(row.id, runs.value).then((text) => {
+        output.textContent = text === undefined ? t("schedules.logUnread") : text.trim() || t("schedules.noOutput");
+      });
+    });
+    details.append(runs, output);
+  }
+  // One that did not answer may answer next time: it is not offered for removal.
+  if (row.state !== "unreachable") details.append(removeLink(t, row.id));
+  out.push(details);
+  return out;
+}
+
+/** PC 예약: the picked PC's timetable jobs (Lepons' own are 폴더의 AI 예약), filtered and a page at a time, with their own buttons. */
+function pcSection(data: AutomationData): HTMLElement {
+  const section = make("section", "autoSection schedPc");
+  section.setAttribute("aria-label", t("bots.sched.groupPc"));
   const pcs = actions?.pcs() ?? [];
   const picked = pcs.find((pc) => pc.nodeId === pcPicked) ?? pcs[0];
   const head = make("div", "autoHead");
-  head.append(foldTitle("jobs", t("automation.jobs")));
+  head.append(foldTitle("jobs", t("bots.sched.groupPc")));
   for (const pc of pcs) {
     const read = data.jobs.find((each) => each.nodeId === pc.nodeId);
-    const count = read?.readAt !== undefined
-      ? read.jobs.filter((job) => job.source !== "lepons").length + (schedList?.schedules.filter((row) => row.nodeId === pc.nodeId).length ?? 0)
-      : undefined;
+    const count = read?.readAt !== undefined ? read.jobs.filter((job) => job.source !== "lepons").length : undefined;
     const chip = make("button", "autoPc", count === undefined ? pc.label : `${pc.label} ${count}`);
     chip.type = "button";
     chip.dataset.focus = `pc:${pc.nodeId}`;
@@ -935,44 +1108,21 @@ function jobsSection(data: AutomationData): HTMLElement {
     render();
   });
   tools.append(ai);
-  const create = linkButton(`+ ${t("schedules.new")}`, () => {
-    schedForm = "new";
-    dialogReturn = "newSchedule";
-    // A bot's or a job's last words do not belong in the new dialog.
-    schedSaid = "";
-    render();
-  });
-  create.dataset.focus = "newSchedule";
-  // The form needs the list's places; it comes with the first read.
-  create.disabled = !schedList;
-  tools.append(create);
-  tools.append(refreshButton("refresh", reading(), () => {
-    if (picked) loadJobs(picked.nodeId, true);
-    loadSchedules();
-    loadBots();
-    render();
-  }));
   head.append(tools);
   section.append(head);
   if (!picked || folded("jobs")) return section;
 
-  // The OS's jobs and Lepons' own schedules on that PC, one list, a page at a time.
+  // The OS's jobs on that PC, a page at a time.
   const read = data.jobs.find((each) => each.nodeId === picked.nodeId);
   // While it is read again, the list it had stays (loadJobs keeps it), so the page does not jump back.
   const settled = read !== undefined && !read.state && !read.error;
   // What was read last stays while it is read again, and after a failure.
   const jobs = read ? read.jobs.filter((job) => job.source !== "lepons") : [];
-  const all = listRows(data.bots.filter((bot) => bot.nodeId === picked.nodeId), jobs, schedList?.schedules.filter((row) => row.nodeId === picked.nodeId) ?? []);
+  const all = listRows(data.bots.filter((bot) => bot.nodeId === picked.nodeId), jobs, []);
   if (settled) askAi(picked.nodeId, jobs);
   // The filter first, then a page of what it keeps.
   const kind = filterOf(picked.nodeId);
   const rows = kind === "all" ? all : all.filter((row) => rowKind(row, picked.folders) === kind);
-  // A schedule just made: its page, once the list read after the save has it.
-  if (made && made.nodeId === picked.nodeId && !schedLoading && schedAt >= made.at) {
-    const at = rows.findIndex((row) => "schedule" in row && !made!.before.has(row.schedule.id));
-    if (at >= 0) jobsPage = Math.floor(at / PAGE_SIZE);
-    made = undefined;
-  }
   const page = pageOf(rows, jobsPage);
   // Clamped only against a list that is all there: one still loading or failed does not move the page.
   if (settled) jobsPage = page.page;
@@ -1024,22 +1174,12 @@ function jobsSection(data: AutomationData): HTMLElement {
     else if (read.error) list.append(make("p", "autoMuted bad", t("automation.jobsFailed", { detail: read.error })));
   } else if ((read.cached || read.error) && read.state !== "loading") {
     // An older list: said quietly, with why on hover.
-    const note = make("p", "autoMuted", t("automation.readAt", { time: whenText(read.readAt) }));
-    if (read.error) note.title = t("automation.jobsFailed", { detail: read.error });
-    list.append(note);
+    const older = make("p", "autoMuted", t("automation.readAt", { time: whenText(read.readAt) }));
+    if (read.error) older.title = t("automation.jobsFailed", { detail: read.error });
+    list.append(older);
   }
-  for (const row of page.rows) {
-    if ("job" in row) list.append(...jobRow(picked.nodeId, row.job, row.bot, jobOrigin(row.job, picked.folders)));
-    else {
-      // Lepons' own keep their card and its buttons, as the settings tab had them.
-      const own = make("div", "autoSet");
-      markRow(own, `sched:${row.schedule.id}`);
-      own.append(scheduleRow({ t }, schedList!, row.schedule));
-      list.append(own);
-    }
-  }
-  if (!schedList && schedLoading) list.append(make("p", "autoMuted", t("schedules.loading")));
-  else if (rows.length === 0 && read?.readAt !== undefined && read.state !== "loading") list.append(make("p", "autoMuted", t(all.length > 0 ? "automation.noKind" : "automation.noJobs")));
+  for (const row of page.rows) if ("job" in row) list.append(...jobRow(picked.nodeId, row.job, row.bot, jobOrigin(row.job, picked.folders)));
+  if (rows.length === 0 && read?.readAt !== undefined && read.state !== "loading") list.append(make("p", "autoMuted", t(all.length > 0 ? "automation.noKind" : "automation.noJobs")));
   section.append(list);
   return section;
 }
@@ -1329,441 +1469,6 @@ function codexSection(): HTMLElement {
   return section;
 }
 
-// --- a bot on its own page --------------------------------------------------
-
-function botPage(bot: BotRow, data: AutomationData, given: AutomationActions): HTMLElement[] {
-  const head = make("div", "autoHead autoBotHead");
-  const back = linkButton(t("automation.back"), () => {
-    botOpen = undefined;
-    botForm = undefined;
-    // Nothing left open out of sight for the next Esc to spend itself on.
-    botMenu = false;
-    jobEdit = undefined;
-    nameEdit = undefined;
-    render();
-  });
-  back.classList.add("autoCrumb");
-  const lamp = make("span", "lamp");
-  if (!bot.paused) given.lamp(lamp, botKey(bot));
-  const folder = given.pcs().find((pc) => pc.nodeId === bot.nodeId)?.folders.find((each) => each.id === bot.repoId)?.label ?? bot.folder;
-  const right = make("span", "autoBotTools");
-  const button = (text: string, click: () => void) => {
-    const element = make("button", "autoBtn", text);
-    element.type = "button";
-    element.addEventListener("click", click);
-    return element;
-  };
-  // The list here only reads; its buttons open the bot's dialog, where the jobs are changed and ordered.
-  const openForm = (add: boolean, from: string) => {
-    botForm = bot.id;
-    botFormAdd = add;
-    dialogReturn = from;
-    schedSaid = "";
-    render();
-  };
-  // The two used most stay buttons; the rest wait under ⋯, 삭제 last and apart.
-  right.append(
-    button(t("automation.runNow"), () => botChange(window.cockpit.botRunNow(bot.id), t("automation.started", { name: bot.name }))),
-    button(t("automation.openSession"), () => given.goToBot(bot)),
-    moreMenu(bot, openForm),
-  );
-  const name = make("h2", "");
-  name.append(lamp, bot.name);
-  head.append(back, make("span", "autoDim", "/"), name, right,
-    make("span", "autoMuted autoBotWhere", t("automation.where", { pc: pcLabel(bot.nodeId), folder, agent: agents[bot.executor]?.label ?? bot.executor })));
-
-  const grid = make("div", "autoBotGrid");
-  const profile = make("section", "autoSection");
-  const profileHead = make("div", "autoHead");
-  const path = botProfilePath(bot.folder, bot.name);
-  const openFile = linkButton(t("automation.openFile"), () => given.openFile(bot.nodeId, bot.repoId, path));
-  openFile.title = path;
-  profileHead.append(make("span", "autoTitle", t("automation.profile")), openFile);
-  // The memory part lives only in the file on that PC: "파일로 열기" shows it, the card does not read it.
-  const card = make("div", "autoProfile");
-  card.append(make("p", "", bot.role || t("automation.noRole")), make("p", "autoRule", t("automation.rule")));
-  profile.append(profileHead, card, make("p", "autoMuted", t("automation.memoryNote")));
-
-  const side = make("div", "autoSide");
-  const work = make("section", "autoSection");
-  const workHead = make("div", "autoHead");
-  workHead.append(make("span", "autoTitle", t("automation.work")));
-  const addLink = linkButton(`+ ${t("automation.form.addJob")}`, () => openForm(true, "botAddJob"));
-  addLink.dataset.focus = "botAddJob";
-  workHead.append(addLink);
-  work.append(workHead);
-  if (bot.jobs.length === 0) work.append(make("p", "autoMuted", t("automation.noWork")));
-  bot.jobs.forEach((job, at) => {
-    const row = make("div", "autoWork");
-    const edit = iconButton("edit", t("automation.editBot"), () => openForm(false, `botEdit:${at}`));
-    edit.dataset.focus = `botEdit:${at}`;
-    row.append(make("span", "autoMuted", describeWhen(job.when)), make("span", "", job.instructions), edit);
-    work.append(row);
-  });
-  const pc = data.jobs.find((each) => each.nodeId === bot.nodeId);
-  const linked = groupRows([bot], pc?.jobs ?? [])[0]!.jobs;
-  if (linked.length > 0) work.append(make("p", "autoMuted", t("automation.linked", { pc: pcLabel(bot.nodeId), names: linked.map((job) => shownName(bot.nodeId, job)).join(", ") })));
-  const runs = make("section", "autoSection");
-  runs.append(make("span", "autoTitle", t("automation.runs")), ...missedNote(bot));
-  if (!bot.runs?.length) runs.append(make("p", "autoMuted", t("automation.noRuns")));
-  for (const run of bot.runs ?? []) {
-    const row = make("div", "autoRun");
-    const when = make("span", "autoMuted");
-    when.append(make("span", `lamp${run.state === "done" ? " live" : run.state === "skipped" || run.state === "missed" ? " wait" : " fail"}`), whenText(run.startedAt));
-    row.append(when, make("span", "", runText(run)));
-    runs.append(row);
-  }
-  side.append(work, runs);
-  grid.append(profile, side);
-  return [head, ...(schedSaid && !dialogKey() ? [make("p", "autoSaid", schedSaid)] : []), grid];
-}
-
-/**
- * The bot page's ⋯ and the menu it drops: 고치기, 멈추기 or 다시 켜기, then 삭제 apart (two presses).
- * Drawn from `botMenu`, so a redraw keeps it open, and each item's data-focus keeps the keyboard on it.
- * Enter or Space opens it, ↑/↓ moves, Esc (automationEscape) or a click elsewhere closes it.
- */
-function moreMenu(bot: BotRow, openForm: (add: boolean, from: string) => void): HTMLElement {
-  const wrap = make("span", "autoMore");
-  const more = make("button", "autoBtn", "⋯");
-  more.type = "button";
-  more.dataset.focus = "botMore";
-  more.title = t("automation.moreActions");
-  more.setAttribute("aria-label", t("automation.moreActions"));
-  more.setAttribute("aria-haspopup", "menu");
-  more.setAttribute("aria-expanded", String(botMenu));
-  const open = (at: number) => {
-    botMenu = true;
-    render();
-    host?.querySelector<HTMLElement>(`[data-focus="botMenu:${at}"]`)?.focus();
-  };
-  more.addEventListener("click", () => {
-    if (!botMenu) return open(0);
-    botMenu = false;
-    render();
-  });
-  more.addEventListener("keydown", (event) => {
-    if (event.key !== "ArrowDown" && event.key !== "ArrowUp") return;
-    event.preventDefault();
-    open(event.key === "ArrowDown" ? 0 : 2);
-  });
-  wrap.append(more);
-  if (!botMenu) return wrap;
-  const menu = make("div", "setMenu");
-  menu.setAttribute("role", "menu");
-  menu.setAttribute("aria-label", t("automation.moreActions"));
-  // An item that does its work closes the menu and leaves the keyboard on ⋯.
-  const done = (run: () => void) => () => {
-    botMenu = false;
-    render();
-    host?.querySelector<HTMLElement>('[data-focus="botMore"]')?.focus();
-    run();
-  };
-  const item = (text: string, click: () => void, danger = false) => {
-    const element = make("button", danger ? "danger" : "", text);
-    element.type = "button";
-    element.tabIndex = -1;
-    element.setAttribute("role", "menuitem");
-    element.dataset.focus = `botMenu:${menu.childElementCount}`;
-    element.addEventListener("click", click);
-    menu.append(element);
-    return element;
-  };
-  item(t("automation.editBot"), done(() => openForm(false, "botMore")));
-  item(t(bot.paused ? "osjob.action.resume" : "osjob.action.pause"), done(() => botChange(window.cockpit.botPause(bot.id, !bot.paused))));
-  const remove = item(t("schedules.remove"), () => {
-    if (remove.dataset.armed !== "1") {
-      remove.dataset.armed = "1";
-      remove.textContent = t("automation.removeSure");
-      return;
-    }
-    done(() => botChange(window.cockpit.botRemove(bot.id), "", () => { botOpen = undefined; }))();
-  }, true);
-  menu.addEventListener("keydown", (event) => {
-    const items = [...menu.querySelectorAll<HTMLElement>('[role="menuitem"]')];
-    const to = menuMove(event.key, items.indexOf(document.activeElement as HTMLElement), items.length);
-    if (to === undefined) return;
-    event.preventDefault();
-    items[to]!.focus();
-  });
-  // Tabbing out closes it, as a click elsewhere does (initAutomation); a redraw taking the old menu away does not.
-  wrap.addEventListener("focusout", (event) => {
-    const to = event.relatedTarget as Node | null;
-    if (botMenu && to && !wrap.contains(to) && wrap.isConnected) dropMenu();
-  });
-  wrap.append(menu);
-  return wrap;
-}
-
-/** Closes the ⋯ menu by taking it out, not redrawing: the press or Tab that closed it still lands where it was going. */
-function dropMenu(): void {
-  botMenu = false;
-  host?.querySelector(".autoMore .setMenu")?.remove();
-  host?.querySelector('[data-focus="botMore"]')?.setAttribute("aria-expanded", "false");
-}
-
-/**
- * OS jobs a bot on `nodeId` may be linked to: that PC's own jobs (not Lepons'),
- * less those another bot already claims. Absent while that PC is unread.
- */
-export function linkable(bots: BotRow[], jobs: OsJob[] | undefined, botId?: string): OsJob[] | undefined {
-  if (!jobs) return undefined;
-  const others = new Set(bots.filter((bot) => bot.id !== botId).flatMap((bot) => bot.linked ?? []));
-  return jobs.filter((job) => job.source !== "lepons" && !others.has(job.id));
-}
-
-/** A new bot (no `bot`) or a change to one: its role, AI, fresh start, the jobs it does when, and the PC's jobs grouped under it. Saving asks in main's approval dialog. */
-function botFormBox(bot?: BotRow, addJobNow = false): HTMLElement {
-  const box = make("div", "autoSet");
-  const form = make("div", "setSchedForm");
-  const caption = (text: string) => make("p", "setNote", text);
-  const pcs = (actions?.pcs() ?? []).filter((pc) => pc.folders.length > 0);
-  let nodeId = bot?.nodeId ?? pcs[0]?.nodeId;
-  const folder = make("select");
-  folder.setAttribute("aria-label", t("schedules.folder"));
-  const chips = make("div", "setChips");
-
-  // Existing jobs of that PC to group under this bot; filled again on every redraw, as that PC's list may arrive later.
-  const ticked = new Set(bot?.linked ?? []);
-  const links = make("div", "autoLinks");
-  const linkedTitle = make("summary", "setNote");
-  const countLinked = () => { linkedTitle.textContent = t("automation.form.linkedCount", { n: ticked.size }); };
-  countLinked();
-  let linksShown = false;
-  const fillLinks = () => {
-    const read = nodeId ? pcJobs.get(nodeId) : undefined;
-    const jobs = linkable(bots, read?.readAt !== undefined ? read.jobs : undefined, bot?.id);
-    linksShown = jobs !== undefined;
-    if (!jobs) {
-      links.replaceChildren(caption(t(read?.state === "loading" ? "schedules.loading" : "automation.form.linkUnread")));
-      return;
-    }
-    if (jobs.length === 0) {
-      links.replaceChildren(caption(t("automation.noJobs")));
-      return;
-    }
-    // A grid of checkbox, name (as the jobs list words it), where it comes from, and when: one row per job.
-    const folders = actions?.pcs().find((pc) => pc.nodeId === nodeId)?.folders ?? [];
-    links.replaceChildren(...jobs.map((job) => {
-      const row = make("label", "autoLinkRow");
-      const tick = make("input");
-      tick.type = "checkbox";
-      tick.checked = ticked.has(job.id);
-      tick.addEventListener("change", () => {
-        if (tick.checked) ticked.add(job.id);
-        else ticked.delete(job.id);
-        countLinked();
-      });
-      const origin = jobOrigin(job, folders);
-      const text = make("span", "autoJobText");
-      text.append(jobName(nodeId!, job));
-      const sub = jobSub(nodeId!, job, origin);
-      if (sub) text.append(sub);
-      row.append(tick, text, originChip(origin), make("span", "autoWhen", job.resident ? t("automation.resident") : job.schedule ? scheduleText(job.schedule) : ""));
-      return row;
-    }));
-  };
-  refillLinks = fillLinks;
-
-  // Both off unless ticked. The desktop is this Windows PC's own, so only a bot on this PC gets that box.
-  const tick = (text: string, on: boolean | undefined) => {
-    const label = make("label", "autoCheck");
-    const box = make("input");
-    box.type = "checkbox";
-    box.checked = on === true;
-    label.append(box, " ", text);
-    return { label, box };
-  };
-  const browserTick = tick(t("bot.allowBrowser"), bot?.browser);
-  const desktopTick = tick(t("bot.allowDesktop"), bot?.desktop);
-  const showDesktop = () => { desktopTick.label.hidden = !(navigator.platform.startsWith("Win") && pcs.find((pc) => pc.nodeId === nodeId)?.local === true); };
-  showDesktop();
-
-  const pick = (id: string) => {
-    nodeId = id;
-    for (const chip of chips.querySelectorAll("button")) chip.setAttribute("aria-pressed", String(chip.value === id));
-    folder.replaceChildren(...(pcs.find((pc) => pc.nodeId === id)?.folders ?? []).map((each) => new Option(each.label, each.id)));
-    ticked.clear();
-    showDesktop();
-    countLinked();
-    loadJobs(id);
-    fillLinks();
-  };
-  chips.append(...pcs.map((pc) => {
-    const chip = make("button", "", pc.label);
-    chip.type = "button";
-    chip.value = pc.nodeId;
-    chip.addEventListener("click", () => pick(pc.nodeId));
-    return chip;
-  }));
-  if (!bot && nodeId) pick(nodeId);
-  if (bot) {
-    loadJobs(bot.nodeId);
-    fillLinks();
-  }
-  const name = make("input");
-  name.type = "text";
-  name.maxLength = 60;
-  name.placeholder = t("automation.form.name");
-  name.setAttribute("aria-label", t("automation.form.name"));
-  const role = make("textarea");
-  role.rows = 3;
-  role.maxLength = MAX_SCHEDULE_TEXT;
-  role.value = bot?.role ?? "";
-  role.placeholder = t("automation.form.role");
-  role.setAttribute("aria-label", t("automation.form.role"));
-  const agent = make("select");
-  agent.setAttribute("aria-label", t("schedules.agent"));
-  for (const [value, text] of [["", t("schedules.agentDefault")], ...delegateAgents.map((kind): [string, string] => [kind, agents[kind].label])]) {
-    agent.append(new Option(text, value, false, value === (bot?.executor ?? "")));
-  }
-  const fresh = make("label");
-  const freshBox = make("input");
-  freshBox.type = "checkbox";
-  freshBox.checked = bot?.fresh ?? true;
-  fresh.append(freshBox, " ", t("automation.form.fresh"));
-  fresh.className = "autoCheck";
-
-  // The jobs, in the order they run when due in the same minute: a ≡ handle drags a row (or Alt+↑/↓ with it
-  // focused), and a click on it shows + (a new job below) and − (this one away; the last one is emptied instead).
-  const jobs = make("div", "autoFormJobs");
-  const entries = new Map<HTMLElement, { value(): { id?: string; when: string; instructions: string } }>();
-  let dragged: HTMLElement | undefined;
-  const addJob = (cron?: string, text = "", after?: HTMLElement, id?: string): HTMLTextAreaElement => {
-    const entry = make("div", "autoFormJob");
-    const picker = whenPicker(t, cron);
-    const instructions = make("textarea");
-    instructions.rows = 3;
-    instructions.maxLength = MAX_SCHEDULE_TEXT;
-    instructions.value = text;
-    instructions.placeholder = t("schedules.instructions");
-    instructions.setAttribute("aria-label", t("schedules.instructions"));
-    // A kept job goes back with its id: an edit then keeps what is queued or due for it.
-    entries.set(entry, { value: () => ({ ...(id ? { id } : {}), when: picker.value(), instructions: instructions.value }) });
-    const handle = make("button", "autoHandle", "≡");
-    handle.type = "button";
-    handle.title = t("automation.form.handle");
-    handle.setAttribute("aria-label", t("automation.form.handle"));
-    const tools = make("span", "autoHandleTools");
-    const plus = make("button", "autoIb", "+");
-    plus.type = "button";
-    plus.setAttribute("aria-label", t("automation.form.insertJob"));
-    plus.title = t("automation.form.insertJob");
-    plus.addEventListener("click", () => addJob(undefined, "", entry).focus());
-    const minus = make("button", "autoIb", "−");
-    minus.type = "button";
-    minus.setAttribute("aria-label", t("automation.form.removeJob"));
-    minus.title = t("automation.form.removeJob");
-    minus.addEventListener("click", () => {
-      const fresh = jobs.children.length === 1 ? addJob(undefined, "", entry) : undefined;
-      const goTo = (entry.nextElementSibling ?? entry.previousElementSibling)?.querySelector<HTMLElement>(".autoHandle");
-      entries.delete(entry);
-      entry.remove();
-      (fresh ?? goTo)?.focus();
-    });
-    tools.append(plus, minus);
-    handle.addEventListener("keydown", (event) => {
-      if (event.key !== "ArrowUp" && event.key !== "ArrowDown") return;
-      event.preventDefault();
-      if (event.key === "ArrowUp" && entry.previousElementSibling) jobs.insertBefore(entry, entry.previousElementSibling);
-      else if (event.key === "ArrowDown" && entry.nextElementSibling) jobs.insertBefore(entry.nextElementSibling, entry);
-      handle.focus();
-    });
-    // Only the handle starts a drag, so text in the fields can still be selected.
-    handle.addEventListener("pointerdown", () => { entry.draggable = true; });
-    // A press on the handle that did not become a drag: the row is not draggable again until the next one.
-    for (const type of ["pointerup", "pointercancel"]) handle.addEventListener(type, () => { if (!dragged) entry.draggable = false; });
-    entry.addEventListener("dragstart", (event) => {
-      // Text dragged out of a field inside the row is not a row move.
-      if (event.target !== entry) return;
-      dragged = entry;
-      event.dataTransfer?.setData("text/plain", "");
-      entry.classList.add("dragging");
-    });
-    entry.addEventListener("dragend", () => {
-      entry.draggable = false;
-      entry.classList.remove("dragging");
-      dragged = undefined;
-    });
-    entry.addEventListener("dragover", (event) => {
-      if (!dragged || dragged === entry) return;
-      event.preventDefault();
-      const box = entry.getBoundingClientRect();
-      jobs.insertBefore(dragged, event.clientY < box.top + box.height / 2 ? entry : entry.nextElementSibling);
-    });
-    const side = make("div", "autoHandleSide");
-    side.append(handle, tools);
-    const fields = make("div", "autoFormJobFields");
-    fields.append(picker.row, instructions);
-    entry.append(side, fields);
-    jobs.insertBefore(entry, after ? after.nextElementSibling : null);
-    return instructions;
-  };
-  for (const job of bot?.jobs ?? []) addJob(job.cron, job.instructions, undefined, job.id);
-  // No jobs yet: one empty row, so its handle is there to start from.
-  if (jobs.children.length === 0 || addJobNow) {
-    const fresh = addJob();
-    if (bot) queueMicrotask(() => fresh.focus());
-  }
-
-  const problem = make("p", "setNote bad formProblem");
-  problem.hidden = true;
-  const save = buttons([bot ? t("schedules.save") : t("automation.form.create"), () => {
-    if (saving.disabled) return;
-    if (!nodeId || (!bot && !folder.value)) {
-      problem.textContent = t("automation.form.noFolder");
-      problem.hidden = false;
-      return;
-    }
-    problem.hidden = true;
-    const sent: BotForm = {
-      ...(bot ? { id: bot.id } : {}),
-      nodeId, repoId: bot?.repoId ?? folder.value, name: bot?.name ?? name.value, role: role.value, fresh: freshBox.checked,
-      ...(agent.value ? { executor: agent.value } : {}),
-      browser: browserTick.box.checked,
-      ...(desktopTick.label.hidden ? {} : { desktop: desktopTick.box.checked }),
-      // In the rows' order on screen, which is the order they run in; an empty row is left out.
-      jobs: [...jobs.children].map((each) => entries.get(each as HTMLElement)!.value()).filter((each) => each.instructions.trim() !== ""),
-      // Unread, the PC's list could not be shown, so what was linked stays as it was.
-      ...(linksShown ? { linked: [...ticked] } : {}),
-    };
-    // Off until the answer comes: a second press would save it twice.
-    saving.disabled = true;
-    botChange(window.cockpit.botSave(sent).finally(() => { saving.disabled = false; }), "", () => { botForm = undefined; });
-  }], [t("schedules.cancel"), () => {
-    botForm = undefined;
-    schedSaid = "";
-    render();
-  }]);
-  save.classList.add("formActions");
-  const saving = save.querySelector("button")!;
-  saving.classList.add("go");
-
-  if (!bot && pcs.length === 0) {
-    form.append(caption(t("schedules.noFolders")));
-  } else {
-    // Each part its own block, a line between: where and with what, the role, the jobs, linked jobs, options.
-    const group = (...parts: HTMLElement[]) => {
-      const block = make("div", "autoFormGroup");
-      block.append(...parts);
-      return block;
-    };
-    // Folded at first: its title says how many are linked.
-    const linkedFold = make("details", "autoFormFold");
-    linkedFold.append(linkedTitle, caption(t("automation.form.linked")), links);
-    form.append(
-      group(...(bot ? [] : [caption(t("schedules.where")), chips, folder, name]), agent),
-      group(caption(t("automation.form.role")), role),
-      group(caption(t("automation.form.jobs")), jobs),
-      group(linkedFold),
-      group(fresh, browserTick.label, desktopTick.label),
-      group(caption(t("automation.form.warn")), problem, save),
-    );
-  }
-  box.append(form);
-  return box;
-}
-
 // --- Lepons' own schedules (moved from settings' 예약 작업 tab) ---------------
 
 /**
@@ -1781,8 +1486,6 @@ const openScheds = new Set<string>();
 let schedForm: string | undefined;
 /** What the last change said, under the list. */
 let schedSaid = "";
-/** A new schedule just saved: its PC, the ids there were before, and when; the list shows its page once read again. */
-let made: { nodeId: string; before: Set<string>; at: number } | undefined;
 
 /** `onlyIfStale`: on opening the view, skipped when read within FRESH_MS (the list reaches every PC that has a schedule). */
 function loadSchedules(onlyIfStale = false): void {
@@ -1930,21 +1633,9 @@ function scheduleFormBox(deps: Deps, list: ScheduleList, row?: ScheduleRow): HTM
     };
     // Off until the answer comes: a second press would save it twice.
     saving.disabled = true;
-    const at = Date.now();
     scheduleChange(t, window.cockpit.scheduleSave(form).finally(() => { saving.disabled = false; }), () => {
-      if (!row && nodeId) {
-        made = { nodeId, before: new Set(schedList?.schedules.map((each) => each.id)), at };
-        if (pcPicked !== nodeId) jobsPage = 0;
-        pcPicked = nodeId;
-        // It is a Lepons row: a filter that hides those goes back to all.
-        if (filterOf(nodeId) !== "all" && filterOf(nodeId) !== "mine") {
-          filters = { ...filters, [nodeId]: "all" };
-          try { localStorage.setItem("automationFilter", JSON.stringify(filters)); } catch { /* this start only */ }
-        }
-        loadJobs(nodeId);
-      }
       schedForm = undefined;
-      // Closes the new one's dialog now, not when the list has been read again.
+      // Closes the form now, not when the list has been read again.
       render();
     });
   }], [t("schedules.cancel"), () => {
@@ -1969,112 +1660,30 @@ function scheduleFormBox(deps: Deps, list: ScheduleList, row?: ScheduleRow): HTM
   return box;
 }
 
-/** One schedule: name, PC and folder, when and its AI, how it last went; a click opens its output and buttons. */
-function scheduleRow(deps: Deps, list: ScheduleList, row: ScheduleRow): HTMLElement {
-  const { t } = deps;
-  const box = document.createElement("div");
-  box.className = "setAccount setSched";
-  const open = openScheds.has(row.id);
-  const main = document.createElement("button");
-  main.type = "button";
-  main.className = "setRemoteMain";
-  main.dataset.focus = `sched:${row.id}`;
-  main.setAttribute("aria-expanded", String(open));
-  const name = document.createElement("strong");
-  name.textContent = row.name ?? row.id;
-  const where = document.createElement("span");
-  where.className = "setMuted";
-  where.textContent = row.folder ? `${row.machine} · ${row.folder}` : row.machine;
-  main.append(name, where, make("span", "autoSrc", t("automation.src.lepons")));
-  main.addEventListener("click", () => {
-    if (open) openScheds.delete(row.id);
-    else openScheds.add(row.id);
-    render();
-  });
-  box.append(main);
-
-  if (row.state !== "ok") {
-    const why = document.createElement("p");
-    why.className = "setNote bad";
-    why.textContent = t(row.state === "missing" ? "schedules.missing" : "schedules.unreachable", { machine: row.machine });
-    box.append(why);
-    // One its PC no longer has can only be let go of; one that did not answer may answer next time.
-    if (row.state === "missing") box.append(removeLink(t, row.id));
-    return box;
-  }
-
-  const badge = document.createElement("span");
-  const last = row.last;
-  const noSession = last?.reason === NO_SESSION;
-  badge.className = `setBadge ${row.paused ? "" : !last ? "" : noSession ? "bad" : last.skipped ? "" : last.exitCode === 0 ? "good" : "bad"}`;
-  badge.textContent = row.paused ? t("schedules.paused")
-    : !last ? t("schedules.never")
-    : noSession ? t("schedules.notRun")
-    : last.skipped ? t("schedules.skipped")
-    : last.exitCode === 0 ? t("schedules.ok") : t("schedules.failedCode", { code: last.exitCode });
-  box.append(badge);
-  box.append(Object.assign(document.createElement("p"), {
-    className: "setNote",
-    textContent: [row.when, row.agent, last ? t("schedules.lastRun", { time: formatDate(Date.parse(last.startedAt), { dateStyle: "medium", timeStyle: "short" }) }) : ""]
-      .filter((part) => part).join(" · "),
-  }));
-  if (noSession && !row.paused) box.append(Object.assign(document.createElement("p"), { className: "setNote bad", textContent: t("schedule.pushNoSession") }));
-  if (row.signedInOnly) box.append(Object.assign(document.createElement("p"), { className: "setNote", textContent: t("schedules.signedInOnly") }));
-  if (!open) return box;
-
-  if (schedForm === row.id) {
-    box.append(keep(`sched:${row.id}`, () => scheduleFormBox(deps, list, row)));
-    return box;
-  }
-  const details = document.createElement("div");
-  details.className = "setSchedDetails";
-  const output = document.createElement("pre");
-  output.className = "setLog";
-  output.textContent = row.tail?.trim() || t("schedules.noOutput");
-  // Older runs: their names come from the PC when asked, then one of them in place of the latest output.
-  const runs = document.createElement("select");
-  runs.setAttribute("aria-label", t("schedules.runs"));
-  runs.append(new Option(t("schedules.latest"), ""));
-  void window.cockpit.scheduleLogs(row.id).then((names) => {
-    runs.append(...names.map((each) => new Option(formatDate(Date.parse(each.replace(/^(\d{4})(\d\d)(\d\d)T(\d\d)(\d\d)(\d\d)Z\.log$/, "$1-$2-$3T$4:$5:$6Z")), { dateStyle: "medium", timeStyle: "medium" }), each)));
-  });
-  runs.addEventListener("change", () => {
-    if (!runs.value) {
-      output.textContent = row.tail?.trim() || t("schedules.noOutput");
-      return;
-    }
-    output.textContent = t("schedules.loading");
-    void window.cockpit.scheduleLog(row.id, runs.value).then((text) => {
-      output.textContent = text === undefined ? t("schedules.logUnread") : text.trim() || t("schedules.noOutput");
-    });
-  });
-  const actions = buttons(
-    [t("schedules.edit"), () => {
-      schedForm = row.id;
-      render();
-    }],
-    [row.paused ? t("schedules.resume") : t("schedules.pause"), () => scheduleChange(t, window.cockpit.schedulePause(row.id, !row.paused))],
-  );
-  actions.append(removeLink(t, row.id));
-  details.append(runs, output, actions);
-  box.append(details);
-  return box;
-}
-
-/** 삭제, asked within the row: a second click is the confirmation. */
-function removeLink(t: typeof translate, id: string): HTMLElement {
+/**
+ * 삭제 (a folder schedule by default), asked within the row: a second, separate click is the confirmation (removePress:
+ * a double-click or a press right after arming does nothing); leaving the button disarms it.
+ */
+function removeLink(t: typeof translate, id: string, act?: () => void, label = t("schedules.remove"), sure = t("schedules.removeSure")): HTMLElement {
   const remove = document.createElement("button");
   remove.type = "button";
   remove.className = "setLink";
   remove.dataset.focus = `schedRemove:${id}`;
-  remove.textContent = t("schedules.remove");
-  let armed = false;
-  remove.addEventListener("click", () => {
-    if (!armed) {
-      armed = true;
-      remove.textContent = t("schedules.removeSure");
+  remove.textContent = label;
+  let armedAt: number | undefined;
+  remove.addEventListener("blur", () => {
+    armedAt = undefined;
+    remove.textContent = label;
+  });
+  remove.addEventListener("click", (event) => {
+    const press = removePress(armedAt, Date.now(), event.detail);
+    if (press === "ignore") return;
+    if (press === "arm") {
+      armedAt = Date.now();
+      remove.textContent = sure;
       return;
     }
+    if (act) return act();
     openScheds.delete(id);
     scheduleChange(t, window.cockpit.scheduleRemove(id));
   });

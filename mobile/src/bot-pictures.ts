@@ -1,0 +1,23 @@
+// Metro needs literal paths, so the 20 pictures are listed out (index n-1 is pic:NN).
+export const botPictures: readonly number[] = [
+  require("../assets/bots/pic-01.png"),
+  require("../assets/bots/pic-02.png"),
+  require("../assets/bots/pic-03.png"),
+  require("../assets/bots/pic-04.png"),
+  require("../assets/bots/pic-05.png"),
+  require("../assets/bots/pic-06.png"),
+  require("../assets/bots/pic-07.png"),
+  require("../assets/bots/pic-08.png"),
+  require("../assets/bots/pic-09.png"),
+  require("../assets/bots/pic-10.png"),
+  require("../assets/bots/pic-11.png"),
+  require("../assets/bots/pic-12.png"),
+  require("../assets/bots/pic-13.png"),
+  require("../assets/bots/pic-14.png"),
+  require("../assets/bots/pic-15.png"),
+  require("../assets/bots/pic-16.png"),
+  require("../assets/bots/pic-17.png"),
+  require("../assets/bots/pic-18.png"),
+  require("../assets/bots/pic-19.png"),
+  require("../assets/bots/pic-20.png"),
+];

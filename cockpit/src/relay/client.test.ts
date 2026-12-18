@@ -5,7 +5,7 @@ import { hashPassword, PhoneAuth } from "../phone/auth.ts";
 import { createPhoneApi, sessionId, type PhoneDeps } from "../phone/server.ts";
 import { base32Encode, stepOf, totpAt } from "../phone/totp.ts";
 import { relayBridge } from "./bridge.ts";
-import { backoffMs, RelayClient, replacedWaitMs, type RelayClientOptions, type RelayConnection, type RelaySocket, type RelayStatus } from "./client.ts";
+import { appendRelayLog, backoffMs, RELAY_GONE_MS, RelayClient, replacedWaitMs, type RelayClientOptions, type RelayConnection, type RelaySocket, type RelayStatus } from "./client.ts";
 import {
   encodeMessage,
   generateKeyPair,
@@ -331,6 +331,146 @@ test("1009 stops for good, anything else backs off with jitter", () => {
   h.client.stop();
   assert.equal(h.timers.length, 0);
   assert.deepEqual(h.last(), { kind: "off" });
+});
+
+test("a socket that opened starts the backoff over: no phone needed", () => {
+  const h = harness({ knownPhone: generateKeyPair().publicKey });
+  h.client.start();
+  h.sockets[0]!.onopen?.();
+  h.sockets[0]!.drop(1006);
+  h.timers.shift()!.run();
+  h.sockets[1]!.drop(1006);
+  assert.equal(h.timers[0]!.ms, 1500, "one that never opened counts on");
+  h.timers.shift()!.run();
+  h.sockets[2]!.onopen?.();
+  h.sockets[2]!.drop(1001);
+  assert.equal(h.timers[0]!.ms, 750);
+});
+
+test("waking or the network back ends a backoff at once, never a 4000's wait; resume redials a socket no phone is on", () => {
+  const own = generateKeyPair();
+  const h = harness({ knownPhone: own.publicKey });
+  h.client.wake("resume");
+  assert.equal(h.sockets.length, 0, "not running: nothing");
+
+  h.client.start();
+  h.client.wake("resume");
+  assert.equal(h.sockets.length, 1, "a dial under way is left to finish");
+  for (let i = 0; i < 4; i++) {
+    h.sockets[i]!.drop(1006);
+    h.timers.shift()!.run();
+  }
+  h.sockets[4]!.drop(1006);
+  assert.equal(h.timers[0]!.ms, 12_000);
+  h.client.wake("online");
+  assert.equal(h.timers.length, 0, "the wait is gone");
+  assert.equal(h.sockets.length, 6);
+  h.sockets[5]!.drop(1006);
+  assert.equal(h.timers[0]!.ms, 750, "and counts from the start");
+  h.timers.shift()!.run();
+
+  // Open, no phone: unlocking leaves it; waking from sleep dials fresh (the old one may be dead with no word).
+  h.sockets[6]!.onopen?.();
+  h.client.wake("unlock");
+  assert.equal(h.sockets.length, 7);
+  h.client.wake("resume");
+  assert.equal(h.sockets[6]!.closed, 1000);
+  assert.equal(h.sockets.length, 8);
+
+  // A phone on it: left alone while the relay may still hold it -- away under its ping and pong wait.
+  const linked = (socket: FakeSocket) => {
+    socket.onopen?.();
+    socket.text("peer-joined");
+    const phone = phoneOf(h.pc.publicKey, h.roomId, undefined, own);
+    socket.bin(phone.hello);
+    phone.welcome(socket.sent[0]!);
+    for (const frame of phone.seal({ t: "event", name: "hello" })) socket.bin(frame);
+  };
+  linked(h.sockets[7]!);
+  h.client.wake("resume", RELAY_GONE_MS - 1);
+  h.client.wake("online", RELAY_GONE_MS - 1);
+  h.client.wake("unlock", 10 * RELAY_GONE_MS);
+  assert.equal(h.sockets.length, 8);
+  assert.deepEqual(h.last(), { kind: "connected" });
+  // Away that long, the relay has closed it (no pong): the link is dead, dial again for the phone.
+  h.client.wake("resume", RELAY_GONE_MS);
+  assert.equal(h.sockets[7]!.closed, 1000);
+  assert.equal(h.closedLinks(), 1);
+  assert.equal(h.sockets.length, 9);
+  linked(h.sockets[8]!);
+  h.client.wake("online", RELAY_GONE_MS);
+  assert.equal(h.sockets.length, 10);
+  const socket = h.sockets[9]!;
+  linked(socket);
+
+  // Another device took the seat: its wait stands.
+  socket.drop(4000);
+  h.client.wake("resume");
+  h.client.wake("online");
+  assert.equal(h.sockets.length, 10);
+  assert.equal(h.timers.length, 1);
+  assert.deepEqual(h.last(), { kind: "replaced" });
+});
+
+test("one log line per drop and per link back: room's first 6, code, how long it was up, the wait, how long it took", () => {
+  let clock = 0;
+  const lines: string[] = [];
+  const h = harness({ knownPhone: generateKeyPair().publicKey, now: () => clock, log: (line) => lines.push(line) });
+  const room = h.roomId.slice(0, 6);
+  h.client.start();
+  clock = 1000;
+  h.sockets[0]!.onopen?.();
+  assert.equal(lines.length, 0, "the first open is no reconnect");
+  clock = 61_000;
+  h.sockets[0]!.drop(1006);
+  h.timers.shift()!.run();
+  h.sockets[1]!.drop(1006);
+  h.timers.shift()!.run();
+  clock = 96_000;
+  h.sockets[2]!.onopen?.();
+  clock = 100_000;
+  h.client.wake("resume", 63_000);
+  h.sockets[3]!.onopen?.();
+  h.sockets[3]!.drop(4000);
+  h.client.stop();
+  assert.deepEqual(lines, [
+    `room=${room} drop code=1006 up=60.0s next=retry wait=0.8s`,
+    `room=${room} drop code=1006 up=- next=retry wait=1.5s`,
+    `room=${room} back after=35.0s dials=2`,
+    `room=${room} wake=resume away=63.0s redial`,
+    `room=${room} back after=0.0s dials=1`,
+    `room=${room} drop code=4000 up=0.0s next=replaced wait=60.0s`,
+  ]);
+  assert.ok(lines.every((line) => !line.includes(h.roomId)), "never the whole room id");
+});
+
+test("the relay log is capped: past its size it moves to .1 and starts again, in order, one write at a time", async () => {
+  const { mkdtempSync, readFileSync } = await import("node:fs");
+  const { tmpdir } = await import("node:os");
+  const { join } = await import("node:path");
+  const file = join(mkdtempSync(join(tmpdir(), "relay-log-")), "relay.log");
+  const at = new Date("2026-12-19T00:00:00.000Z");
+  const line = (text: string) => `2026-12-19T00:00:00.000Z ${text}\n`;
+  await appendRelayLog(file, "a", at, 40);
+  await appendRelayLog(file, "b", at, 40);
+  assert.equal(readFileSync(file, "utf8"), line("a") + line("b"));
+  // Two at once at the cap: one move, both lines, in order -- the second must not move the first's fresh file over .1.
+  await Promise.all([appendRelayLog(file, "c", at, 40), appendRelayLog(file, "d", at, 40)]);
+  assert.equal(readFileSync(`${file}.1`, "utf8"), line("a") + line("b"));
+  assert.equal(readFileSync(file, "utf8"), line("c") + line("d"));
+});
+
+test("a relay log that cannot move (held open elsewhere) keeps its lines", async () => {
+  const { mkdtempSync, mkdirSync, writeFileSync, readFileSync } = await import("node:fs");
+  const { tmpdir } = await import("node:os");
+  const { join } = await import("node:path");
+  const file = join(mkdtempSync(join(tmpdir(), "relay-log-")), "relay.log");
+  writeFileSync(file, "x".repeat(50));
+  // A non-empty folder named .1: the move fails as a locked file's would.
+  mkdirSync(`${file}.1`);
+  writeFileSync(join(`${file}.1`, "keep"), "");
+  await appendRelayLog(file, "a", new Date("2026-12-19T00:00:00.000Z"), 40);
+  assert.equal(readFileSync(file, "utf8"), `${"x".repeat(50)}2026-12-19T00:00:00.000Z a\n`);
 });
 
 // --- The bridge, over the client, to the phone API ---------------------------

@@ -6,7 +6,7 @@ import { Alert, AppState, Platform } from "react-native";
 import type { PhoneCaller, PhoneEvents, UrlFor } from "../../cockpit/src/phone/contract.ts";
 import { createDemo, type Demo } from "./demo.ts";
 import { t } from "./i18n";
-import { canAskOf } from "./phone/link.ts";
+import { canAskOf, inFront, RECLAIM_AFTER_MS, reclaims } from "./phone/link.ts";
 import { waitUntil } from "./phone/outbox.ts";
 import type { PhoneState } from "./phone/types.ts";
 import { stateOf } from "./phone/validate.ts";
@@ -136,6 +136,8 @@ export function ConnectionProvider({ children }: { children: ReactNode }) {
   const tokenNow = useRef<string | undefined>(undefined);
   tokenNow.current = token;
   const client = useRef<RelayClient | undefined>(undefined);
+  /** A 4000 was taken back since the app last came to the front (reclaims): once, so two phones in front cannot trade the seat for good. */
+  const reclaimed = useRef(false);
   const [demo, setDemo] = useState(false);
   const demoRef = useRef<Demo | undefined>(undefined);
   const [phone, setPhone] = useState<PhoneState>();
@@ -245,7 +247,13 @@ export function ConnectionProvider({ children }: { children: ReactNode }) {
         connect: (url) => new WebSocket(url) as unknown as RelaySocket,
         random: getRandomBytes,
         status: (s) => {
-          if (client.current === next) setStatus(s);
+          if (client.current !== next) return;
+          setStatus(s);
+          if (!reclaims(s, AppState.currentState, reclaimed.current)) return;
+          reclaimed.current = true;
+          setTimeout(() => {
+            if (client.current === next && next.status.kind === "replaced" && inFront(AppState.currentState)) next.start();
+          }, RECLAIM_AFTER_MS);
         },
         paired: opts.onPaired,
         tokenChanged: (value) => {
@@ -302,7 +310,7 @@ export function ConnectionProvider({ children }: { children: ReactNode }) {
   const sendPushToken = async (done = !doneOff): Promise<boolean> => {
     const pushToken = await expoPushToken().catch(() => undefined);
     if (pushToken === undefined) return false;
-    const reply = await request("POST", "/api/push-token", { body: { token: pushToken, prefs: { done } } });
+    const reply = await request("POST", "/api/push-token", { body: { token: pushToken, prefs: { done, holds: true } } });
     return reply.status === 200;
   };
 
@@ -313,14 +321,16 @@ export function ConnectionProvider({ children }: { children: ReactNode }) {
     const mark = `${pushOff ? "off" : "on"}:${token}`;
     if (pushSent.current === mark) return;
     pushSent.current = mark;
-    // A "no" to the permission stands for this sign-in; only a failed send is tried again.
-    const sent = pushOff ? request("POST", "/api/push-token", { body: { token: null } }) : sendPushToken();
+    // A "no" to the permission stands for this sign-in; only a failed send is tried again. holds: this app answers the
+    // questions the PC holds for Claude (a form `hook-…`), pushes or not.
+    const sent = pushOff ? request("POST", "/api/push-token", { body: { token: null, prefs: { holds: true } } }) : sendPushToken();
     void sent.catch(() => {
       pushSent.current = undefined;
     });
   }, [demo, pushOff, status.kind, token]);
 
   // Close the socket cleanly in the background; dial again on return. After a 4000 too, once per return and no loop: the device that took the place may be gone. Not after an error or a refusal.
+  // A 4000 in front is taken back once by itself (reclaims, above), most often from this phone's own widget.
   // Not while a picker this app opened is up (whilePicking): on Android the camera, gallery and file pickers are other
   // apps' screens, so the app went to the background, the link closed, and the upload right after it found none.
   useEffect(() => {
@@ -332,6 +342,7 @@ export function ConnectionProvider({ children }: { children: ReactNode }) {
       if (!c) return;
       if (state === "background" && picking > 0) return;
       if (state === "background") {
+        reclaimed.current = false;
         if (c.status.kind === "replaced") resume = true;
         else if (!halted(c.status)) {
           resume = true;
@@ -559,7 +570,7 @@ export function ConnectionProvider({ children }: { children: ReactNode }) {
       if (demo || token === undefined) return true;
       if (!on) {
         pushSent.current = `off:${token}`;
-        await request("POST", "/api/push-token", { body: { token: null } }).catch(() => undefined);
+        await request("POST", "/api/push-token", { body: { token: null, prefs: { holds: true } } }).catch(() => undefined);
         return true;
       }
       pushSent.current = `on:${token}`;

@@ -26,6 +26,15 @@ function decoded(value: string): string {
   }
 }
 
+/** What a scheduled run made by a bot sets the variable to: no session, but the bot's key behind it (runOwner). */
+export const ownedRunValue = (owner: string): string => NO_SESSION_KEY + sessionHeaderValue(owner);
+
+/** The bot key a run carries (ownedRunValue), or undefined: a header that names no run's owner. Never an open session. */
+export function runOwner(header: string | string[] | undefined): string | undefined {
+  const value = Array.isArray(header) ? header[0] : header;
+  return value !== undefined && value.length > NO_SESSION_KEY.length && value.startsWith(NO_SESSION_KEY) ? decoded(value.slice(NO_SESSION_KEY.length)) : undefined;
+}
+
 const UNKNOWN = "session_unknown: start this agent from a Lepons session";
 
 /**
@@ -35,6 +44,10 @@ const UNKNOWN = "session_unknown: start this agent from a Lepons session";
  * holds the variable (`${LEPONS_SESSION}`, `{env:LEPONS_SESSION}`, ...) is no
  * header: it is never taken as a session name. Without a name, the PC's only
  * open session is the caller; with two or more there is no telling, so none.
+ * Claude and Grok do expand `${LEPONS_SESSION}` (Claude's MCP docs: an unset
+ * variable is sent as the text itself), and Lepons sets it for every run it
+ * starts (a delegated one to NO_SESSION_KEY): that text is a CLI started
+ * outside Lepons -- a Claude typed in a terminal -- never the PC's lone session.
  */
 export function callerSession(
   header: string | string[] | undefined,
@@ -42,6 +55,7 @@ export function callerSession(
   aiSessions: readonly string[],
 ): { ok: true; key: string } | { ok: false; error: string } {
   const value = Array.isArray(header) ? header[0] : header;
+  if (value === `\${${SESSION_VARIABLE}}`) return { ok: false, error: UNKNOWN };
   const named = value && !value.includes(SESSION_VARIABLE) ? value : undefined;
   const mine = aiSessions.filter((key) => key === endpointNodeId || key.startsWith(`${endpointNodeId}::`));
   const key = named === undefined ? (mine.length === 1 ? mine[0] : undefined) : (mine.find((k) => k === named) ?? mine.find((k) => k === decoded(named)));

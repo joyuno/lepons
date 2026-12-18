@@ -51,7 +51,35 @@ a { color: var(--link); text-underline-offset: 3px; }
 @media (min-width: 1041px) { .herotext { grid-template-columns: auto minmax(0, 1fr); } }
 h1 { margin: 0; font-size: clamp(2.3rem, 5.6vw, 5.25rem); line-height: 1.14; font-weight: 800; letter-spacing: -.035em; text-wrap: balance; }
 html[lang=en] h1 { font-size: clamp(2.1rem, 4.5vw, 4.125rem); }
-.sub { max-width: 34em; margin: 0; font-size: clamp(1.0625rem, 1.5vw, 1.3125rem); line-height: 1.6; color: var(--on-block); }
+/* The headline turns through three lines: each holds 2.5 s, then fades as the next comes in.
+   All three share one grid cell, so the tallest sets the height and nothing below moves. */
+h1.rot { display: grid; }
+h1.rot > span { grid-area: 1 / 1; opacity: 0; animation: rot 9s infinite backwards; }
+h1.rot > span:nth-child(1) { animation-delay: -.5s; }
+h1.rot > span:nth-child(2) { animation-delay: 2.5s; }
+h1.rot > span:nth-child(3) { animation-delay: 5.5s; }
+@keyframes rot {
+  0% { opacity: 0; transform: translateY(.18em); }
+  5.6%, 33.3% { opacity: 1; transform: none; animation-timing-function: cubic-bezier(.4, 0, 1, 1); }
+  38.9%, 100% { opacity: 0; transform: translateY(-.12em); }
+}
+@media (prefers-reduced-motion: reduce) {
+  h1.rot > span { animation: none; }
+  h1.rot > span:nth-child(1) { opacity: 1; }
+  h1.rot > span + span { visibility: hidden; }
+}
+/* The loop under the menu: bots plugging cables between PCs. Edges fade into the block. */
+.loop { max-width: 1360px; margin: 0 auto; aspect-ratio: 4 / 1; }
+.loop video { display: block; width: 100%; height: 100%; object-fit: cover;
+  -webkit-mask-image: linear-gradient(transparent, #000 5% 95%, transparent), linear-gradient(90deg, transparent, #000 6% 94%, transparent);
+  -webkit-mask-composite: source-in; mask-image: linear-gradient(transparent, #000 5% 95%, transparent), linear-gradient(90deg, transparent, #000 6% 94%, transparent); mask-composite: intersect; }
+@media (max-width: 720px) { .loop { aspect-ratio: 2 / 1; margin-inline: calc(var(--gutter) * -1); } }
+/* At night the block goes dark but the loop keeps its pale ground: a rounded window instead of a fade. */
+@media (prefers-color-scheme: dark) { .loop video { -webkit-mask-image: none; mask-image: none; border-radius: 18px; } }
+/* The download button sits centred over the line under it. */
+.herotext .act { flex-direction: column; align-items: center; }
+.herotext .act > span { align-self: stretch; }
+.herotext .btn { padding: 24px 52px; border-radius: 18px; font-size: 2rem; }
 .act { display: flex; flex-wrap: wrap; align-items: center; gap: 12px 18px; margin: 18px 0 0; color: var(--on-block); font-size: .9375rem; }
 .btn { display: inline-block; padding: 12px 22px; border-radius: 12px; background: var(--ink); color: var(--ground); font-weight: 700; text-decoration: none; }
 .btn:hover { background: color-mix(in srgb, var(--ink) 84%, var(--pipe)); }
@@ -211,16 +239,6 @@ h2 { margin: 0; font-size: clamp(1.875rem, 3.2vw, 2.875rem); line-height: 1.2; f
 @keyframes draw { 0%, 42% { stroke-dasharray: 0 100; opacity: 0; } 43% { stroke-dasharray: 0 100; opacity: 1; } 52%, 96% { stroke-dasharray: 100 0; opacity: 1; } 100% { stroke-dasharray: 100 0; opacity: 0; } }
 @keyframes arrive { 0%, 50% { opacity: 0; } 53%, 96% { opacity: 1; } 100% { opacity: 0; } }
 @keyframes hot { 0%, 10% { stroke: var(--line); } 12%, 96% { stroke: var(--link); } 100% { stroke: var(--line); } }
-
-/* Session summary card */
-.summary { padding: 22px 24px; border: 2px solid var(--amber); border-radius: 18px; background: var(--sheet); }
-.sumhead { display: flex; flex-wrap: wrap; align-items: center; margin: 0 0 14px; }
-.needchip { margin-left: auto; padding: 2px 12px; border-radius: 99px; background: var(--amber); color: var(--on-amber); font-size: .875rem; font-weight: 700; }
-.summary dl { margin: 0; }
-.summary dl div { display: grid; grid-template-columns: 4.5em 1fr; gap: 8px; padding: 10px 0; border-top: 1px solid var(--line); }
-.summary dt { color: var(--muted); }
-.summary dd { margin: 0; }
-.goto { margin: 12px 0 0; font-weight: 700; color: var(--link); }
 
 /* Tabs in a pane */
 .twin + .twin { margin-top: clamp(48px, 6vw, 88px); }

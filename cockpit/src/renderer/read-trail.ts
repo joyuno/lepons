@@ -4,13 +4,14 @@
  * through the gutters between them. State is `Reads`; renderPanes rebuilds every pane, so `paint()` puts the
  * marks back as they stand, without playing their entrance again.
  */
-import type { RepoRead } from "../shared/ipc.ts";
+import { projectOf, type RepoRead } from "../shared/ipc.ts";
 import { t } from "../i18n/i18n.ts";
 import { attachHover, hideTip } from "./hover.ts";
 import { EASE, stillWanted } from "./motion.ts";
-import { Reads, gutterRoute, tailMs, type Box, type Pair } from "./read-trail-model.ts";
+import { Reads, gutterRoute, railStart, tailMs, type Box, type Pair, type RailSpot } from "./read-trail-model.ts";
 import { shownKey, type PaneLeaf } from "./workspace.ts";
 
+type Pt = { x: number; y: number };
 const TAIL = 56;
 const EASE_IN = "cubic-bezier(0.3, 0, 1, 1)";
 
@@ -44,8 +45,9 @@ export function createReadTrail(deps: ReadTrailDeps): { onRead(read: RepoRead): 
   const lastStart = new WeakMap<Pair, number>();
   /** Which pair a read pane's badge names now, for its tip. */
   const named = new WeakMap<Element, Pair>();
-  // Outside the panel: renderPanes empties that.
+  // Outside the panel: renderPanes empties that. It covers the window, so a trail can leave from the side panel.
   const layer = make("div", "readLayer", document.body);
+  const litTimers = new WeakMap<HTMLElement, ReturnType<typeof setTimeout>>();
   let route: { pair: Pair; element: HTMLElement } | undefined;
   let timer: ReturnType<typeof setInterval> | undefined;
 
@@ -108,23 +110,73 @@ export function createReadTrail(deps: ReadTrailDeps): { onRead(read: RepoRead): 
     badge.querySelector(".t")!.replaceChildren(`${pair.sourceLabel} · `, file);
   }
 
-  /** The gutter route from the source's badge to the reader's, in the panel's coordinates; the layer is put over the panel. */
-  function routeOf(reader: HTMLElement, source: HTMLElement, mark: Marks): Array<{ x: number; y: number }> | null {
+  /**
+   * The route in the window's coordinates (the layer covers the window): from the read pane's badge through the gutters,
+   * or, with no such pane, from the folder's side-panel row (railStart); `lit` is the row to light. Null: badge only.
+   */
+  function routeOf(pair: Pair, mark: Marks, calm: boolean): { pts: Pt[]; lit?: HTMLElement } | null {
+    const { reader, source } = panes(pair);
+    if (!reader || reader === source) return null;
     const origin = deps.panel.getBoundingClientRect();
-    Object.assign(layer.style, { left: `${origin.left}px`, top: `${origin.top}px`, width: `${origin.width}px`, height: `${origin.height}px` });
     const box = (element: Element): Box => {
       const { left, top, right, bottom } = element.getBoundingClientRect();
       return { left: left - origin.left, top: top - origin.top, right: right - origin.left, bottom: bottom - origin.top };
     };
     const middle = (element: Element) => { const { left, right } = box(element); return (left + right) / 2; };
     const shown = [...deps.panel.querySelectorAll(".paneLeaf")].filter((shell) => shell.getClientRects().length > 0).map(box);
-    const pts = gutterRoute(
-      { box: box(source), x: middle(shownOut(source) ?? source.querySelector(".paneHeader .name")!) },
-      { box: box(reader), x: middle(mark.badge) },
-      shown,
-      origin.width,
-    );
-    return pts && pts.length > 1 ? pts : null;
+    const inWindow = (pts: Pt[]) => pts.map((p) => ({ x: p.x + origin.left, y: p.y + origin.top }));
+    if (source) {
+      const pts = gutterRoute(
+        { box: box(source), x: middle(shownOut(source) ?? source.querySelector(".paneHeader .name")!) },
+        { box: box(reader), x: middle(mark.badge) },
+        shown,
+        origin.width,
+      );
+      return pts && pts.length > 1 ? { pts: inWindow(pts) } : null;
+    }
+    // A rendered row, and where its name's text ends (an ellipsis cuts it at the name's box).
+    const spot = (selector: string, name: string): { element: HTMLElement; spot: RailSpot } | undefined => {
+      const element = document.querySelector<HTMLElement>(`#workspaces ${selector}`);
+      const text = element?.querySelector(name);
+      if (!element || !text || element.getClientRects().length === 0) return undefined;
+      const range = document.createRange();
+      range.selectNodeContents(text);
+      return { element, spot: { box: box(element), textEnd: Math.min(range.getBoundingClientRect().right, text.getBoundingClientRect().right) - origin.left } };
+    };
+    const folder = pair.source;
+    const project = folder === undefined ? folder : deps.bandKey(folder);
+    const rows = folder === undefined ? {} : {
+      row: spot(`.ws[data-place="${CSS.escape(folder)}"]`, ".wsName"),
+      project: project === folder ? undefined : spot(`.ws[data-place="${CSS.escape(project!)}"]`, ".wsName"),
+      pc: spot(`.machineHead[data-place="${CSS.escape(`pc:${folder.slice(0, folder.indexOf("::"))}`)}"]`, ".name"),
+    };
+    const list = document.getElementById("workspaces");
+    const toggle = document.getElementById("railToggle");
+    const got = railStart({
+      source: folder !== undefined,
+      own: project !== undefined && deps.bandKey(projectOf(pair.reader)) === project,
+      calm,
+      reader: { box: box(reader), x: middle(mark.badge) },
+      panes: shown,
+      width: origin.width,
+      collapsed: document.body.classList.contains("railCollapsed"),
+      row: rows.row?.spot,
+      project: rows.project?.spot,
+      pc: rows.pc?.spot,
+      list: list && list.getClientRects().length > 0 ? box(list) : undefined,
+      toggle: toggle && toggle.getClientRects().length > 0 ? box(toggle) : undefined,
+      windowLeft: -origin.left,
+    });
+    return got ? { pts: inWindow(got.pts), lit: got.lit && rows[got.lit]?.element } : null;
+  }
+
+  /** The row the trail leaves from lights up once (~1.6s, the CSS animation); a new trail restarts it. */
+  function light(element: HTMLElement, pair: Pair): void {
+    clearTimeout(litTimers.get(element));
+    colour(element, pair).classList.remove("readLit");
+    void element.offsetWidth;
+    element.classList.add("readLit");
+    litTimers.set(element, setTimeout(() => element.classList.remove("readLit"), 1600));
   }
 
   /** One element per straight run, turned to its direction, so whatever runs inside moves by translateX alone. */
@@ -149,7 +201,7 @@ export function createReadTrail(deps: ReadTrailDeps): { onRead(read: RepoRead): 
     const header = mark?.badge.isConnected ? mark.badge.closest(".paneHeader") : null;
     if (!mark || !header) return;
     const calm = stillWanted();
-    const origin = x === undefined ? "50%" : `${x + deps.panel.getBoundingClientRect().left - header.getBoundingClientRect().left}px`;
+    const origin = x === undefined ? "50%" : `${x - header.getBoundingClientRect().left}px`;
     if (!arrived.has(pair)) {
       arrived.add(pair);
       mark.tint = colour(make("div", "readTint", header), pair);
@@ -163,13 +215,16 @@ export function createReadTrail(deps: ReadTrailDeps): { onRead(read: RepoRead): 
     if (!calm) mark.badge.animate([{ scale: 1 }, { scale: 1.1 }, { scale: 1 }], { duration: 220, easing: EASE });
   }
 
-  /** One request: the light tail from source to reader when both are on screen, else straight to the arrival. */
+  /** One request: the light tail from the read pane, or its side-panel row, to the reader; else straight to the arrival. */
   function shoot(pair: Pair): void {
     const mark = marks.get(pair);
     if (!mark) return;
-    const { reader, source } = panes(pair);
-    const pts = reader && source && reader !== source && !stillWanted() ? routeOf(reader, source, mark) : null;
-    if (!pts) return arrive(pair);
+    const calm = stillWanted();
+    const route = routeOf(pair, mark, calm);
+    // Reduced motion: the arrival band alone, from either start.
+    if (!route || calm) return arrive(pair);
+    const { pts, lit } = route;
+    if (lit) light(lit, pair);
     const group = colour(make("div", "readTail", layer), pair);
     const segs = segments(pts, group);
     const total = segs.reduce((sum, { len }) => sum + len, 0);
@@ -185,8 +240,8 @@ export function createReadTrail(deps: ReadTrailDeps): { onRead(read: RepoRead): 
   function showRoute(pair: Pair): void {
     hideRoute();
     const mark = marks.get(pair);
-    const { reader, source } = panes(pair);
-    const pts = mark && reader && source && reader !== source ? routeOf(reader, source, mark) : null;
+    // A still line, so reduced motion keeps it.
+    const pts = mark && routeOf(pair, mark, false)?.pts;
     if (!pts) return;
     const element = colour(make("div", "readRoute", layer), pair);
     for (const { seg } of segments(pts, element)) make("div", "readHoverLine", seg);

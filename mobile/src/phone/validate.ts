@@ -1,7 +1,7 @@
 import { modeLine, ruleLine } from "./status.ts";
 import {
   accountStates, moods, pcStates, stepKinds,
-  type AccountState, type AgentUsage, type CommandSuggestion, type PcAccounts, type PhoneApproval, type PhoneBot, type PhoneExecutor, type PhoneFolder, type PhoneJob, type PhoneState, type PhoneSubagent, type PhoneSummary, type UsageWindow, type When, type WorkflowItem,
+  type AccountState, type AgentUsage, type CommandSuggestion, type PcAccounts, type PhoneApproval, type PhoneBot, type PhoneExecutor, type PhoneFeedItem, type PhoneFolder, type PhoneJob, type PhoneRoomItem, type PhoneTemplate, type PhoneState, type PhoneSubagent, type PhoneSummary, type UsageWindow, type When, type WorkflowItem,
 } from "./types.ts";
 
 /**
@@ -78,6 +78,9 @@ const named = (value: unknown): value is string => str(value, 500) && value !== 
 const worktreeOf = (s: Obj): { worktreeOf?: string; worktree?: string } =>
   named(s.worktreeOf) ? { worktreeOf: s.worktreeOf, ...(named(s.worktree) ? { worktree: s.worktree } : {}) } : {};
 /** 자리 비움 기본 답: when the PC answers by itself, and with which option. */
+/** The phone's kept lines the PC dropped, by the ids it answered with: their words go back to the box. */
+const droppedOf = (value: unknown): { dropped?: string[] } =>
+  Array.isArray(value) && value.length > 0 && value.length <= 20 && value.every((one) => str(one, 64)) ? { dropped: value as string[] } : {};
 const autoOf = (value: unknown): { auto?: { at: number; n: number; option: string } } =>
   isObj(value) && time(value.at) && typeof value.n === "number" && Number.isInteger(value.n) && value.n >= 1 && value.n <= 9 && str(value.option, 500)
     ? { auto: { at: value.at as number, n: value.n, option: value.option } } : {};
@@ -127,9 +130,11 @@ const formOf = (f: unknown): { form?: NonNullable<Ask["form"]> } => {
       if (!isObj(o) || !str(o.label, 120) || o.label === "" || !optStr(o.description, 200)) return {};
       options.push({ label: o.label, ...(o.description === undefined ? {} : { description: o.description as string }) });
     }
-    questions.push({ header: q.header, question: q.question, ...(q.questionFull === undefined ? {} : { questionFull: q.questionFull as string }), multiSelect: q.multiSelect, options });
+    // ★ only where one pick is the answer, and only one of its options.
+    const recommended = !q.multiSelect && Number.isInteger(q.recommended) && (q.recommended as number) >= 0 && (q.recommended as number) < options.length ? { recommended: q.recommended as number } : {};
+    questions.push({ header: q.header, question: q.question, ...(q.questionFull === undefined ? {} : { questionFull: q.questionFull as string }), multiSelect: q.multiSelect, options, ...recommended });
   }
-  return { form: { id: f.id, questions } };
+  return { form: { id: f.id, questions, ...(f.permission === true ? { permission: true as const } : {}) } };
 };
 
 export function stateOf(data: unknown): PhoneState | undefined {
@@ -137,7 +142,7 @@ export function stateOf(data: unknown): PhoneState | undefined {
   const sessions = list(data.sessions, 500, (s) =>
     isObj(s) && str(s.id, 64) && /^[0-9a-f]+$/.test(s.id) && str(s.pc, 200) && str(s.folder, 500) &&
     (moods as readonly unknown[]).includes(s.mood) && optStr(s.preview, 2000) && typeof s.agent === "boolean"
-      ? { id: s.id, pc: s.pc, folder: s.folder, mood: s.mood as PhoneState["sessions"][number]["mood"], agent: s.agent, ...(s.agentGone === true ? { agentGone: true } : {}), ...(s.fresh === true ? { fresh: true as const } : {}), ...(s.preview === undefined || (!(s.preview as string).includes("\n") && (modeLine.test((s.preview as string).trim()) || ruleLine.test(s.preview as string))) ? {} : { preview: s.preview as string }), ...paneOf(s.pane), ...stepsOf(s.steps), ...summaryOf(s.summary), ...subagentsOf(s.subagents), ...(str(s.agentName, 100) ? { agentName: s.agentName } : {}), ...(s.mainFree === true ? { mainFree: true } : {}), ...worktreeOf(s), ...(named(s.bot) ? { bot: s.bot } : {}), ...autoOf(s.auto), ...askOf(s.ask) }
+      ? { id: s.id, pc: s.pc, folder: s.folder, mood: s.mood as PhoneState["sessions"][number]["mood"], agent: s.agent, ...(s.agentGone === true ? { agentGone: true } : {}), ...(s.fresh === true ? { fresh: true as const } : {}), ...(s.preview === undefined || (!(s.preview as string).includes("\n") && (modeLine.test((s.preview as string).trim()) || ruleLine.test(s.preview as string))) ? {} : { preview: s.preview as string }), ...paneOf(s.pane), ...stepsOf(s.steps), ...summaryOf(s.summary), ...subagentsOf(s.subagents), ...(str(s.agentName, 100) ? { agentName: s.agentName } : {}), ...(s.mainFree === true ? { mainFree: true } : {}), ...worktreeOf(s), ...(named(s.bot) ? { bot: s.bot } : {}), ...autoOf(s.auto), ...askOf(s.ask), ...droppedOf(s.dropped) }
       : undefined);
   const pcs = list(data.pcs, 100, (p) =>
     isObj(p) && str(p.label, 200) && (pcStates as readonly unknown[]).includes(p.state)
@@ -179,7 +184,7 @@ function approvalOf(a: unknown): { approval?: PhoneApproval } {
     approval: {
       id: a.id, kind: a.kind, editing: a.editing, source: a.source, pc: a.pc, folder: a.folder, name: a.name, executor: a.executor,
       executors: executors as PhoneExecutor[], role: a.role, jobs: jobs as PhoneJob[], canBot: a.canBot, canSchedule: a.canSchedule,
-      notes: [...(a.notes as string[])], until: a.until,
+      notes: [...(a.notes as string[])], until: a.until, ...(str(a.handle, 64) ? { handle: a.handle } : {}),
     },
   };
 }
@@ -332,7 +337,7 @@ export function botsOf(body: unknown): PhoneBot[] | undefined {
     const missed = nullable(b.missed, (v) => (isObj(v) && Number.isInteger(v.count) && (v.count as number) >= 1 && isoTime(v.at) && str(v.jobId, 64) ? { count: v.count as number, at: v.at, jobId: v.jobId } : undefined));
     const jobs = list(b.jobs, 100, (j) => {
       const when = isObj(j) ? whenOf(j.when) : undefined;
-      return isObj(j) && when && str(j.id, 64) && str(j.text, 400) ? { id: j.id, when, text: j.text } : undefined;
+      return isObj(j) && when && str(j.id, 64) && str(j.text, 400) ? { id: j.id, when, text: j.text, ...(j.paused === true ? { paused: true as const } : {}) } : undefined;
     });
     const runs = list(b.runs, 10, (r) => {
       const status = isObj(r) ? runStatusOf(r.status) : undefined;
@@ -346,14 +351,55 @@ export function botsOf(body: unknown): PhoneBot[] | undefined {
     return {
       id: b.id, name: b.name, pc: b.pc, pcId: b.pcId, folder: b.folder, executor: b.executor, fresh: b.fresh, paused: b.paused,
       state: b.state as PhoneBot["state"], next, last, missed, jobs, runs, ...profile, sessionId,
+      // From the bot overhaul on; a bad one drops only itself.
+      ...(str(b.handle, 64) ? { handle: b.handle } : {}), ...(str(b.picture, 32) ? { picture: b.picture } : {}),
+      ...(capOk(b.role, 200) ? { role: b.role } : {}), ...(b.chief === true ? { chief: true as const } : {}),
     };
   });
 }
 
-/** /api/bots' other parts: the folders a bot may be made in and the AIs it may run; each absent from an older PC, a bad one dropped. */
-export function botPlacesOf(body: unknown): { places?: PhoneFolder[]; executors?: PhoneExecutor[] } {
+const feedKinds = ["decision", "missed", "failed"] as const;
+const feedOf = (f: unknown): PhoneFeedItem | undefined =>
+  isObj(f) && str(f.id, 64) && (feedKinds as readonly unknown[]).includes(f.kind) && capOk(f.text, 200) && time(f.at) && optStr(f.bot, 64)
+    ? { id: f.id, ...(f.bot === undefined ? {} : { bot: f.bot as string }), kind: f.kind as PhoneFeedItem["kind"], text: f.text, ...reasonOf(f.reason), at: f.at }
+    : undefined;
+const templateOf = (t: unknown): PhoneTemplate | undefined =>
+  isObj(t) && str(t.id, 64) && named(t.name) && str(t.handle, 64) && capOk(t.line, 200) && str(t.role, LONG)
+    ? { id: t.id, name: t.name, handle: t.handle, ...(str(t.picture, 32) ? { picture: t.picture } : {}), line: t.line, role: t.role }
+    : undefined;
+
+/**
+ * /api/bots' other parts: the folders a bot may be made in, the AIs it may run, 내가 볼 것, 봇 만들기's starting points and
+ * the 지휘실's last line; each absent from an older PC, a bad item dropped.
+ */
+export function botPlacesOf(body: unknown): { places?: PhoneFolder[]; executors?: PhoneExecutor[]; feed?: PhoneFeedItem[]; templates?: PhoneTemplate[]; room?: { preview?: string; at?: number } } {
   if (!isObj(body)) return {};
   const places = list(body.places, 1000, folderOf);
   const executors = list(body.executors, 20, executorOf);
-  return { ...(places ? { places } : {}), ...(executors ? { executors } : {}) };
+  const feed = list(body.feed, 50, feedOf);
+  const templates = list(body.templates, 20, templateOf);
+  const { room } = body;
+  return {
+    ...(places ? { places } : {}), ...(executors ? { executors } : {}), ...(feed ? { feed } : {}), ...(templates ? { templates } : {}),
+    ...(isObj(room) ? { room: { ...(capOk(room.preview, 100) ? { preview: room.preview } : {}), ...(time(room.at) ? { at: room.at } : {}) } } : {}),
+  };
+}
+
+/** POST /api/bots/memory: the bot's role (the PC cuts it at 4000) and its memory lines (200, each cut at 500); a bad line drops only itself. */
+export function memoryOf(body: unknown): { role: string; memory: string[] } | undefined {
+  if (!isObj(body) || !capOk(body.role, 4000)) return undefined;
+  const memory = list(body.memory, 200, (line) => (capOk(line, 500) ? line : undefined));
+  return memory ? { role: body.role, memory } : undefined;
+}
+
+/** GET /api/bots/room: the 지휘실's last 50 lines (texts cut at 2000 on the PC), bots by their 부르는 이름; a bad line drops only itself. */
+export function roomOf(body: unknown): PhoneRoomItem[] | undefined {
+  if (!isObj(body)) return undefined;
+  return list(body.items, 50, (r): PhoneRoomItem | undefined => {
+    if (!isObj(r) || !time(r.at) || !capOk(r.text, 2000)) return undefined;
+    if (r.kind === "you") return { kind: "you", at: r.at, text: r.text };
+    if (r.kind === "bot" && str(r.from, 64)) return { kind: "bot", at: r.at, from: r.from, text: r.text, ...reasonOf(r.reason) };
+    if (r.kind === "handoff" && str(r.from, 64) && str(r.to, 64)) return { kind: "handoff", at: r.at, from: r.from, to: r.to, text: r.text };
+    return undefined;
+  });
 }

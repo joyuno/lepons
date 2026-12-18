@@ -14,12 +14,16 @@ export interface Waiting {
   /** The newest moment of the chat at the press, by the PC's clock: a row with these words from then or before is an older message, the same words sent again. */
   after: number;
   timer: ReturnType<typeof setTimeout>;
+  /** Kept at the PC to be typed later: the id it answered with (POST /api/input), which its session's `dropped` names if the PC drops it. */
+  held?: string;
 }
 
 /** A slash command is not written down, so its bubble goes soon. */
 const WAIT_MS = 30_000;
 /** A message sent while the agent works waits in its queue, unwritten until its turn. */
 const QUEUED_MS = 5 * 60_000;
+/** How long the PC may keep a message before typing or dropping it: AUTO_WAIT_MS and PHONE_HOLD_MAX (cockpit auto-type.ts), and a minute more. */
+const HELD_MS = 11 * 60_000;
 /** The PC types a message's Enter 300 ms after its words (phone-host.ts): the next one must not land in between. */
 const TYPING_MS = 400;
 const none: Waiting[] = [];
@@ -42,6 +46,8 @@ export function outbox(drafts: OutboxDrafts, waitMs = WAIT_MS, queuedMs = QUEUED
   const handedBack = new Map<string, string>();
   const listeners = new Set<() => void>();
   const returned = new Map<string, Set<(box: string, why: string) => void>>();
+  /** Per session, the last text sent that got no answer, and its mark: sent again, the PC knows it for the same one. */
+  const unanswered = new Map<string, { text: string; n: string }>();
 
   const changed = () => listeners.forEach((listener) => listener());
 
@@ -102,9 +108,19 @@ export function outbox(drafts: OutboxDrafts, waitMs = WAIT_MS, queuedMs = QUEUED
         });
       turns.set(id, next);
     },
-    /** The PC took the oldest: nothing of it stays in the draft. The bubble stays until the transcript shows it. */
-    accepted(id: string) {
+    /**
+     * The PC took the oldest: nothing of it stays in the draft. The bubble stays until the transcript shows it; kept at
+     * the PC (`held`, its id there), it says so, and stays as long as the PC may hold it.
+     */
+    accepted(id: string, held?: string) {
       const rest = box(id);
+      const kept = held === undefined ? undefined : (waiting.get(id) ?? none).find((one) => one.item.text === out(id)[0] && one.held === undefined);
+      if (kept) {
+        kept.held = held;
+        clearTimeout(kept.timer);
+        kept.timer = setTimeout(() => take(id, (other) => other !== kept), HELD_MS + queuedMs);
+        waiting.set(id, [...(waiting.get(id) ?? none)]);
+      }
       setOut(id, out(id).slice(1));
       if (!flying.has(id)) handedBack.delete(id);
       drafts.edit(id, [...out(id), ...(rest ? [rest] : [])].join("\n"));
@@ -126,6 +142,26 @@ export function outbox(drafts: OutboxDrafts, waitMs = WAIT_MS, queuedMs = QUEUED
       take(id, (one) => one !== gone);
       changed();
       for (const listener of returned.get(id) ?? []) listener(box(id), why);
+    },
+    /** Kept lines the PC dropped (its session's `dropped`): their bubbles go, and the box gets their words back before anything typed since. */
+    dropped(id: string, ids: readonly string[], why: string) {
+      const gone = (waiting.get(id) ?? none).filter((one) => one.held !== undefined && ids.includes(one.held));
+      if (gone.length === 0) return;
+      const rest = box(id);
+      take(id, (one) => !gone.includes(one));
+      drafts.edit(id, [...out(id), ...gone.map((one) => one.item.text), ...(rest ? [rest] : [])].join("\n"));
+      for (const listener of returned.get(id) ?? []) listener(box(id), why);
+    },
+    /** The mark a text goes with (POST /api/input `n`): the last one's again for the same words it got no answer for. */
+    mark(id: string, text: string) {
+      const last = unanswered.get(id);
+      const n = last?.text === text ? last.n : `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
+      unanswered.set(id, { text, n });
+      return n;
+    },
+    /** The PC answered the last send, yes or no: the same words again are a new send. */
+    answered(id: string) {
+      unanswered.delete(id);
     },
     /** The box on screen at that moment hears it, whichever box began the send. */
     onReturned(id: string, listener: (box: string, why: string) => void) {

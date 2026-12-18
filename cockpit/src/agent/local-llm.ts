@@ -42,6 +42,18 @@ export interface LocalLlm {
   light?: true;
 }
 
+/**
+ * A bot on a 내 API 키 key as the bot page's head, the flow map and the phone's list name its AI, `플랫폼 · 키 · 모델`: an Anthropic
+ * key's Claude, or the 내 LLM made from a key. Undefined for any other bot, which keeps its AI's own name.
+ */
+export function keyAiLabel(bot: { model?: string; account?: string; llmId?: string }, keys: ReadonlyArray<{ id: string; label: string }>, llms: readonly LocalLlm[]): string | undefined {
+  const made = bot.llmId === undefined ? undefined : llms.find((llm) => llm.id === bot.llmId && llm.keyId !== undefined && llm.platform !== undefined);
+  const on = bot.model !== undefined ? { platform: "anthropic" as const, keyId: bot.account, model: bot.model } : made && { platform: made.platform!, keyId: made.keyId, model: made.model };
+  if (!on) return undefined;
+  // A key deleted (or not read yet) still names the platform and model: never the subscription's name.
+  return [LLM_PLATFORMS[on.platform].label, keys.find((key) => key.id === on.keyId)?.label, on.model].filter(Boolean).join(" · ");
+}
+
 /** The ports each server listens on by default: Ollama, LM Studio, vLLM. */
 export const LLM_PORTS = [11434, 1234, 8000] as const;
 

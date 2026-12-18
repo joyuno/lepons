@@ -29,6 +29,31 @@ export const LOGIN_AGENTS: readonly AccountAgent[] = ["claude", "codex", "grok"]
 export const TOKEN_KIND: Partial<Record<AccountAgent, "claude" | "cursor">> = { claude: "claude", agent: "cursor" };
 export const TOKEN_ENV: Partial<Record<AccountAgent, string>> = { claude: "CLAUDE_CODE_OAUTH_TOKEN", agent: "CURSOR_API_KEY" };
 
+/**
+ * A bot on an Anthropic API key: the variable the key reaches its Claude in, read only by the `apiKeyHelper` its
+ * --settings carry. Never ANTHROPIC_API_KEY: an interactive Claude stops at its first use to ask whether to take it,
+ * and the bot's first message would answer. A helper in --settings asks nothing.
+ */
+export const API_KEY_ENV = "LEPONS_ANTHROPIC_KEY";
+
+/**
+ * Claude's settings (JSON) with the helper that prints that variable, in the shell Claude runs it in: cmd on Windows,
+ * /bin/sh elsewhere. Only the variable's name is in it, never the key. cmd's `echo` (its line end is taken: tried
+ * with Claude 2.1.348), not `<nul set /p`, which exits 1 and fails the helper.
+ */
+/**
+ * What clears, ahead of a key bot's claude, the credentials Claude ranks above an apiKeyHelper, should the PC already
+ * have them (its user environment, a profile): ANTHROPIC_API_KEY would bring the question back, or bill another key.
+ * cmd's `set X=` removes X and says nothing when it is not there; a POSIX shell (and Git Bash) unsets it.
+ */
+export const clearEnvKeys = (shell: "posix" | "cmd"): string =>
+  shell === "cmd" ? "set ANTHROPIC_API_KEY=& set ANTHROPIC_AUTH_TOKEN=& " : "unset ANTHROPIC_API_KEY ANTHROPIC_AUTH_TOKEN; ";
+
+export function withApiKeyHelper(settings: string, shell: "posix" | "cmd"): string {
+  const apiKeyHelper = shell === "cmd" ? `echo %${API_KEY_ENV}%` : `printf '%s' "$${API_KEY_ENV}"`;
+  return JSON.stringify({ ...JSON.parse(settings) as object, apiKeyHelper });
+}
+
 export interface ClaudeAccounts {
   order: string[];
   /** On a limit hit, the folder's session moves to the next account by itself. */
@@ -39,6 +64,8 @@ export interface ClaudeAccounts {
   logins?: string[];
   /** Until when (epoch ms) an account is at its limit, or its sign-in failed: skipped until then. */
   spent?: Record<string, number>;
+  /** When (epoch ms) the person took an account's limit off by hand: readings of it from before are not trusted (readingsSince). */
+  back?: Record<string, number>;
   /** Each PC's own login is left out of the order -- only while another account is there to use. */
   noDefault?: boolean;
   /** Logins of their own signed in on this PC, as read now (never kept): their sign-in file is in their folder. */
@@ -78,15 +105,44 @@ export function firstReady(order: readonly string[], spent: ReadonlySet<string>)
   return order.find((id) => !spent.has(id)) ?? order[0] ?? DEFAULT_LOGIN;
 }
 
+/** The account a new session starts with: `own` (a bot's, set in its 설정) while it is still in the order, else firstReady. */
+export function startAccount(order: readonly string[], spent: ReadonlySet<string>, own?: string): string {
+  return own !== undefined && order.includes(own) ? own : firstReady(order, spent);
+}
+
+/** A folder's account picked by hand (its pin) as the start's `own`: while it is in the order and not spent, else none (the usual order). */
+export function pinnedStart(pin: string | undefined, order: readonly string[], spent: ReadonlySet<string>): string | undefined {
+  return pin !== undefined && order.includes(pin) && !spent.has(pin) ? pin : undefined;
+}
+
+/** A pin as kept on disk: "=" + the account id, so the PC's own login ("") can be one. */
+export const pinStored = (id: string): string => `=${id}`;
+/** A pin as read from disk; an older one was kept as the bare id. None kept: none. */
+export const pinRead = (stored: string | undefined): string | undefined => stored === undefined || stored === "" ? undefined : stored.startsWith("=") ? stored.slice(1) : stored;
+
+/**
+ * Where 설정 > AI 계정's move and a tab's account menu take a folder's AI: `pick` an account (it is pinned, even the one
+ * it is on: the caller sees it is already there), `unpin` back to the default order (the first not at its limit), else
+ * the pin while it can start, else the first not at its limit. `pin`: undefined keeps it, null lets it go, an id sets it.
+ */
+export function accountTopPlan(order: readonly string[], spent: ReadonlySet<string>, pin: string | undefined, request: { pick?: string; unpin?: boolean }): { top: string; picked?: string; pin?: string | null } {
+  if (request.unpin) return { top: firstReady(order, spent), pin: null };
+  const picked = request.pick !== undefined && order.includes(request.pick) ? request.pick : undefined;
+  if (picked !== undefined) return { top: picked, picked, pin: picked };
+  return { top: startAccount(order, spent, pinnedStart(pin, order, spent)) };
+}
+
 /**
  * Where an account a limit moved a session off (`left`) stands for that session on `current`: still marked at its
  * limit ("waiting"), no longer ("back": a mark main drops once it has ended, or one cleared by hand), or nothing to
- * tell -- the session is at or above it again, or it left the order.
+ * tell -- the session is at or above it again, or it left the order. `pinned`: `left` is the session's pin, which it
+ * is to return to wherever it stands in the order -- nothing to tell only once it is on it. `full`: until when its own
+ * reading has it full (fullUntil), which main skips it for with no mark: waiting all the same.
  */
-export function accountBack(order: readonly string[], spent: Readonly<Record<string, number>> | undefined, left: string, current: string, now: number): "waiting" | "back" | undefined {
+export function accountBack(order: readonly string[], spent: Readonly<Record<string, number>> | undefined, left: string, current: string, now: number, pinned = false, full?: number): "waiting" | "back" | undefined {
   const at = order.indexOf(left);
-  if (at < 0 || at >= order.indexOf(current)) return undefined;
-  return (spent?.[left] ?? 0) > now ? "waiting" : "back";
+  if (at < 0 || (pinned ? left === current : at >= order.indexOf(current))) return undefined;
+  return Math.max(spent?.[left] ?? 0, full ?? 0) > now ? "waiting" : "back";
 }
 
 /** The first account after `current`, then from the top, that has not hit its limit; none: all have. */
@@ -107,13 +163,50 @@ export function moveAccount(order: readonly string[], id: string, by: -1 | 1): s
 }
 
 interface Window { usedPercent: number; resetsAt?: number }
+/** A window at or above this percent is at its limit: 5h at 95, 7d only at 97 (the owner's call). */
+const FULL_PERCENT = { fiveHour: 95, week: 97 } as const;
+const windowFull = (reading: { fiveHour?: Window; week?: Window } | undefined): Window[] =>
+  (["fiveHour", "week"] as const).flatMap((slot) => { const window = reading?.[slot]; return window && window.usedPercent >= FULL_PERCENT[slot] ? [window] : []; });
+
+/**
+ * Accounts whose own latest reading has a window at its limit that has not reset yet: skipped by a new session or a
+ * limit's move as if marked, though no session hit it in Lepons (a mark gone after limitUntil's five hours, or cleared
+ * by hand, while the 7-day window is still full). A window with no reset time, or one past it, says nothing.
+ */
+export function fullByReading(byAccount: Readonly<Record<string, { fiveHour?: Window; week?: Window }>> | undefined, now: number): Set<string> {
+  return new Set(Object.entries(byAccount ?? {}).filter(([, reading]) => readingFull(reading, now)).map(([id]) => id));
+}
+const readingFull = (reading: { fiveHour?: Window; week?: Window } | undefined, now: number): boolean =>
+  windowFull(reading).some((window) => (window.resetsAt ?? 0) * 1000 > now);
+
+/** Until when an account's own reading has it at its limit (as limitUntil reads it); none while no window of it is full. */
+export const fullUntil = (reading: { fiveHour?: Window; week?: Window } | undefined, now: number): number | undefined =>
+  readingFull(reading, now) ? limitUntil(reading, now) : undefined;
+
+/**
+ * The accounts a new session or a limit's move skips: those marked at their limit, and -- Claude's, whose readings are
+ * each account's own -- those full by their reading. Never kept as a mark: a reading put on the wrong account (a
+ * `/login` forgotten over a restart) or since corrected stops counting at once. Main picks by it, 설정 shows its top.
+ */
+export function accountsToSkip(agent: AccountAgent, spent: Readonly<Record<string, number>> | undefined, byAccount: Readonly<Record<string, { fiveHour?: Window; week?: Window; at?: number }>> | undefined, now: number, back?: Readonly<Record<string, number>>): Set<string> {
+  return new Set([...spentNow(spent, now), ...(agent === "claude" ? fullByReading(readingsSince(byAccount, back), now) : [])]);
+}
+
+/** How long a by-hand "back" is kept: a week's window is the longest a stale reading can mislead. */
+export const BACK_KEEP_MS = 8 * 24 * 60 * 60 * 1000;
+
+/** The readings left once those of an account taken off its limit by hand (`back`, epoch ms) from before that are dropped. */
+export function readingsSince<T extends { at?: number }>(byAccount: Readonly<Record<string, T>> | undefined, back: Readonly<Record<string, number>> | undefined): Record<string, T> | undefined {
+  if (!byAccount || !back) return byAccount as Record<string, T> | undefined;
+  return Object.fromEntries(Object.entries(byAccount).filter(([id, reading]) => back[id] === undefined || (reading.at ?? -1) * 1000 >= back[id]!));
+}
 
 /**
  * Until when an account that hit its limit stays skipped (epoch ms): the reset of the window it filled, as its own
  * last reading says (the later of the two when both are full); five hours when no reading says.
  */
 export function limitUntil(reading: { fiveHour?: Window; week?: Window } | undefined, now: number): number {
-  const full = [reading?.fiveHour, reading?.week].filter((window): window is Window => !!window && window.usedPercent >= 95 && !!window.resetsAt);
+  const full = windowFull(reading).filter((window) => !!window.resetsAt);
   const until = Math.max(0, ...full.map((window) => window.resetsAt! * 1000));
   return until > now ? until : now + 5 * 60 * 60 * 1000;
 }

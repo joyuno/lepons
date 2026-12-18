@@ -6,7 +6,7 @@ import type { PastConversation } from "../shared/ipc.ts";
 import { isConversationId } from "../agent/agents.ts";
 import { posixQuote } from "../session/state.ts";
 import { cwdPatterns, headBytes, onePathALine, same } from "./codex.ts";
-import { projectSlug } from "./transcript.ts";
+import { PEER_PREAMBLE, projectSlug } from "./transcript.ts";
 
 /**
  * The conversations a folder can continue from, for the session dialog's
@@ -34,7 +34,9 @@ export function claudeEntry(id: string, at: number, text: string, label: string)
     try {
       const entry = JSON.parse(line) as Record<string, unknown>;
       for (const key of ["customTitle", "aiTitle", "lastPrompt"]) {
-        if (typeof entry[key] === "string") last[key] = entry[key];
+        const value = entry[key];
+        // Claude Code fills lastPrompt with another session's message; keep the last one that isn't.
+        if (typeof value === "string" && !(key === "lastPrompt" && value.trimStart().startsWith(PEER_PREAMBLE))) last[key] = value;
       }
     } catch {
       // A line cut by the read; another may be whole.

@@ -1,5 +1,7 @@
-import { readdir, readFile, realpath, stat } from "node:fs/promises";
+import { createReadStream } from "node:fs";
+import { readdir, realpath, stat } from "node:fs/promises";
 import { join } from "node:path";
+import { StringDecoder } from "node:string_decoder";
 
 import { gatedMatch, maxMatches, type GrepMatch, type GrepResult } from "./grep.ts";
 import { containedBy, normalizeWirePath } from "./wire-path.ts";
@@ -19,17 +21,21 @@ export async function grepLocal(request: {
   root: string;
   pattern: string;
   salt: string;
-  subPath?: string;
+  /** A folder or file under the root, or several. */
+  subPath?: string | readonly string[];
+  /** Files larger are skipped; 2 MB unless said (a session record is searched to read/sessions.ts HISTORY_MAX_BYTES). */
+  maxFileBytes?: number;
 }): Promise<GrepResult> {
   if (request.pattern === "") {
     return { ok: false, reason: "search_failed", detail: "pattern is empty" };
   }
-  let start = request.root;
-  if (request.subPath !== undefined) {
-    const wire = normalizeWirePath(request.subPath);
+  const starts: string[] = [];
+  for (const sub of request.subPath === undefined ? [] : typeof request.subPath === "string" ? [request.subPath] : request.subPath) {
+    const wire = normalizeWirePath(sub);
     if (!wire.ok) return { ok: false, reason: "invalid_path", detail: "path is invalid" };
-    start = join(request.root, wire.path);
+    starts.push(join(request.root, wire.path));
   }
+  if (request.subPath === undefined) starts.push(request.root);
 
   let needle: RegExp;
   try {
@@ -68,33 +74,66 @@ export async function grepLocal(request: {
           continue;
         }
         if (!entry.isFile()) continue;
-        const info = await stat(full);
-        if (info.size > maxFileBytes) continue;
-
-        const content = await readFile(full);
-        // A binary file has no readable line to return, and the gate would
-        // withhold it anyway.
-        if (content.subarray(0, 8000).includes(0)) continue;
-
-        // Sliced past the root and its separator; a drive root ("C:/") already ends in one.
-        const relative = full.replaceAll("\\", "/").slice(canonicalRoot.replace(/\/+$/, "").length + 1);
-        const lines = content.toString("utf8").split("\n");
-        for (const [index, line] of lines.entries()) {
-          if (matches.length >= maxMatches) {
-            truncated = true;
-            return;
-          }
-          if (!needle.test(line)) continue;
-          matches.push(gatedMatch(relative, index + 1, line, request.salt));
-        }
+        await scan(full);
+        if (truncated) return;
       }
     };
 
-    const canonicalStart = (await realpath(start)).replaceAll("\\", "/");
-    if (!containedBy(canonicalRoot, canonicalStart)) {
-      return { ok: false, reason: "invalid_path", detail: "path is invalid" };
+    const scan = async (full: string): Promise<void> => {
+      const info = await stat(full);
+      if (info.size > (request.maxFileBytes ?? maxFileBytes)) return;
+
+      // Sliced past the root and its separator; a drive root ("C:/") already ends in one.
+      const relative = full.replaceAll("\\", "/").slice(canonicalRoot.replace(/\/+$/, "").length + 1);
+      let number = 0;
+      // False once the search is full.
+      const test = (line: string): boolean => {
+        number++;
+        if (matches.length >= maxMatches) {
+          truncated = true;
+          return false;
+        }
+        if (needle.test(line)) matches.push(gatedMatch(relative, number, line, request.salt));
+        return true;
+      };
+      // Line by line as it is read, so a large file is never held whole; split on \n only, as before.
+      const decoder = new StringDecoder("utf8");
+      let rest = "";
+      let first = true;
+      for await (const chunk of createReadStream(full) as AsyncIterable<Buffer>) {
+        // A binary file has no readable line to return, and the gate would
+        // withhold it anyway.
+        if (first && chunk.subarray(0, 8000).includes(0)) return;
+        first = false;
+        const lines = (rest + decoder.write(chunk)).split("\n");
+        rest = lines.pop()!;
+        for (const line of lines) if (!test(line)) return;
+      }
+      test(rest + decoder.end());
+    };
+
+    for (const start of starts) {
+      // A file named as the path is searched alone, as grep does over SSH; one through a link out of the root is refused here.
+      let canonicalStart: string;
+      try {
+        canonicalStart = (await realpath(start)).replaceAll("\\", "/");
+      } catch (error) {
+        // One of several gone since they were listed (a record removed meanwhile) takes none of the others with it.
+        if (starts.length > 1) continue;
+        throw error;
+      }
+      if (!containedBy(canonicalRoot, canonicalStart)) {
+        return { ok: false, reason: "invalid_path", detail: "path is invalid" };
+      }
+      try {
+        if ((await stat(canonicalStart)).isFile()) await scan(canonicalStart);
+        else await walk(canonicalStart);
+      } catch (error) {
+        if (starts.length > 1) continue;
+        throw error;
+      }
+      if (truncated) break;
     }
-    await walk(canonicalStart);
     return { ok: true, matches, truncated };
   } catch (error) {
     return {

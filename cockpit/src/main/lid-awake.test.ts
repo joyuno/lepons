@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 
-import { macLidAwake, windowsLidAwake, windowsLidCommands, windowsLidValues, windowsOffValues } from "./lid-awake.ts";
+import { macLidAwake, windowsLidAwake, windowsLidCommands, windowsLidPresent, windowsLidScript, windowsLidValues, windowsOffValues } from "./lid-awake.ts";
 
 const powercfg = (ac: string, dc: string) => `전원 구성표 GUID: 381b4222-f694-41f0-9685-ff5bb260df2e  (균형 조정)
   하위 그룹 GUID: 4f971e89-eebd-4455-a8de-9e59040e7347  (전원 단추 및 덮개)
@@ -38,4 +38,22 @@ test("macOS: SleepDisabled 1 is on, 0 or missing is off", () => {
   assert.equal(macLidAwake("System-wide power settings:\n SleepDisabled\t\t1\nCurrently in use:\n sleep 1\n"), true);
   assert.equal(macLidAwake("System-wide power settings:\n SleepDisabled\t\t0\n"), false);
   assert.equal(macLidAwake("Currently in use:\n sleep 1\n"), false);
+});
+
+test("Windows: LidPresent from CallNtPowerInformation, read only when the call succeeded", () => {
+  assert.equal(windowsLidPresent("0 1\r\n"), true, "a laptop");
+  assert.equal(windowsLidPresent("0 0\r\n"), false, "a desktop, battery or UPS or not");
+  assert.equal(windowsLidPresent("3221225507 0\r\n"), undefined, "STATUS_BUFFER_TOO_SMALL is not a desktop");
+  assert.equal(windowsLidPresent(""), undefined, "a PowerShell that printed nothing is unread");
+  assert.equal(windowsLidPresent("Add-Type : error\r\n"), undefined);
+  // SYSTEM_POWER_CAPABILITIES: SystemPowerCapabilities is level 4, the struct is 76 bytes, LidPresent is byte 2.
+  assert.match(windowsLidScript, /CallNtPowerInformation\(4, \[IntPtr\]::Zero, 0, \$b, 76\)\) \$\(\$b\[2\]\)/);
+  assert.match(windowsLidScript, /byte\[\] 76/);
+});
+
+test("Windows under Constrained Language Mode: Add-Type is blocked, so a battery stands in for the lid", () => {
+  assert.equal(windowsLidPresent("clm 1\r\n"), true);
+  assert.equal(windowsLidPresent("clm 0\r\n"), false);
+  assert.equal(windowsLidPresent("clm \r\n"), undefined, "no count is unread");
+  assert.match(windowsLidScript.split("\n")[0]!, /LanguageMode -ne 'FullLanguage'\) \{ "clm .*Win32_Battery.*; exit \}$/);
 });

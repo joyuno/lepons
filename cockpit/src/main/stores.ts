@@ -1,11 +1,11 @@
 import type { AgentKind } from "../agent/agents.ts";
 import { createHash, randomBytes } from "node:crypto";
-import { closeSync, fsyncSync, mkdirSync, openSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { closeSync, constants, copyFileSync, existsSync, fsyncSync, mkdirSync, openSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 
 import type { KnownHosts } from "../ssh/known-hosts.ts";
-import type { Bot } from "../agent/bots.ts";
-import type { NodeConfig } from "../shared/ipc.ts";
+import { upgradeBots, type Bot } from "../agent/bots.ts";
+import type { FeedBody, FeedItem, NodeConfig, RoomItem } from "../shared/ipc.ts";
 import type { OsJob } from "../agent/os-jobs.ts";
 
 function readJson<T>(path: string, fallback: T): T {
@@ -188,7 +188,8 @@ export class TextMapStore {
 
   constructor(path: string) {
     this.#path = path;
-    this.#texts = readJson<Record<string, string>>(path, {});
+    const read = readJson<Record<string, string>>(path, {});
+    this.#texts = read !== null && typeof read === "object" && !Array.isArray(read) ? read : {};
   }
 
   all(): Record<string, string> {
@@ -202,6 +203,13 @@ export class TextMapStore {
   set(key: string, text: string): void {
     const { [key]: _old, ...rest } = this.#texts;
     this.#texts = text === "" ? rest : { ...rest, [key]: text };
+    writeJson(this.#path, this.#texts);
+  }
+
+  dropPrefix(prefix: string): void {
+    const kept = Object.entries(this.#texts).filter(([key]) => !key.startsWith(prefix));
+    if (kept.length === Object.keys(this.#texts).length) return;
+    this.#texts = Object.fromEntries(kept);
     writeJson(this.#path, this.#texts);
   }
 }
@@ -296,20 +304,51 @@ export class BotStore {
   /** A file of its own: written every minute, so the bots' file is written only when something in it changes. */
   readonly #beatPath: string;
   #heartbeat: number | undefined;
+  /**
+   * Where the file goes before the first write: bots.json.pre-multibot while the upgraded list is not written yet, or
+   * bots.json.unreadable for a file that read as no list of bots. ponytail: once each; a second unreadable file is not kept.
+   */
+  #pendingBackup: string | undefined;
 
   constructor(path: string) {
     this.#path = path;
     this.#beatPath = join(dirname(path), "bot-heartbeat.json");
     // An older file is the plain list of bots.
-    const saved = readJson<Bot[] | { bots?: Bot[]; runs?: Record<string, BotRunRecord[]>; queue?: Record<string, string[]> }>(path, []);
-    this.#bots = Array.isArray(saved) ? saved : saved.bots ?? [];
-    this.#runs = Array.isArray(saved) ? {} : saved.runs ?? {};
-    this.#queue = Array.isArray(saved) ? {} : saved.queue ?? {};
+    const saved = readJson<unknown>(path, undefined);
+    // A hand-edited file that is no list and no object of one opens empty and is not written over at start, nor later
+    // without its copy (the 도우미 is saved without the person asking).
+    const file: { bots?: unknown; runs?: Record<string, BotRunRecord[]>; queue?: Record<string, string[]> } =
+      typeof saved === "object" && saved !== null && !Array.isArray(saved) ? saved : {};
+    if (!Array.isArray(saved) && !Array.isArray(file.bots) && existsSync(path)) this.#pendingBackup = `${path}.unreadable`;
+    const { bots, changed } = upgradeBots(Array.isArray(saved) ? saved : Array.isArray(file.bots) ? file.bots : []);
+    this.#bots = bots;
+    this.#runs = file.runs ?? {};
+    this.#queue = file.queue ?? {};
+    if (changed) {
+      this.#pendingBackup = `${path}.pre-multibot`;
+      try {
+        this.#save(true);
+      } catch {
+        // Lepons still starts: the upgrade lives in memory until the next change is written.
+      }
+    }
     const beat = readJson<unknown>(this.#beatPath, undefined);
     this.#heartbeat = typeof beat === "number" ? beat : undefined;
   }
 
-  #save(): void {
+  /**
+   * The file before the multi-bot upgrade is copied once, before the first write, so an older Lepons can be put back.
+   * At start the original is not written over without that copy; a later change is written anyway, losing no key.
+   */
+  #save(starting = false): void {
+    if (this.#pendingBackup) {
+      try {
+        copyFileSync(this.#path, this.#pendingBackup, constants.COPYFILE_EXCL);
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== "EEXIST" && starting) return;
+      }
+      this.#pendingBackup = undefined;
+    }
     writeJson(this.#path, { bots: this.#bots, runs: this.#runs, ...(Object.keys(this.#queue).length > 0 ? { queue: this.#queue } : {}) });
   }
 
@@ -324,11 +363,11 @@ export class BotStore {
   }
 
   list(): Bot[] {
-    return [...this.#bots];
+    return this.#bots.filter((bot) => typeof bot === "object" && bot !== null); // rows upgradeBots kept as they were stay in the file only
   }
 
   get(id: string): Bot | undefined {
-    return this.#bots.find((bot) => bot.id === id);
+    return this.#bots.find((bot) => bot?.id === id);
   }
 
   #listeners: Array<() => void> = [];
@@ -339,13 +378,13 @@ export class BotStore {
   }
 
   set(bot: Bot): void {
-    this.#bots = this.#bots.some((each) => each.id === bot.id) ? this.#bots.map((each) => (each.id === bot.id ? bot : each)) : [...this.#bots, bot];
+    this.#bots = this.#bots.some((each) => each?.id === bot.id) ? this.#bots.map((each) => (each?.id === bot.id ? bot : each)) : [...this.#bots, bot];
     this.#save();
     for (const listener of this.#listeners) listener();
   }
 
   remove(id: string): void {
-    this.#bots = this.#bots.filter((bot) => bot.id !== id);
+    this.#bots = this.#bots.filter((bot) => bot?.id !== id);
     const { [id]: _runs, ...rest } = this.#runs;
     this.#runs = rest;
     const { [id]: _queue, ...queued } = this.#queue;
@@ -383,6 +422,123 @@ export class BotStore {
     if (!list?.some((run) => run.startedAt === startedAt)) return;
     this.#runs = { ...this.#runs, [botId]: list.map((run) => (run.startedAt === startedAt ? { ...run, ...patch } : run)) };
     this.#save();
+  }
+}
+
+const FEED_KEPT = 200;
+/** The kinds a row read from the file may have; plan 2 adds its own here. */
+const FEED_KINDS: ReadonlySet<string> = new Set(["missed", "failed", "decision", "suggestion", "handoff"]);
+const settled = ({ failed: _failed, ...item }: FeedItem, choice?: string): FeedItem =>
+  ({ ...item, done: { at: new Date().toISOString(), ...(choice === undefined ? {} : { choice }) } }) as FeedItem;
+
+/** 내가 볼 것 (userData/bot-feed.json): what bots leave for the person, oldest first, the newest 200 a bot kept. */
+export class BotFeedStore {
+  readonly #path: string;
+  #items: FeedItem[];
+  readonly #listeners: Array<() => void> = [];
+
+  constructor(path: string) {
+    this.#path = path;
+    const read = readJson<unknown>(path, []);
+    // A damaged or hand-edited file: a row without its id, bot or a known kind is left out.
+    this.#items = Array.isArray(read)
+      ? read.filter((item): item is FeedItem => typeof item?.id === "string" && typeof item.botId === "string" && FEED_KINDS.has(item.kind))
+      : [];
+  }
+
+  #write(items: FeedItem[]): void {
+    writeJson(this.#path, items);
+    this.#items = items;
+    for (const listener of this.#listeners) listener();
+  }
+
+  list(): FeedItem[] {
+    return [...this.#items];
+  }
+
+  open(): FeedItem[] {
+    return this.#items.filter((item) => !item.done);
+  }
+
+  add(botId: string, body: FeedBody): FeedItem {
+    const item = { ...body, id: `f-${randomBytes(4).toString("hex")}`, botId, at: new Date().toISOString() } as FeedItem;
+    const items = [...this.#items, item];
+    const mine = items.filter((each) => each.botId === botId);
+    // This bot's answered ones go first, oldest first, then its open ones; no other bot's.
+    const dropped = new Set([...mine.filter((each) => each.done), ...mine.filter((each) => !each.done)].slice(0, Math.max(0, mine.length - FEED_KEPT)));
+    this.#write(items.filter((each) => !dropped.has(each)));
+    return item;
+  }
+
+  #change(id: string, change: (item: FeedItem) => FeedItem | undefined): FeedItem | undefined {
+    const found = this.#items.find((item) => item.id === id);
+    const changed = found && change(found);
+    if (changed) this.#write(this.#items.map((item) => (item === found ? changed : item)));
+    return changed;
+  }
+
+  /** Marks it answered and clears `failed`; undefined when it is gone or already done. */
+  settle(id: string, choice?: string): FeedItem | undefined {
+    return this.#change(id, (item) => (item.done ? undefined : settled(item, choice)));
+  }
+
+  /** Open again, with why: its answer could not be delivered. */
+  reopen(id: string, reason: string): FeedItem | undefined {
+    return this.#change(id, ({ done: _done, ...item }) => ({ ...item, failed: reason }) as FeedItem);
+  }
+
+  settleWhere(test: (item: FeedItem) => boolean): void {
+    const hit = this.#items.filter((item) => !item.done && test(item));
+    if (hit.length > 0) this.#write(this.#items.map((item) => (hit.includes(item) ? settled(item) : item)));
+  }
+
+  dropBot(botId: string): void {
+    if (this.#items.some((item) => item.botId === botId)) this.#write(this.#items.filter((item) => item.botId !== botId));
+  }
+
+  onChange(listener: () => void): void {
+    this.#listeners.push(listener);
+  }
+}
+
+const ROOM_KEPT = 500;
+const str = (v: unknown): boolean => typeof v === "string";
+/** A row read from the file must have its kind's required fields. */
+const roomRowOk = (r: any): boolean =>
+  typeof r?.id === "string" && typeof r.at === "number" &&
+  (r.kind === "user" ? str(r.text) && (r.mode === "auto" || r.mode === "at") && Array.isArray(r.to)
+    : r.kind === "reply" ? str(r.bot)
+    : r.kind === "handoff" ? str(r.from) && str(r.to) && str(r.text) && ["ask", "handoff", "answer"].includes(r.mode)
+    : false);
+
+/** 지휘실 record (userData/bot-room.json): what the person said, each bot's answer to a room turn, and handoff lines; the newest 500. */
+export class RoomStore {
+  readonly #path: string;
+  #items: RoomItem[];
+  readonly #listeners: Array<() => void> = [];
+
+  constructor(path: string) {
+    this.#path = path;
+    const read = readJson<unknown>(path, []);
+    this.#items = Array.isArray(read) ? read.filter(roomRowOk) : [];
+  }
+
+  list(): RoomItem[] {
+    return [...this.#items];
+  }
+
+  // Omit on the union would collapse it to the shared keys, so it is taken per member.
+  add(item: (RoomItem extends infer T ? (T extends unknown ? Omit<T, "id" | "at"> : never) : never) & { at?: number }): RoomItem {
+    const row = { ...item, id: `r-${randomBytes(4).toString("hex")}`, at: item.at ?? Date.now() } as RoomItem;
+    const items = [...this.#items, row].slice(-ROOM_KEPT);
+    writeJson(this.#path, items);
+    this.#items = items;
+    for (const listener of this.#listeners) listener();
+    return row;
+  }
+
+  onChange(listener: () => void): void {
+    this.#listeners.push(listener);
   }
 }
 
@@ -467,7 +623,7 @@ export interface PhoneSettings {
     /** This PC's X25519 private key, in sealSecret's form. */
     pcKey?: string | undefined;
     /** The paired phone's static public key (base64), the name it gave, and its Expo push token if it asked for pushes. */
-    phone?: { key: string; label: string; pushToken?: string | undefined; /** false: the phone turned the all-done push off. */ pushDone?: false | undefined } | undefined;
+    phone?: { key: string; label: string; pushToken?: string | undefined; /** false: the phone turned the all-done push off. */ pushDone?: false | undefined; /** Its app answers held hook cards (phone/held.ts). */ holds?: true | undefined } | undefined;
   };
 }
 

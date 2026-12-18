@@ -22,7 +22,7 @@ export interface WebTabDeps {
   handToAi(web: PaneWeb, picture: Uint8Array | undefined, text?: string): void;
   /** Whether handToAi has an AI to go to; false: it has said so. */
   hasAi(web: PaneWeb): boolean;
-  /** The folder whose pane holds the tab, for the band's "이 폴더 항상 허락 취소". */
+  /** The folder whose pane holds the tab, for the band's "이 폴더 항상 허용 취소". */
   project(web: PaneWeb): string | undefined;
 }
 
