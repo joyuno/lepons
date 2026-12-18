@@ -177,7 +177,7 @@ import { addWorktree, goneWorktrees, localHost, mergeWorktree, movedTranscript, 
 import { codexModelList, codexRecordFromDb, earlierOnly, endedBy, parseCodexRollout, recentEvents, remoteCodexRecord, rolloutId } from "../workflow/codex.ts";
 import { answerOfRun, recordsBefore } from "./bot-answer.ts";
 import { BotCollab, findHelper, helperInput } from "./bot-collab.ts";
-import { LOOK_TEXT } from "../agent/bot-collab.ts";
+import { LOOK_TEXT, withoutAiNotes } from "../agent/bot-collab.ts";
 import { PHONE_EVENTS, type PhoneFeedItem, type PhoneRoomItem } from "../phone/contract.ts";
 import { pickPictures } from "../agent/bot-pictures.ts";
 import { firstChatPrompt, TEMPLATES } from "../agent/bot-templates.ts";
@@ -3270,7 +3270,7 @@ app.whenReady().then(() => {
   /** Whose records a session reads: its bot's, by slug or, for those from before slug, by name (owner.ts); none, a person's. */
   const ownerOf = (nodeId: string, repoId: string, slug: string | undefined): BotNames | undefined =>
     slug === undefined ? undefined : [slug, botNameOf(nodeId, repoId, slug) ?? slug];
-  const workflowOf = async (nodeId: string, repoId: string, full = false, before?: number, bot?: string, as?: AgentKind): Promise<SessionWorkflowResult> => {
+  const readWorkflow = async (nodeId: string, repoId: string, full = false, before?: number, bot?: string, as?: AgentKind): Promise<SessionWorkflowResult> => {
     const node = nodes.list().find((candidate) => candidate.id === nodeId);
     const repo = repoOf(node, repoId);
     if (!node || !repo) return { ok: false, reason: "no_transcript" };
@@ -3343,6 +3343,12 @@ app.whenReady().then(() => {
       const length = Buffer.byteLength(held.text);
       bytes = Math.max(bytes, length) + (before === undefined ? Math.max(length, 1_000_000) : 4_000_000);
     }
+  };
+  /** The record as the person reads it (PC chat, board, phone, handoffs): the notes Lepons typed for the AI off its lines. */
+  const workflowOf = async (...args: Parameters<typeof readWorkflow>): Promise<SessionWorkflowResult> => {
+    const read = await readWorkflow(...args);
+    if (!read.ok || !read.workflow.events.some((event) => event.kind === "prompt" && withoutAiNotes(event.text) !== event.text)) return read;
+    return { ...read, workflow: { ...read.workflow, events: read.workflow.events.map((event) => (event.kind === "prompt" ? { ...event, text: withoutAiNotes(event.text) } : event)) } };
   };
   // A prompt's pictures stay here (heldPictures), each asked for once by the chat (chatPhoto): a read carries their names.
   const pictures = new Map<string, string>();

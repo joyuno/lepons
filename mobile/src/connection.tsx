@@ -8,6 +8,7 @@ import { createDemo, type Demo } from "./demo.ts";
 import { t } from "./i18n";
 import { canAskOf, inFront, RECLAIM_AFTER_MS, reclaims } from "./phone/link.ts";
 import { waitUntil } from "./phone/outbox.ts";
+import { pushBody } from "./phone/push-body.ts";
 import type { PhoneState } from "./phone/types.ts";
 import { stateOf } from "./phone/validate.ts";
 import { forgetOpened } from "./open-file.ts";
@@ -306,12 +307,17 @@ export function ConnectionProvider({ children }: { children: ReactNode }) {
     if (status.kind === "connected" && token !== undefined) stream();
   }, [status.kind, token]);
 
-  /** Asks for notifications and hands the PC the Expo push token; false when there is none to give. */
+  /**
+   * Asks for notifications and hands the PC the Expo push token; false when there is none to give, sent anyway with
+   * holds (pushBody): that is what shows this phone the PC's held questions. Rejects, sending nothing, when getting the
+   * token failed (not a "no"): the PC keeps the token it has, and the caller tries again on the next link.
+   */
   const sendPushToken = async (done = !doneOff): Promise<boolean> => {
-    const pushToken = await expoPushToken().catch(() => undefined);
-    if (pushToken === undefined) return false;
-    const reply = await request("POST", "/api/push-token", { body: { token: pushToken, prefs: { done, holds: true } } });
-    return reply.status === 200;
+    const pushToken = await expoPushToken().then((one) => one ?? null, () => undefined);
+    const body = pushBody(pushToken, done);
+    if (!body) throw new Error("no push token");
+    const reply = await request("POST", "/api/push-token", { body });
+    return pushToken !== null && reply.status === 200;
   };
 
   // Signed in to a PC (never the demo): the waiting push goes to this phone, or, turned off, the PC is told to forget it --
@@ -587,7 +593,9 @@ export function ConnectionProvider({ children }: { children: ReactNode }) {
       await store.saveDoneOff(!on);
       setDoneOff(!on);
       if (demo || pushOff || token === undefined) return;
-      await sendPushToken(on).catch(() => false);
+      await sendPushToken(on).catch(() => {
+        pushSent.current = undefined;
+      });
     },
     termSize,
     setTermSize(size) {

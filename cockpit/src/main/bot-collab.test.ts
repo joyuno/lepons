@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import { writeFileSync } from "node:fs";
 import { join } from "node:path";
 
+import { withoutAiNotes } from "../agent/bot-collab.ts";
 import { botPreamble, type Bot } from "../agent/bots.ts";
 import { botKey } from "../shared/ipc.ts";
 import { scratchDir } from "../scratch-dir.ts";
@@ -226,6 +227,21 @@ test("@ room: only the called bots get it; no target is an error", () => {
   const said = h.collab.room().at(-1)!;
   assert.equal(said.kind === "user" && said.text.length, 4000);
   assert.ok(h.sent.at(-1)!.text.length < 4100);
+});
+
+test("what each sender types reads back as the words alone once its notes are off (withoutAiNotes)", () => {
+  const chief = bot("c", { chief: true });
+  const h = harness([chief, bot("r"), bot("a"), bot("p", { paused: true })]);
+  h.collab.roomSend("@a @r 안녕");
+  h.collab.roomSend("같이 해 줘");
+  h.collab.roomSend("@c @p 도 봐");
+  assert.equal(h.collab.messageBot(key(h.byId("a")), { to: "r", text: "봐 줘", mode: "ask" }).ok, true);
+  assert.equal(h.collab.messageBot(key(h.byId("a")), { to: "c", text: "넘길게", mode: "handoff" }).ok, true);
+  assert.deepEqual(h.sent.map((s) => withoutAiNotes(s.text)), [
+    "[레폰스:지휘실] @a @r 안녕", "[레폰스:지휘실] @a @r 안녕", "[레폰스:지휘실] 같이 해 줘", "[레폰스:지휘실] @c @p 도 봐", "[레폰스:@a 질문] 봐 줘", "[레폰스:@a 넘김] 넘길게",
+  ]);
+  assert.ok(h.sent.every((s) => s.text !== withoutAiNotes(s.text)), "the AI still gets every note");
+  assert.match(h.sent[3]!.text, /@c @p 도 봐 \(@p is the bot "p"; reach it with message_bot\.\) \(You are the chief/, "a chief's mention notes go too");
 });
 
 test("suggest adds an open suggestion; start sends it, skip only marks it", () => {

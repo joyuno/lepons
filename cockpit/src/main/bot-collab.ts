@@ -1,6 +1,6 @@
 import { randomBytes } from "node:crypto";
 
-import { askYouProblem, clip, decisionChoice, leponsTag, lookAroundDue, lookCommand, lookSuggestions, MAX_HOPS, MAX_TEXT, mentionsIn, messageProblem, roomTargets, withMentionNote, type AskYouRequest, type DecisionAnswer } from "../agent/bot-collab.ts";
+import { askNote, askYouProblem, CHIEF_NOTE, clip, decisionChoice, handoffNote, LINE_END, leponsTag, lookAroundDue, lookCommand, lookSuggestions, MAX_HOPS, MAX_TEXT, mentionsIn, messageProblem, ROOM_NOTE, roomTargets, withMentionNote, type AskYouRequest, type DecisionAnswer } from "../agent/bot-collab.ts";
 import type { AgentKind } from "../agent/agents.ts";
 import { handleProblem, type Bot } from "../agent/bots.ts";
 import { t } from "../i18n/i18n.ts";
@@ -29,11 +29,7 @@ export interface CollabDeps {
   newId?(): string;
 }
 
-/**
- * Closes every line that ends with words someone else wrote (a bot's answer, a person's choice, a suggestion), so no
- * foreign text ends a Lepons line: owner.ts names a record's bot by a preamble at the end of its first Lepons line.
- */
-export const LINE_END = " (Lepons relayed this.)";
+export { LINE_END };
 
 type Chain = { id: string; origin: "chat" | "room"; hops: number; path: string[] };
 type Sent = {
@@ -44,8 +40,6 @@ type Sent = {
   asked?: Set<string>;
 };
 
-const CHIEF_NOTE = " (You are the chief of the group room: split the work with message_bot (list_bots names the bots). If no existing bot fits, make one with create_bot (list_repos gives the repo id; the person approves each new bot). Your last message is shown in the room.)";
-const ROOM_NOTE = " (From the group room; your last message is shown there.)";
 const CONTROL = /[\x00-\x1f\x7f\x80-\x9f]/g;
 const DAY = 24 * 3600_000;
 const chainId = (): string => randomBytes(6).toString("hex");
@@ -124,8 +118,8 @@ export class BotCollab {
     // Before send: the scheduler marks the bot busy as soon as it takes the message.
     const busy = this.#deps.busy(target.id) ? "; it is busy and gets this when free" : "";
     const body = ask
-      ? `${request.text} (Answer in this turn; Lepons passes your last message back to @${from.handle}.)`
-      : `${request.text} (@${from.handle} handed this to you; it is yours now.)`;
+      ? request.text + askNote(from.handle)
+      : request.text + handoffNote(from.handle);
     const next: Chain = { ...chain, hops: chain.hops + 1, path: [...chain.path, target.id] };
     this.#send(target.id, leponsTag({ kind: ask ? "ask" : "handoff", from: from.handle, body }), {
       kind: ask ? "ask" : "handoff", chain: next, from: from.id, handle: target.handle, ...(ask ? { replyTo: from.id } : {}),

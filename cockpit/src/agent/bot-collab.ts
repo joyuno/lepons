@@ -61,6 +61,36 @@ export const withoutMentionNote = (text: string): string =>
   // A name never runs past its own note's end, so a lookalike earlier in the text is not taken with the real note.
   text.replace(/(?: \(@[가-힣a-z0-9_]+ is the bot "(?:(?!"; reach it with message_bot\.\)).)*"; reach it with message_bot\.\))+$/, "");
 
+/**
+ * Closes every line that ends with words someone else wrote (a bot's answer, a person's choice, a suggestion), so no
+ * foreign text ends a Lepons line: owner.ts names a record's bot by a preamble at the end of its first Lepons line.
+ */
+export const LINE_END = " (Lepons relayed this.)";
+export const CHIEF_NOTE = " (You are the chief of the group room: split the work with message_bot (list_bots names the bots). If no existing bot fits, make one with create_bot (list_repos gives the repo id; the person approves each new bot). Your last message is shown in the room.)";
+export const ROOM_NOTE = " (From the group room; your last message is shown there.)";
+export const askNote = (from: string): string => ` (Answer in this turn; Lepons passes your last message back to @${from}.)`;
+export const handoffNote = (from: string): string => ` (@${from} handed this to you; it is yours now.)`;
+
+/**
+ * A Lepons line as the person reads it: the note for the AI that its tag's sender appends (above; a chief's mention
+ * notes too) off its end, or off the end before a trailing preamble. Exact notes only, and only on Lepons lines: the
+ * person's own words are never touched. A note reworded here leaves old records showing the old one: keep both.
+ */
+export function withoutAiNotes(text: string): string {
+  const tag = parseLeponsLine(text)?.tag;
+  if (tag === undefined) return text;
+  const from = /^@([가-힣a-z0-9_]{1,16}) (질문|넘김|답)$/u.exec(tag);
+  const notes = from?.[2] === "질문" ? [askNote(from[1]!)] : from?.[2] === "넘김" ? [handoffNote(from[1]!)]
+    : from || tag === "답" || tag === "제안" ? [LINE_END] : tag === "지휘실" ? [CHIEF_NOTE, ROOM_NOTE] : [];
+  const preamble = [...text.matchAll(/ 너는 "[^"\n]*" 봇이다\./g)].at(-1)?.index;
+  for (const end of [text.length, ...(preamble === undefined ? [] : [preamble])]) {
+    const head = text.slice(0, end);
+    const note = notes.find((one) => head.endsWith(one));
+    if (note) return (note === CHIEF_NOTE ? withoutMentionNote(head.slice(0, -note.length)) : head.slice(0, -note.length)) + text.slice(end);
+  }
+  return text;
+}
+
 /** Who a 지휘실 line goes to: the @-called bots that are not paused, else (no @) the leader alone. `chief`: the leader is the only target. */
 export function roomTargets(text: string, bots: readonly Bot[]):
   { ok: true; targets: Bot[]; chief: boolean } | { ok: false; error: "no_target" | "chief_paused" | "paused" } {

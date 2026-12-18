@@ -1,9 +1,9 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import type { Bot } from "./bots.ts";
+import { botPreamble, type Bot } from "./bots.ts";
 import {
-  LOOK_COMMANDS, askYouProblem, choiceDecision, clip, decisionChoice, leponsTag, lookAroundDue, lookCommand, lookSuggestions,
-  mentionsIn, messageProblem, readLeponsLine, roomTargets, withMentionNote, withoutMentionNote,
+  CHIEF_NOTE, LINE_END, LOOK_COMMANDS, ROOM_NOTE, askNote, askYouProblem, choiceDecision, clip, decisionChoice, leponsTag, lookAroundDue, lookCommand, lookSuggestions,
+  mentionsIn, messageProblem, readLeponsLine, roomTargets, handoffNote, withMentionNote, withoutAiNotes, withoutMentionNote,
 } from "./bot-collab.ts";
 
 const bot = (over: Partial<Bot> = {}): Bot => ({
@@ -47,6 +47,32 @@ test("the mention note comes off again exactly, and only a trailing one", () => 
   assert.equal(withoutMentionNote('(@a is the bot "A"; reach it with message_bot.) 다음'), '(@a is the bot "A"; reach it with message_bot.) 다음', "not mid-text");
   const lookalike = 'x (@a is the bot "A"; reach it with message_bot.) y';
   assert.equal(withoutMentionNote(withMentionNote(lookalike, two)), lookalike, "a lookalike mid-text stays when a real note follows");
+});
+
+test("the notes for the AI come off a Lepons line, and nothing else does", () => {
+  const said = "@리뷰어 봐 줘 (From the group room)";
+  const mentioned = withMentionNote(said, [bot({ handle: "리뷰어", name: "리뷰어 봇" })]);
+  const cases: Array<[string, string]> = [
+    [leponsTag({ kind: "room", body: said + ROOM_NOTE }), leponsTag({ kind: "room", body: said })],
+    [leponsTag({ kind: "room", body: mentioned + CHIEF_NOTE }), leponsTag({ kind: "room", body: said })],
+    [leponsTag({ kind: "ask", from: "a_1", body: said + askNote("a_1") }), leponsTag({ kind: "ask", from: "a_1", body: said })],
+    [leponsTag({ kind: "handoff", from: "a_1", body: said + handoffNote("a_1") }), leponsTag({ kind: "handoff", from: "a_1", body: said })],
+    [leponsTag({ kind: "reply", from: "b", body: said + LINE_END }), leponsTag({ kind: "reply", from: "b", body: said })],
+    [leponsTag({ kind: "answer", body: said + LINE_END }), leponsTag({ kind: "answer", body: said })],
+    [leponsTag({ kind: "start", body: said + LINE_END }), leponsTag({ kind: "start", body: said })],
+  ];
+  const preamble = " " + botPreamble({ slug: "b", name: "봇", handle: "bot", folder: "/f" });
+  for (const [typed, shown] of cases) {
+    assert.equal(withoutAiNotes(typed), shown);
+    assert.equal(withoutAiNotes(typed + preamble), shown + preamble, "before the preamble of a first message");
+  }
+  // Untouched: the person's own words, a note another tag's sender never appends, one mid-text, another bot's handle.
+  for (const text of [
+    said + ROOM_NOTE, "봐 줘" + LINE_END, leponsTag({ kind: "scheduled", body: "봐 줘" + LINE_END }), leponsTag({ kind: "room", body: said + LINE_END }),
+    leponsTag({ kind: "room", body: "a" + ROOM_NOTE + " b" }), leponsTag({ kind: "ask", from: "a", body: "x" + askNote("b") }),
+    leponsTag({ kind: "room", body: mentioned + ROOM_NOTE.slice(1) }), "",
+  ]) assert.equal(withoutAiNotes(text), text, text);
+  assert.equal(withoutAiNotes(leponsTag({ kind: "room", body: mentioned + ROOM_NOTE })), leponsTag({ kind: "room", body: mentioned }), "mention notes go only with the chief's");
 });
 
 test("room targets: no @ goes to the leader, @ only to the called, a paused one is skipped", () => {
