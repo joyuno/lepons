@@ -75,6 +75,7 @@ const deps: PhoneDeps = {
     return key === "local::C:/work/api" ? undefined : `/tmp/${name}`;
   },
   signedIn: () => {},
+  streamOpened: () => { cameToFront++; },
   pushToken: (token, done, holds) => {
     pushTokens.push(token);
     pushDone.push(done);
@@ -153,6 +154,7 @@ const botCalls: unknown[][] = [];
 const writes: Array<[string, string[]]> = [];
 const answered: Array<[string, string, unknown]> = [];
 const kept: string[] = [];
+let cameToFront = 0;
 const uploads: Array<[string, string, number]> = [];
 const reconnects: string[] = [];
 const terminalsOpened: Array<[string, string]> = [];
@@ -503,6 +505,15 @@ test("the workflow and listed .md files are readable, nothing else", async () =>
   assert.equal((await get(`/api/doc?s=nope&p=README.md`, token)).status, 404);
   assert.equal((await get(`/api/doc?s=${web}&p=README.md`)).status, 401);
   assert.equal((await get(`/api/workflow?s=${web}`)).status, 401);
+});
+
+test("the first stream opening says the phone came to the front; more streams while one is open do not", async () => {
+  const token = await signIn();
+  const before = cameToFront;
+  assert.ok(api.watch(token, null, sink()));
+  assert.ok(api.watch(token, null, sink()));
+  assert.equal(cameToFront - before, 1);
+  api.dropAll();
 });
 
 test("five streams per sign-in at most; the oldest is closed", async () => {

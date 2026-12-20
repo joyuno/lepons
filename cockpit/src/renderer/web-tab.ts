@@ -6,10 +6,12 @@
 import type { WebviewTag } from "electron";
 import { t } from "../i18n/i18n.ts";
 import type { DriveBand } from "../main/browser-drive.ts";
-import { hostLabel, typedToUrl, type RouteFailure } from "../shared/web-url.ts";
+import { FILE_SCHEME, fileAt } from "../shared/file-address.ts";
+import type { RouteFailure } from "../shared/web-url.ts";
+import { fileKind } from "./file-view.ts";
 import { attachHover } from "./hover.ts";
 import { lucideIcon, type lucide } from "./lucide.ts";
-import { failureCard, pickedBlock, type CardAction } from "./web-tab-rules.ts";
+import { addressText, enterAddress, failureCard, pickedBlock, type CardAction } from "./web-tab-rules.ts";
 import type { PaneWeb } from "./workspace.ts";
 
 export interface WebTabDeps {
@@ -24,6 +26,8 @@ export interface WebTabDeps {
   hasAi(web: PaneWeb): boolean;
   /** The folder whose pane holds the tab, for the band's "이 폴더 항상 허용 취소". */
   project(web: PaneWeb): string | undefined;
+  /** A file's tab whose file has an editor (HTML): that file in its editor tab. */
+  edit(web: PaneWeb): void;
 }
 
 interface Tab {
@@ -36,6 +40,14 @@ interface Tab {
   forward: HTMLButtonElement;
   reload: HTMLButtonElement;
   pick: HTMLButtonElement;
+  /** "Open in your browser": hidden on a file's address, which no outside browser can read. */
+  external: HTMLButtonElement;
+  /** "Edit": shown while the tab shows a file the editor opens. */
+  edit: HTMLButtonElement;
+  /** Over the page while it shows a file from the internet (files.fromInternet). */
+  notice: HTMLElement;
+  /** The last file address the tab showed and its file: coming back to its folder's addresses (Back) knows the file again. */
+  lastFile?: { url: string; file: string };
   /** Over the page while an element pick runs. */
   hint: HTMLElement;
   picking: boolean;
@@ -102,17 +114,23 @@ function barButton(icon: keyof typeof lucide, label: string, run: () => void): H
   return button;
 }
 
-/** What the address box shows without focus: the host, and the PC for another PC's tab. */
+/** Another PC's name, for the address box; undefined on this PC. */
+function pcOf(web: PaneWeb): string | undefined {
+  const machine = deps.machine(web.nodeId);
+  return machine?.remote ? machine.label : undefined;
+}
+
+/** What the address box shows without focus (addressText). */
 function paintAddress(tab: Tab): void {
   if (document.activeElement === tab.address) return;
-  const machine = deps.machine(tab.web.nodeId);
-  const host = hostLabel(tab.web.url);
-  tab.address.value = host && machine?.remote ? `${host} · ${machine.label}` : host;
+  tab.address.value = addressText(tab.web, false, pcOf(tab.web));
 }
 
 function paintButtons(tab: Tab): void {
   tab.back.disabled = !tab.ready || !tab.view!.canGoBack();
   tab.forward.disabled = !tab.ready || !tab.view!.canGoForward();
+  tab.external.hidden = tab.web.file !== undefined || isFileAddress(tab.web.url);
+  tab.edit.hidden = tab.web.file === undefined || fileKind(tab.web.file) !== "html";
   tab.reload.replaceChildren(lucideIcon(tab.loading ? "x" : "rotateCw"));
   tab.reload.setAttribute("aria-label", t(tab.loading ? "web.stop" : "web.reload"));
 }
@@ -182,14 +200,18 @@ function showCard(tab: Tab, text: string, actions: Array<[string, () => void]>):
   tab.card = card;
 }
 
+const isFileAddress = (url: string): boolean => url.toLowerCase().startsWith(`${FILE_SCHEME}://`);
+
 function external(tab: Tab, url: string): void {
+  if (isFileAddress(url)) return;
   void window.cockpit.openLink(tab.web.nodeId, url);
 }
 
 async function failed(tab: Tab, error: string, url: string): Promise<void> {
   const machine = deps.machine(tab.web.nodeId);
   const seen = tab.nav;
-  const route: RouteFailure | undefined = machine?.remote ? await window.cockpit.webStatus(tab.web.nodeId, url) : undefined;
+  // A file's tab never goes through the PC's link: no route to ask about.
+  const route: RouteFailure | undefined = machine?.remote && tab.web.file === undefined ? await window.cockpit.webStatus(tab.web.nodeId, url) : undefined;
   if (tab.dropped || tab.nav !== seen) return;
   // Chromium's names come bare (ERR_...); strip a "net::" all the same.
   const card = failureCard({ error: error.replace(/^net::/, ""), url, ...(route ? { route } : {}), pc: machine?.label ?? tab.web.nodeId });
@@ -204,8 +226,32 @@ async function failed(tab: Tab, error: string, url: string): Promise<void> {
       if (tab.contentsId !== undefined) void window.cockpit.webGrantCert(tab.contentsId, url).then(() => go(tab, url));
     }],
   };
-  showCard(tab, card.text, card.actions.map((action) => runs[action]));
+  showCard(tab, card.text, card.actions.filter((action) => action !== "external" || tab.web.file === undefined).map((action) => runs[action]));
   tab.pcDown = route === "down";
+}
+
+/** The internet file's notice, as main finds the file's Mark of the Web; hidden for any other page. */
+function paintNotice(tab: Tab): void {
+  const file = tab.web.file;
+  if (file === undefined) return void (tab.notice.hidden = true);
+  void window.cockpit.fileFromInternet(tab.web.nodeId, file).catch(() => false).then((marked) => {
+    if (tab.web.file === file) tab.notice.hidden = !marked;
+  });
+}
+
+/** A file's tab loads its file again at an address asked for anew (its PC may have been re-added, its token gone). */
+function reloadFile(tab: Tab, file: string): void {
+  void window.cockpit.fileAddress(tab.web.nodeId, file).catch(() => undefined).then((url) => {
+    if (tab.dropped) return;
+    if (!url) return fileFailed(tab, t("files.missing", { path: file }));
+    tab.lastFile = { url, file };
+    go(tab, url);
+  });
+}
+
+/** A file's tab that could not show its file: gone (404), outside its folder, too big, or its PC's link down. */
+function fileFailed(tab: Tab, text: string): void {
+  showCard(tab, text, [[t("web.retry"), () => (tab.view ? go(tab, tab.web.url) : void makeView(tab))]]);
 }
 
 /** The webview, once its PC is reachable and main has readied its partition. Attributes go on before it is attached. */
@@ -219,9 +265,19 @@ async function makeView(tab: Tab): Promise<void> {
   }
   tab.making = true;
   const route = await window.cockpit.webRoute(tab.web.nodeId).catch((error: unknown) => ({ ok: false as const, error: String(error) }));
+  // A file's address after a restart (its old token died with the app): asked for again. An unknown PC rejects.
+  const file = tab.web.file;
+  const address = file === undefined || isFileAddress(tab.web.url) ? tab.web.url
+    : await window.cockpit.fileAddress(tab.web.nodeId, file).catch(() => undefined);
   tab.making = false;
   if (tab.dropped) return;
   if (!route.ok) return showCard(tab, route.error, [[t("web.retry"), () => void makeView(tab)]]);
+  if (!address) return fileFailed(tab, t("files.missing", { path: file ?? "" }));
+  if (address !== tab.web.url) {
+    tab.web.url = address;
+    deps.changed(tab.web);
+  }
+  if (file !== undefined) tab.lastFile = { url: address, file };
   hideCard(tab);
   const view = document.createElement("webview");
   view.setAttribute("partition", route.partition);
@@ -248,14 +304,31 @@ async function makeView(tab: Tab): Promise<void> {
     tab.loading = false;
     paintButtons(tab);
   });
+  // A file's tab follows its page's links to other files under its folder. Any other address makes it a web page
+  // until it comes back (Back) to its folder's addresses, whose file is known again from the last one it showed.
+  const follow = (url: string): void => {
+    const file = tab.lastFile && fileAt(tab.lastFile.url, tab.lastFile.file, url);
+    if (file !== undefined) tab.lastFile = { url, file };
+    tab.web.file = file;
+  };
   view.addEventListener("did-navigate", (event) => {
     tab.nav++;
     hideCard(tab);
     tab.web.title = undefined;
+    follow(event.url);
     navigated(event.url);
+    paintNotice(tab);
+    // The file's address answers 404/403/413/502 with no page: Chromium shows nothing and calls it no failure.
+    // Electron sends the status with the event, but its types leave it out (checked on 43: 404 arrives as 404).
+    const code = (event as typeof event & { httpResponseCode?: number }).httpResponseCode ?? 0;
+    if (tab.web.file !== undefined && code >= 400) {
+      fileFailed(tab, code === 404 ? t("files.missing", { path: tab.web.file }) : t("web.loadFailed", { code: `HTTP ${code}` }));
+    }
   });
   view.addEventListener("did-navigate-in-page", (event) => {
-    if (event.isMainFrame) navigated(event.url);
+    if (!event.isMainFrame) return;
+    follow(event.url);
+    navigated(event.url);
   });
   view.addEventListener("page-title-updated", (event) => {
     if (!event.explicitSet) return;
@@ -297,6 +370,10 @@ export function mountWebTab(web: PaneWeb): void {
   hint.textContent = t("web.pickHint");
   hint.hidden = true;
   body.append(hint);
+  const notice = document.createElement("div");
+  notice.className = "webNotice";
+  notice.textContent = t("files.fromInternet");
+  notice.hidden = true;
   const tab: Tab = {
     id, web, bar, body, address,
     back: barButton("arrowLeft", t("web.back"), () => tab.ready && tab.view!.goBack()),
@@ -308,13 +385,15 @@ export function mountWebTab(web: PaneWeb): void {
       else tab.view.reload();
     }),
     pick: barButton("crosshair", t("web.pick"), () => pick(tab)),
-    hint, picking: false,
+    external: barButton("externalLink", t("web.external"), () => external(tab, web.url)),
+    edit: barButton("pencil", t("edit.edit"), () => deps.edit(web)),
+    notice, hint, picking: false,
     nav: 0, ready: false, loading: false, waiting: false, pcDown: false, wasLive: liveNow(web), making: false, dropped: false,
     waiters: [], lent: false, lentFrom: null,
   };
   setPicking(tab, false);
   address.addEventListener("focus", () => {
-    address.value = web.url === "about:blank" ? "" : web.url;
+    address.value = addressText(web, true, pcOf(web));
     address.select();
   });
   address.addEventListener("blur", () => paintAddress(tab));
@@ -326,18 +405,18 @@ export function mountWebTab(web: PaneWeb): void {
       tab.view?.focus();
     }
     if (event.key !== "Enter") return;
-    const typed = typedToUrl(address.value);
-    if (!typed) return;
+    const next = enterAddress(address.value, web, pcOf(web));
+    if (!next) return;
     address.blur();
-    go(tab, typed.url);
+    if (next === "file") reloadFile(tab, web.file!);
+    else go(tab, next.url);
   });
   bar.append(
     tab.back, tab.forward, tab.reload, address,
-    barButton("camera", t("web.shot"), () => shoot(tab)), tab.pick,
-    barButton("externalLink", t("web.external"), () => external(tab, web.url)),
+    barButton("camera", t("web.shot"), () => shoot(tab)), tab.pick, tab.external, tab.edit,
     barButton("code", t("web.devtools"), () => tab.ready && tab.view!.openDevTools()),
   );
-  overlay.append(bar, body);
+  overlay.append(bar, notice, body);
   // Outside its pane: a press on the toolbar focuses the pane here; one in the page, by the webview's focus.
   overlay.addEventListener("pointerdown", () => deps.focusOwner(web));
   web.overlay = overlay;

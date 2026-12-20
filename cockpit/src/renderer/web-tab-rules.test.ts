@@ -2,7 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 
 import { setLocale } from "../i18n/i18n.ts";
-import { failureCard, pickAiSession, pickedBlock } from "./web-tab-rules.ts";
+import { addressText, enterAddress, failureCard, pickAiSession, pickedBlock } from "./web-tab-rules.ts";
 
 setLocale("ko");
 
@@ -38,4 +38,28 @@ test("pickedBlock: head, html, styles, picture path", () => {
     styles: { display: "flex", color: "rgb(0, 0, 0)" } }, "/tmp/p.png"),
     "[요소] #save · http://localhost:3000/\n<button id=\"save\">저장</button>\n스타일: display: flex; color: rgb(0, 0, 0)\n/tmp/p.png");
   assert.match(pickedBlock({ selector: "a", url: "u", html: "x", truncated: true, styles: {} }), /^\[요소\] a · u\nx\n\(앞 8 KB만\)\n스타일: $/);
+});
+
+test("a file's tab shows its path in the box, focused too; a web page shows its host, focused its address", () => {
+  const file = { url: "lepons-file://0123abcd/docs/a.html", file: "C:/site/docs/a.html" };
+  assert.equal(addressText(file, false), "C:/site/docs/a.html");
+  assert.equal(addressText(file, true), "C:/site/docs/a.html");
+  assert.equal(addressText({ ...file, file: "/srv/a.html" }, true, "맥북"), "/srv/a.html · 맥북");
+  assert.equal(addressText({ url: "http://localhost:3000/x" }, false, "맥북"), "localhost:3000 · 맥북");
+  assert.equal(addressText({ url: "http://localhost:3000/x" }, true), "http://localhost:3000/x");
+  assert.equal(addressText({ url: "about:blank" }, true), "");
+});
+
+test("Enter on a file's tab: its path unchanged loads the file again; a file address is never searched for", () => {
+  const file = { url: "lepons-file://0123abcd/a%20b.html", file: "C:/site/a b.html" };
+  assert.equal(enterAddress("C:/site/a b.html", file), "file");
+  assert.equal(enterAddress(" /srv/a.html · 맥북 ", { url: file.url, file: "/srv/a.html" }, "맥북"), "file");
+  assert.equal(enterAddress("/srv/a.html", { url: file.url, file: "/srv/a.html" }, "맥북"), "file");
+  for (const typed of [file.url, "LEPONS-FILE://0123abcd/a b.html", "lepons-file:relative"]) {
+    const next = enterAddress(typed, file);
+    assert.ok(next !== "file" && next !== null && !next.url.includes("google"), typed);
+  }
+  assert.equal((enterAddress(file.url, { url: "https://example.com/" }) as { url: string }).url, file.url);
+  assert.deepEqual(enterAddress("example.com", file), { url: "http://example.com/", search: false });
+  assert.equal(enterAddress("   ", file), null);
 });

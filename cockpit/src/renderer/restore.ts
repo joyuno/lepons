@@ -13,7 +13,8 @@ import { projectOf } from "./tabs.ts";
 
 export type SavedFile = { nodeId: string; path: string; name: string };
 export type SavedChanges = { nodeId: string; repoId: string };
-export type SavedWeb = { nodeId: string; url: string };
+/** A file's web tab keeps its file, not its address: the address's token dies with the app. */
+export type SavedWeb = { nodeId: string; url: string; file?: string };
 export type SavedTab = { kind: "session"; key: string } | { kind: "file"; file: SavedFile } | { kind: "changes"; changes: SavedChanges }
   | { kind: "web"; web: SavedWeb };
 export type SavedPane =
@@ -41,6 +42,7 @@ export function layoutOf(tree: SavedPane, executors: Record<string, string>, ope
           tabs: pane.tabs.map((tab): SavedTab => tab.kind === "session" ? { kind: "session", key: tab.key }
             : tab.kind === "file" ? { kind: "file", file: { nodeId: tab.file.nodeId, path: tab.file.path, name: tab.file.name } }
             : tab.kind === "changes" ? { kind: "changes", changes: { nodeId: tab.changes.nodeId, repoId: tab.changes.repoId } }
+            : tab.web.file !== undefined ? { kind: "web", web: { nodeId: tab.web.nodeId, url: "about:blank", file: tab.web.file } }
             : { kind: "web", web: { nodeId: tab.web.nodeId, url: withoutCredentials(tab.web.url) } }) };
   const onScreen = new Set(tabKeys(tree));
   const background = open.filter((key) => !onScreen.has(key));
@@ -68,7 +70,8 @@ const isChanges = (value: unknown): value is SavedChanges =>
   isRaw(value) && typeof value.nodeId === "string" && typeof value.repoId === "string";
 // A hand-edited layout must not open javascript:, file: or data: in a tab.
 const isWeb = (value: unknown): value is SavedWeb =>
-  isRaw(value) && typeof value.nodeId === "string" && typeof value.url === "string" && (value.url === "about:blank" || hostLabel(value.url) !== "");
+  isRaw(value) && typeof value.nodeId === "string" && typeof value.url === "string" && (value.url === "about:blank" || hostLabel(value.url) !== "")
+  && (value.file === undefined || (typeof value.file === "string" && value.file !== ""));
 const isTab = (value: unknown): value is SavedTab =>
   isRaw(value) && ((value.kind === "session" && typeof value.key === "string") || (value.kind === "file" && isFile(value.file))
     || (value.kind === "changes" && isChanges(value.changes)) || (value.kind === "web" && isWeb(value.web)));
@@ -144,7 +147,7 @@ export function restorable(
       // only dropped; restoring it means teaching findByKey a folderless key.
       if (!here && !(tab.kind === "session" && nodeExists(tab.key)))
         drop(tab.kind === "session" ? tab.key : tab.kind === "file" ? tab.file.path
-          : tab.kind === "changes" ? sessionKey(tab.changes.nodeId, tab.changes.repoId) : hostLabel(tab.web.url) || tab.web.url);
+          : tab.kind === "changes" ? sessionKey(tab.changes.nodeId, tab.changes.repoId) : tab.web.file ?? (hostLabel(tab.web.url) || tab.web.url));
       return here;
     });
     // ponytail: a dropped tab before the shown one shifts what is shown; clamped, not tracked.

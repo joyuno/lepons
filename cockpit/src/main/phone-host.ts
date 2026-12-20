@@ -59,6 +59,8 @@ export interface PhoneHostDeps {
   /** When a whole line (or one named key) last went in: a phone input leaves no draft on the prompt line. */
   lineSentAt: Map<string, number>;
   readTokenStats: PhoneDeps["tokenStats"];
+  /** The phone app came to the front (its first stream opened). */
+  phoneCameToFront?(): void;
   workflowOf(nodeId: string, repoId: string, full?: boolean, before?: number, bot?: string): Promise<SessionWorkflowResult>;
   accountsOf(node: NodeConfig): ReturnType<typeof agentAccounts>;
   machineOf(node: NodeConfig): Machine;
@@ -859,6 +861,7 @@ export function startPhoneHost(deps: PhoneHostDeps): PhoneHost {
       const written = await machineOf(node).create(path, bytes).catch(() => ({ ok: false as const }));
       return written.ok ? path : undefined;
     },
+    ...(deps.phoneCameToFront ? { streamOpened: deps.phoneCameToFront } : {}),
     signedIn: (count) => {
       phoneCount = count;
       sendPhoneView();

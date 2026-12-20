@@ -1,6 +1,7 @@
 // What a guest page in a pane's <webview> may do. Pure rules; index.ts wires them to Electron.
 import { basename, extname, join } from "node:path";
 
+import { FILE_SCHEME } from "../shared/file-address.ts";
 import { isDevAddress, withoutCredentials } from "../shared/web-url.ts";
 
 const isWeb = (url: string): boolean => {
@@ -12,6 +13,9 @@ const isWeb = (url: string): boolean => {
   }
 };
 
+// A file Lepons serves (main/file-address.ts): only its own token's root is readable through it.
+const isFileAddress = (url: string): boolean => new RegExp(`^${FILE_SCHEME}://`, "i").test(url);
+
 const hostOf = (url: string): string | undefined => {
   try {
     return new URL(url).hostname;
@@ -20,10 +24,10 @@ const hostOf = (url: string): string | undefined => {
   }
 };
 
-// will-attach-webview: only the main window, only into one of the app's partitions, only a web page.
+// will-attach-webview: only the main window, only into one of the app's partitions, only a web page or a Lepons file.
 export function admitAttach(i: { fromMainWindow: boolean; partition: unknown; src: unknown; knownPartition(p: string): boolean }): boolean {
   return i.fromMainWindow && typeof i.partition === "string" && i.knownPartition(i.partition)
-    && typeof i.src === "string" && (i.src === "about:blank" || isWeb(i.src));
+    && typeof i.src === "string" && (i.src === "about:blank" || isWeb(i.src) || isFileAddress(i.src));
 }
 
 // The guest never reaches Node, a preload or Lepons' IPC, whatever the page markup asked for.
@@ -36,7 +40,7 @@ export function hardenGuestPrefs(prefs: Record<string, unknown>): void {
 }
 
 export function allowNavigate(url: string): boolean {
-  return isWeb(url);
+  return isWeb(url) || isFileAddress(url);
 }
 
 // A window the page opens becomes a new tab in the same pane, if it is a web page. Normalised, no user:pass@.

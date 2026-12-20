@@ -28,7 +28,8 @@ export interface ChangesView { element: HTMLElement; shown(dial?: boolean): void
 /** A folder's changes tab; its overlay lives outside the pane tree like a file's. The checks live in `view`, never saved. */
 export interface PaneChanges { nodeId: string; repoId: string; overlay?: HTMLElement; view?: ChangesView }
 /** A web page in a tab. `nodeId` (whose network it browses) never changes; `title` and `overlay` are runtime only, never saved. */
-export interface PaneWeb { nodeId: string; url: string; title?: string; overlay?: HTMLElement }
+/** `file`: the path on `nodeId` a file's web tab shows; its `lepons-file:` address is asked for again after a restart. */
+export interface PaneWeb { nodeId: string; url: string; file?: string; title?: string; overlay?: HTMLElement }
 export type PaneTab = { kind: "session"; key: string } | { kind: "file"; file: PaneFile } | { kind: "changes"; changes: PaneChanges }
   | { kind: "web"; web: PaneWeb };
 /** One project's pane: `project` is null exactly when it has no tabs. `grid`: the root of a picked 1×1 grid (see PaneSplit). */

@@ -1,4 +1,4 @@
-# The phone app's Android APK and App Bundle, built unsigned-for-store here and signed on the owner's PC:
+# The phone app's Android App Bundle for Google Play, built unsigned-for-store here and signed on the owner's PC:
 # a long-path limit stops the native build on Windows, and the signing key does not leave that PC.
 # Run by hand with the version code to use: it must be above the last one given out.
 name: Mobile Android build
@@ -52,12 +52,10 @@ jobs:
 
       - name: Build
         working-directory: mobile/android
-        run: ./gradlew assembleRelease bundleRelease --no-daemon
+        run: ./gradlew bundleRelease --no-daemon
 
       - uses: actions/upload-artifact@v4
         with:
           name: android-build
           retention-days: 7
-          path: |
-            mobile/android/app/build/outputs/apk/release/app-release.apk
-            mobile/android/app/build/outputs/bundle/release/app-release.aab
+          path: mobile/android/app/build/outputs/bundle/release/app-release.aab

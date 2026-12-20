@@ -199,6 +199,10 @@ export const savePushOff = (off: boolean) => (off ? set("pushOff", "1") : del("p
 export const loadDoneOff = async () => (await get("doneOff")) === "1";
 export const saveDoneOff = (off: boolean) => (off ? set("doneOff", "1") : del("doneOff"));
 
+/** The store version the user said 나중에 to (iPhone: x.y.z, Android: Play's version code); a later one asks again. */
+export const loadDeclinedUpdate = async () => (await get("declinedUpdate")) || undefined;
+export const saveDeclinedUpdate = (version: string) => set("declinedUpdate", version);
+
 /** The session screen's terminal text size; medium unless picked. */
 export type TermSize = "small" | "medium" | "large";
 export const loadTermSize = async (): Promise<TermSize> => {

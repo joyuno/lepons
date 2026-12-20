@@ -126,6 +126,8 @@ export interface PhoneDeps {
   upload(key: string, name: string, bytes: Buffer): Promise<string | undefined>;
   /** How many phones are signed in, after any change to it. */
   signedIn(count: number): void;
+  /** A stream opened while none was: the phone app just came to the front. */
+  streamOpened?(): void;
   /** The paired phone's Expo push token, already checked; undefined forgets it. `done`: the all-done push is wanted. `holds`: it answers held cards. */
   pushToken(token: string | undefined, done: boolean, holds: boolean): void;
   /** The bots made on this PC and what its scheduler is doing for each (main/bot-scheduler.ts). */
@@ -846,9 +848,11 @@ export function createPhoneApi(deps: PhoneDeps, auth: PhoneAuth, now: () => numb
       // stolen sign-in cannot hold the PC's sockets open by the hundred.
       const mine = [...streams].filter((open) => open.token === token);
       for (const old of mine.slice(0, Math.max(0, mine.length - 4))) end(old);
+      const cameToFront = deps.streamOpened !== undefined && ![...streams].some((open) => auth.check(open.token, now()));
       const current = state();
       const stream: Stream = { sink, token: token!, sentState: JSON.stringify(current), ...(key === undefined ? {} : { key }), ...(live && key !== undefined ? { live: { pending: "", beatAt: 0 } } : {}) };
       streams.add(stream);
+      if (cameToFront) deps.streamOpened!();
       return {
         stop: () => drop(stream),
         first: [["state", current] satisfies PhoneEvent, ...(key === undefined ? [] : [["screen", screenTail(deps.screen(key) ?? { data: "", cols: 80, rows: 24 })] satisfies PhoneEvent])],

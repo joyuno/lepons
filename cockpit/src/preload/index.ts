@@ -110,6 +110,7 @@ const api: CockpitApi = {
     ipcRenderer.invoke(channels.restartSession, nodeId, repoId, cols, rows, executor, resume, bypass, terminal, firstPrompt, bot, model),
   writeSession: (key: string, data: string) => ipcRenderer.send(channels.writeSession, key, data),
   lineSent: (key: string) => ipcRenderer.send(channels.lineSent, key),
+  claudeLine: (key: string) => ipcRenderer.send(channels.claudeLine, key),
   resizeSession: (key: string, cols: number, rows: number) =>
     ipcRenderer.send(channels.resizeSession, key, cols, rows),
   tmuxScroll: (key: string, to?: number, find?: { text: string; up: boolean }) => ipcRenderer.invoke(channels.tmuxScroll, key, to, find),
@@ -225,6 +226,8 @@ const api: CockpitApi = {
   gitCreateBranch: (nodeId: string, repoId: string, name: string) => ipcRenderer.invoke(channels.gitCreateBranch, nodeId, repoId, name),
   gitDeleteBranch: (nodeId: string, repoId: string, branch: string) => ipcRenderer.invoke(channels.gitDeleteBranch, nodeId, repoId, branch),
   webRoute: (nodeId: string) => ipcRenderer.invoke(channels.webRoute, nodeId),
+  fileAddress: (nodeId: string, path: string) => ipcRenderer.invoke(channels.fileAddress, nodeId, path),
+  fileFromInternet: (nodeId: string, path: string) => ipcRenderer.invoke(channels.fileFromInternet, nodeId, path),
   webStatus: (nodeId: string, url: string) => ipcRenderer.invoke(channels.webStatus, nodeId, url),
   webGrantCert: (contentsId: number, url: string) => ipcRenderer.invoke(channels.webGrantCert, contentsId, url),
   webCapture: (contentsId: number) => ipcRenderer.invoke(channels.webCapture, contentsId),
@@ -287,8 +290,8 @@ const api: CockpitApi = {
   prepareDragOut: (nodeId: string, path: string): Promise<boolean> => ipcRenderer.invoke(channels.prepareDragOut, nodeId, path),
   startDragOut: (): void => ipcRenderer.send(channels.startDragOut),
   clipboardFiles: (): Promise<string[]> => ipcRenderer.invoke(channels.clipboardFiles),
-  locateFile: (nodeId: string, path: string, root: string, folder?: boolean): Promise<{ ok: true; path: string; folder?: true } | { ok: false; error: string }> =>
-    ipcRenderer.invoke(channels.locateFile, nodeId, path, root, folder),
+  locateFile: (nodeId: string, path: string, root: string, folder?: boolean, anySize?: boolean): Promise<{ ok: true; path: string; folder?: true } | { ok: false; error: string }> =>
+    ipcRenderer.invoke(channels.locateFile, nodeId, path, root, folder, anySize),
   openFolder: (nodeId: string, path: string): Promise<string | undefined> => ipcRenderer.invoke(channels.openFolder, nodeId, path),
   /** Where a file dropped from Explorer or Finder is on this PC, slashes forward. */
   pathForFile: (file: File): string => webUtils.getPathForFile(file).replace(/\\/g, "/"),
@@ -300,6 +303,7 @@ const api: CockpitApi = {
     ipcRenderer.invoke(channels.saveEdited, nodeId, path, edit, force),
   readText: (nodeId: string, path: string) => ipcRenderer.invoke(channels.readText, nodeId, path),
   readBinary: (nodeId: string, path: string) => ipcRenderer.invoke(channels.readBinary, nodeId, path),
+  openInApp: (nodeId: string, path: string) => ipcRenderer.invoke(channels.openInApp, nodeId, path),
   chatImage: (nodeId: string, repoId: string, path: string) => ipcRenderer.invoke(channels.chatImage, nodeId, repoId, path),
   chatPhoto: (nodeId: string, repoId: string, bot: string | undefined, name: string) => ipcRenderer.invoke(channels.chatPhoto, nodeId, repoId, bot, name),
   chatCommands: (nodeId: string, repoId: string, agent: AgentKind, own: boolean) => ipcRenderer.invoke(channels.chatCommands, nodeId, repoId, agent, own),
@@ -415,7 +419,7 @@ const api: CockpitApi = {
   },
   outsideResumed: (sessionId: string): Promise<boolean> => ipcRenderer.invoke(channels.outsideResumed, sessionId),
   onOutsideMoved: (handler) => {
-    ipcRenderer.on(channels.outsideMoved, (_event, nodeId: string, repoId: string, sessionId: string, nodes: NodeConfig[]) => handler(nodeId, repoId, sessionId, nodes));
+    ipcRenderer.on(channels.outsideMoved, (_event, nodeId: string, repoId: string, sessionId: string | null, nodes: NodeConfig[], how: "outside" | "tab" | "tabBusy", tabKey?: string) => handler(nodeId, repoId, sessionId, nodes, how, tabKey));
   },
   onPhoneOpen: (handler) => {
     ipcRenderer.on(channels.phoneOpen, (_event, nodeId: string, repoId: string) => handler(nodeId, repoId));

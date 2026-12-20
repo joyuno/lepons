@@ -10,6 +10,7 @@ import { basename, dirname, join } from "node:path";
 
 import { connect, type ConnectOptions } from "../ssh/connect.ts";
 import { forwardKeepalive } from "../ssh/tunnel.ts";
+import { FILE_SCHEME } from "../shared/file-address.ts";
 import { channels, localNodeId, machineLabel, type NodeConfig, type PickedElement } from "../shared/ipc.ts";
 import { partitionFor, withoutCredentials, type RouteFailure } from "../shared/web-url.ts";
 import { t } from "../i18n/i18n.ts";
@@ -134,6 +135,8 @@ export function registerPaneBrowser(deps: {
   ensureKeyReady(node: SshNode): Promise<{ ok: true } | { ok: false; reason: string }>;
   sshOptions(node: SshNode): ConnectOptions;
   zoom(kind: "zoomIn" | "zoomOut" | "zoomReset"): void;
+  /** Answers a `lepons-file://` request (main/file-address.ts). */
+  fileRequest(request: Request): Promise<Response>;
 }): PaneBrowser {
   const mac = process.platform === "darwin";
   // A partition is here only once it is safe to load in: a remote one only after its proxy is in place, so a
@@ -163,6 +166,7 @@ export function registerPaneBrowser(deps: {
   const hookSession = (s: Session) => {
     if (hooked.has(s)) return;
     hooked.add(s);
+    s.protocol.handle(FILE_SCHEME, deps.fileRequest);
     s.setPermissionRequestHandler((_wc, permission, callback) => callback(allowPermission(permission)));
     s.setPermissionCheckHandler((_wc, permission) => allowPermission(permission));
     s.on("will-download", (event, item, wc) => {

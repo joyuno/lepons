@@ -906,6 +906,8 @@ export interface CockpitApi {
   writeSession(key: string, data: string): void;
   /** Right after the chat composer's line and its Enter: what was typed last leaves no draft on the prompt line (bot-scheduler). */
   lineSent(key: string): void;
+  /** A line that runs `claude` was just entered in this local terminal tab: main looks for its session shortly after (nothing polls). */
+  claudeLine(key: string): void;
   resizeSession(key: string, cols: number, rows: number): void;
   /**
    * A remote tmux session's scrolling, which lives in tmux rather than in the terminal: where its view is, after
@@ -1109,6 +1111,10 @@ export interface CockpitApi {
   gitDeleteBranch(nodeId: string, repoId: string, branch: string): Promise<GitDone>;
   /** Readies the PC's web partition (a remote PC's behind its SOCKS proxy); a webview may use it only after ok. */
   webRoute(nodeId: string): Promise<{ ok: true; partition: string } | { ok: false; error: string }>;
+  /** A `lepons-file://` address for a file on a PC: a web tab loads it with the page's own relative files. Undefined for a bad request. */
+  fileAddress(nodeId: string, path: string): Promise<string | undefined>;
+  /** Whether a file on this PC came from the internet (its Mark of the Web): its web tab says so. False for another PC's. */
+  fileFromInternet(nodeId: string, path: string): Promise<boolean>;
   /** Why the remote PC's link failed `url`, when that is why its load failed. */
   webStatus(nodeId: string, url: string): Promise<RouteFailure | undefined>;
   /** "그래도 열기": that guest may load that host with the certificate it was just refused. False if not allowed. */
@@ -1170,7 +1176,8 @@ export interface CockpitApi {
   /** The OS drag of what `prepareDragOut` made ready; only while the mouse button is still down. */
   startDragOut(): void;
   /** A printed path checked before it opens: the file or folder there, or why not (missing, too big). `folder`: it looked like one, for the message. */
-  locateFile(nodeId: string, path: string, root: string, folder?: boolean): Promise<{ ok: true; path: string; folder?: true } | { ok: false; error: string }>;
+  /** `anySize`: a file a web tab shows, so not held to the 10MB a preview takes. */
+  locateFile(nodeId: string, path: string, root: string, folder?: boolean, anySize?: boolean): Promise<{ ok: true; path: string; folder?: true } | { ok: false; error: string }>;
   /** A folder on this PC in Explorer or Finder; why not, when it could not be. Never another PC's. */
   openFolder(nodeId: string, path: string): Promise<string | undefined>;
   /** Files copied in Explorer, this PC's paths; none on a Mac. */
@@ -1192,7 +1199,10 @@ export interface CockpitApi {
    */
   readText(nodeId: string, path: string): Promise<{ ok: true; text: string } | { ok: false; error: string }>;
   /** Same as `readText`, base64 instead of decoded, for images and PDFs. */
-  readBinary(nodeId: string, path: string): Promise<{ ok: true; base64: string } | { ok: false; error: string }>;
+  /** `tooBig` when the file is there but over the 10MB a preview takes. */
+  readBinary(nodeId: string, path: string): Promise<{ ok: true; base64: string } | { ok: false; error: string; tooBig?: true }>;
+  /** Opens a file in this PC's own program for it (another PC's as a copy here); why not, when it could not be. */
+  openInApp(nodeId: string, path: string): Promise<string | undefined>;
   /** A picture an AI's answer names, read only as chatImagePath allows (a drive path, or inside the session's folder). */
   chatImage(nodeId: string, repoId: string, path: string): Promise<{ ok: true; base64: string } | { ok: false; error: string }>;
   /** A prompt's picture by the name a read gave it (WorkflowItem prompt `images`), as a data URL; undefined once main no longer holds it. */
@@ -1350,7 +1360,7 @@ export interface CockpitApi {
   onPhoneReconnect(handler: (nodeId: string) => void): void;
   /** A phone opened the terminal tab of a folder whose plain terminal is not open. */
   /** A Claude from a terminal was ended there and its folder added: open it in a pane, going on with that conversation. */
-  onOutsideMoved(handler: (nodeId: string, repoId: string, sessionId: string, nodes: NodeConfig[]) => void): void;
+  onOutsideMoved(handler: (nodeId: string, repoId: string, sessionId: string | null, nodes: NodeConfig[], how: "outside" | "tab" | "tabBusy", tabKey?: string) => void): void;
   /** Whether a Claude under that conversation id runs on this PC now, asked for up to a minute. */
   outsideResumed(sessionId: string): Promise<boolean>;
   /** The phone asked for a closed folder's AI to be opened (POST /api/open). */
@@ -1521,6 +1531,7 @@ export const channels = {
   writeSession: "session:write",
   resizeSession: "session:resize",
   lineSent: "session:line-sent",
+  claudeLine: "claude:line",
   tmuxScroll: "session:tmux-scroll",
   stopSession: "session:stop",
   data: "session:data",
@@ -1656,6 +1667,7 @@ export const channels = {
   saveEdited: "files:save-edited",
   readText: "files:read-text",
   readBinary: "files:read-binary",
+  openInApp: "files:open-in-app",
   chatImage: "files:chat-image",
   chatPhoto: "workflow:chat-photo",
   chatCommands: "chat:commands",
@@ -1693,6 +1705,8 @@ export const channels = {
   relayAction: "phone:relay",
   webRoute: "web:route",
   webStatus: "web:status",
+  fileAddress: "files:address",
+  fileFromInternet: "files:from-internet",
   webGrantCert: "web:grant-cert",
   webCapture: "web:capture",
   webPick: "web:pick",

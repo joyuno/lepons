@@ -2,15 +2,16 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 
-import { endGently, mayMove, PROCESS_TABLE_WINDOWS, processTable, QUIET_MS, QUIET_PHONE_MS, seenFromAgents, shellUnder, startedFrom, toMove, underLepons, type SeenClaude } from "./outside-claude.ts";
+import { atStartToMove, carriedFlags, commandWords, endGently, PROCESS_TABLE_WINDOWS, processTable, seenFromAgents, START_QUIET_MS, shellUnder, startedFrom, tabFollowUp, tabResume, tabToMove, terminalTabOf, underLepons, type SeenClaude } from "./outside-claude.ts";
+import { mentionsClaude } from "../shared/claude-line.ts";
 
 const ID = "0f0e0d0c-0b0a-4909-8807-060504030201";
 const OTHER = "11111111-2222-4333-8444-555555555555";
 const NOW = 1_800_000_000_000;
 const seen = (o: Partial<SeenClaude> = {}): SeenClaude =>
-  ({ pid: 42, sessionId: ID, cwd: "C:\\Users\\me\\work", status: "idle", startedAt: NOW - 3_600_000, entrypoint: "cli", lastWrite: NOW - QUIET_MS, ...o });
-const ctx = (o: Partial<Parameters<typeof toMove>[1]> = {}) =>
-  ({ known: new Set<string>(), openFolders: [] as string[], settled: new Set<string>(), idleBefore: new Set([ID]), phoneInFront: false, pcIdleMs: 11 * 60_000, now: NOW, ...o });
+  ({ pid: 42, sessionId: ID, cwd: "C:\\Users\\me\\work", status: "idle", startedAt: NOW - 3_600_000, entrypoint: "cli", lastWrite: NOW - START_QUIET_MS, ...o });
+const ctx = (o: Partial<Parameters<typeof atStartToMove>[1]> = {}) =>
+  ({ known: new Set<string>(), openFolders: [] as string[], idleBefore: new Set([ID]), now: NOW, ...o });
 
 test("agents --json, as the CLI prints it (indented): live interactive rows with a pid; background rows, noise and broken JSON give nothing", () => {
   const json = JSON.stringify([
@@ -24,27 +25,33 @@ test("agents --json, as the CLI prints it (indented): live interactive rows with
   assert.deepEqual(seenFromAgents(""), []);
 });
 
-test("a terminal Claude left alone for 10 minutes, in no folder Lepons has open, is moved", () => {
-  assert.deepEqual(toMove([seen()], ctx()), [seen()]);
+test("at start: idle at both looks and a conversation unwritten for 60 s is moved; 59 s is not", () => {
+  assert.deepEqual(atStartToMove([seen()], ctx()), [seen()]);
+  assert.deepEqual(atStartToMove([seen({ lastWrite: NOW - START_QUIET_MS + 1000 })], ctx()), []);
 });
 
-test("an answer written a second ago, or a few minutes ago, is not left yet: the person may be reading or typing", () => {
-  assert.deepEqual(toMove([seen({ lastWrite: NOW - 1000 })], ctx()), []);
-  assert.deepEqual(toMove([seen({ lastWrite: NOW - QUIET_MS + 1000 })], ctx()), []);
+test("at start: not idle at the first look, working, a bad id, no conversation yet, or just started is left", () => {
+  assert.deepEqual(atStartToMove([seen()], ctx({ idleBefore: new Set() })), []);
+  assert.deepEqual(atStartToMove([seen({ status: "busy" })], ctx()), []);
+  assert.deepEqual(atStartToMove([seen({ sessionId: "not-an-id" })], ctx()), []);
+  assert.deepEqual(atStartToMove([seen({ lastWrite: undefined })], ctx()), []);
+  assert.deepEqual(atStartToMove([seen({ startedAt: NOW - 5_000 })], ctx()), []);
 });
 
-test("with the phone app open in front, 20 s of quiet is enough; less is not", () => {
-  assert.deepEqual(toMove([seen({ lastWrite: NOW - QUIET_PHONE_MS })], ctx({ phoneInFront: true })).length, 1);
-  assert.deepEqual(toMove([seen({ lastWrite: NOW - QUIET_PHONE_MS + 1000 })], ctx({ phoneInFront: true })), []);
-  assert.deepEqual(toMove([seen({ lastWrite: NOW - QUIET_PHONE_MS })], ctx({ phoneInFront: false })), []);
+test("at start: only the CLI's own interactive run: -p (sdk-cli), IDE, SDK, or an entrypoint not read are skipped", () => {
+  for (const entrypoint of ["sdk-cli", "sdk-ts", "claude-vscode", undefined]) assert.deepEqual(atStartToMove([seen({ entrypoint })], ctx()), [], String(entrypoint));
 });
 
-test("someone using this PC holds it off: typing at the PC with the phone in front no, 25 s untouched with the phone yes, 11 min untouched yes", () => {
-  const quiet = seen({ lastWrite: NOW - QUIET_PHONE_MS });
-  assert.deepEqual(toMove([quiet], ctx({ phoneInFront: true, pcIdleMs: 2000 })), []);
-  assert.deepEqual(toMove([quiet], ctx({ phoneInFront: true, pcIdleMs: 25_000 })).length, 1);
-  assert.deepEqual(toMove([seen()], ctx({ pcIdleMs: 11 * 60_000 })).length, 1);
-  assert.deepEqual(toMove([seen()], ctx({ pcIdleMs: 9 * 60_000 })), []);
+test("at start: Lepons' own, its open folders (and under them, any case on Windows) are left alone", () => {
+  assert.deepEqual(atStartToMove([seen()], ctx({ known: new Set([ID]) })), []);
+  assert.deepEqual(atStartToMove([seen()], ctx({ openFolders: ["c:/users/ME/work"] })), []);
+  assert.deepEqual(atStartToMove([seen({ cwd: "C:\\Users\\me\\work\\sub" })], ctx({ openFolders: ["C:/Users/me/work"] })), []);
+  assert.deepEqual(atStartToMove([seen({ cwd: "/home/me/workshop" })], ctx({ openFolders: ["/home/me/work"] })).length, 1);
+});
+
+test("a line that runs claude: the word as a command, also after a separator, npx, .cmd or .exe; not part of another word", () => {
+  for (const line of ["claude", "  claude -c", "npx claude", "cd x && claude", "claude.cmd", "claude mcp add foo", "a;claude", "(claude", "C:\\work>claude --resume", "PS C:\\work> claude"]) assert.equal(mentionsClaude(line), true, line);
+  for (const line of ["claudette", "echo myclaude", "ls", "", "cd claude-code"]) assert.equal(mentionsClaude(line), false, line);
 });
 
 test("a shell under it (background Bash) holds it off; cmd.exe (MCP servers' wrapper) and other children do not", () => {
@@ -53,30 +60,6 @@ test("a shell under it (background Bash) holds it off; cmd.exe (MCP servers' wra
   assert.equal(shellUnder(50, procs), true);
   assert.equal(shellUnder(60, procs), true);
   assert.equal(shellUnder(70, procs), true);
-});
-
-test("Lepons' own, its open folders (and under them, any case on Windows) and remembered ids are left alone", () => {
-  assert.deepEqual(toMove([seen()], ctx({ known: new Set([ID]) })), []);
-  assert.deepEqual(toMove([seen()], ctx({ settled: new Set([ID]) })), []);
-  assert.deepEqual(toMove([seen()], ctx({ openFolders: ["c:/users/ME/work"] })), []);
-  assert.deepEqual(toMove([seen({ cwd: "C:\\Users\\me\\work\\sub" })], ctx({ openFolders: ["C:/Users/me/work"] })), []);
-  assert.deepEqual(toMove([seen({ cwd: "/home/me/workshop" })], ctx({ openFolders: ["/home/me/work"] })).length, 1);
-});
-
-test("only the CLI's own interactive run: -p (sdk-cli), IDE, SDK, or an entrypoint not read are skipped", () => {
-  for (const entrypoint of ["sdk-cli", "sdk-ts", "claude-vscode", undefined]) assert.deepEqual(toMove([seen({ entrypoint })], ctx()), [], String(entrypoint));
-});
-
-test("only when idle now and at the look before; working, asking (a background task's dialog too) or just started is waited for", () => {
-  assert.deepEqual(toMove([seen({ status: "busy" })], ctx()), []);
-  assert.deepEqual(toMove([seen({ status: "waiting" })], ctx()), []);
-  assert.deepEqual(toMove([seen()], ctx({ idleBefore: new Set() })), []);
-  assert.deepEqual(toMove([seen({ startedAt: NOW - 5_000 })], ctx()), []);
-});
-
-test("no conversation written yet (nothing to resume), or a bad id, waits", () => {
-  assert.deepEqual(toMove([seen({ lastWrite: undefined })], ctx()), []);
-  assert.deepEqual(toMove([seen({ sessionId: "not-an-id" })], ctx()), []);
 });
 
 const table = processTable([
@@ -128,17 +111,39 @@ test("anything else is other: Lepons, an orchestrator above the shells (claude.c
   assert.equal(startedFrom(42, new Map(), new Set()), undefined);
 });
 
-test("moved: from a terminal always; from an IDE only with the phone app in front; else never", () => {
-  assert.equal(mayMove("terminal", false), true);
-  assert.equal(mayMove("ide", false), false);
-  assert.equal(mayMove("ide", true), true);
-  for (const from of ["other", undefined] as const) for (const phone of [false, true]) assert.equal(mayMove(from, phone), false);
-  // The cases asked for, end to end.
-  assert.equal(mayMove(startedFrom(150, table, new Set()), true), false, "claude.cmd under an orchestrator");
-  assert.equal(mayMove(startedFrom(170, table, new Set()), false), true, "nested shells under a terminal");
-  assert.equal(mayMove(startedFrom(180, table, new Set()), false), false, "VS Code without the phone");
-  assert.equal(mayMove(startedFrom(180, table, new Set()), true), true, "VS Code with the phone in front");
-  assert.equal(mayMove(startedFrom(200, table, new Set()), false), true, "explorer > cmd > claude");
+test("a claude typed in a Lepons terminal tab: the tab of the first ancestor that is a tab's shell; none under another terminal, missing, or in a loop", () => {
+  const procs = processTable(["30 20 claude.exe", "20 10 cmd.exe", "10 1 pwsh.exe", "50 49 claude.exe", "49 1 WindowsTerminal.exe", "7 8 x", "8 7 y"].join("\n"));
+  const tabs = new Map([[10, "n::r::terminal"]]);
+  assert.equal(terminalTabOf(30, procs, tabs), "n::r::terminal");
+  assert.equal(terminalTabOf(50, procs, tabs), undefined);
+  assert.equal(terminalTabOf(99, procs, tabs), undefined);
+  assert.equal(terminalTabOf(7, procs, new Map([[99, "t"]])), undefined);
+  assert.equal(terminalTabOf(10, procs, tabs), undefined, "the claude is never the shell itself");
+});
+
+test("a tab's claude: never when not typed or not a conversation; waits while working, a line is pending, the person just typed, or it was not idle before; else now", () => {
+  const typedAt = NOW - 60_000;
+  const go = (o: Partial<SeenClaude>, typed: Parameters<typeof tabToMove>[1], idleBefore = new Set([ID])) => tabToMove(seen(o), typed, { idleBefore, now: NOW });
+  assert.equal(go({ entrypoint: "sdk-cli" }, {}), "never");
+  assert.equal(go({ sessionId: "not-an-id" }, {}), "never");
+  assert.equal(go({ status: "busy" }, {}), "wait");
+  assert.equal(go({}, { lastInputAt: seen().startedAt - 1 }, new Set()), "now");
+  assert.equal(go({}, {}, new Set()), "now");
+  assert.equal(go({}, { lastInputAt: typedAt, lastEnterAt: typedAt - 1000 }), "wait");
+  assert.equal(go({}, { lastInputAt: NOW - 1000, lastEnterAt: NOW - 1000 }), "wait");
+  assert.equal(go({}, { lastInputAt: NOW - 5000, lastEnterAt: NOW - 5000 }, new Set()), "wait");
+  assert.equal(go({}, { lastInputAt: NOW - 5000, lastEnterAt: NOW - 5000 }), "now");
+});
+
+test("a follow-up look is due only for an idle claude with no line half-typed", () => {
+  assert.equal(tabFollowUp(seen(), { lastInputAt: NOW - 1000, lastEnterAt: NOW - 1000 }), true);
+  assert.equal(tabFollowUp(seen(), { lastInputAt: NOW - 1000, lastEnterAt: NOW - 5000 }), false);
+  assert.equal(tabFollowUp(seen({ status: "busy" }), { lastInputAt: 1, lastEnterAt: 1 }), false);
+});
+
+test("a tab's claude resumes its conversation only once one is written", () => {
+  assert.equal(tabResume(seen()), ID);
+  assert.equal(tabResume(seen({ lastWrite: undefined })), undefined);
 });
 
 test("this PC's process table on Windows reads as a table", { skip: process.platform !== "win32" }, () => {
@@ -203,4 +208,32 @@ test("ending: one already gone by itself needs no signal", async () => {
   run.deps.alive = async () => false;
   assert.equal(await endGently(seen(), false, run.deps), "exited");
   assert.deepEqual(run.sent, []);
+});
+
+test("a claude's command line as words: Windows' quotes group and an escaped quote stays; spaces between words go", () => {
+  assert.deepEqual(commandWords('claude  --model opus --add-dir "C:\\My Work" --append-system-prompt "say \\"hi\\"" --tools ""'),
+    ["claude", "--model", "opus", "--add-dir", "C:\\My Work", "--append-system-prompt", 'say "hi"', "--tools", ""]);
+  assert.deepEqual(commandWords('"C:\\Program Files\\nodejs\\node.exe" "C:\\npm\\node_modules\\@anthropic-ai\\claude-code\\cli.js" -c'),
+    ["C:\\Program Files\\nodejs\\node.exe", "C:\\npm\\node_modules\\@anthropic-ai\\claude-code\\cli.js", "-c"]);
+  // A folder ending in a backslash, as PowerShell 7.3+ passes it (two before the quote are one): what follows is not swallowed.
+  assert.deepEqual(commandWords('claude --add-dir "C:\\My Work\\\\" --dangerously-skip-permissions'), ["claude", "--add-dir", "C:\\My Work\\", "--dangerously-skip-permissions"]);
+  // Three before a quote: one backslash and a quote, inside the word.
+  assert.deepEqual(commandWords('a\\\\\\"b c'), ['a\\"b', "c"]);
+});
+
+test("what a moved claude keeps: its permissions, model, effort, tools and folders; not its conversation, name, --settings or prompt", () => {
+  const words = commandWords('claude --resume 0f0e0d0c-0b0a-4909-8807-060504030201 --permission-mode plan --model=opus --effort low -n mine ' +
+    '--settings s.json --add-dir a b --allowedTools "Bash(git *)" Edit --verbose --dangerously-skip-permissions "fix the bug"');
+  assert.deepEqual(carriedFlags(words), {
+    flags: ["--permission-mode", "plan", "--model", "opus", "--effort", "low", "--add-dir", "a", "b", "--allowedTools", "Bash(git *)", "Edit", "--verbose"],
+    bypass: true,
+  });
+  // Plain claude, -c, the picker: nothing to keep, and no bypass.
+  assert.deepEqual(carriedFlags(["claude"]), { flags: [], bypass: false });
+  assert.deepEqual(carriedFlags(commandWords("claude.exe -c --fork-session")), { flags: [], bypass: false });
+  assert.deepEqual(carriedFlags(commandWords('"node" "C:\\x\\cli.js" --resume --model sonnet')), { flags: ["--model", "sonnet"], bypass: false });
+  // An option with no value, or one cmd.exe would expand, is dropped; an empty --tools is kept.
+  assert.deepEqual(carriedFlags(commandWords('claude --model --verbose --append-system-prompt "100%" --tools ""')), { flags: ["--verbose", "--tools", ""], bypass: false });
+  // Not a claude's line.
+  assert.equal(carriedFlags(["node", "server.js", "--model", "x"]), undefined);
 });

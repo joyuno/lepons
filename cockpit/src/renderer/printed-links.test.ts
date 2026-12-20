@@ -8,6 +8,7 @@ import { localPath } from "../shared/image-path.ts";
 import { fileLinkPath, resolvePath } from "../shared/term-paths.ts";
 import { projectOf } from "../shared/ipc.ts";
 import { isDevAddress, withoutCredentials } from "../shared/web-url.ts";
+import { fileKind, webTabKinds } from "./file-view.ts";
 
 // Exercise the shared terminal/chat routing without launching the desktop app.
 const source = readFileSync(new URL("./main.ts", import.meta.url), "utf8");
@@ -23,7 +24,7 @@ function harness(kind: "local" | "ssh", actual: "file" | "folder") {
   const node = { id: "pc", kind, windows: kind === "ssh", home: "C:/Users/admin", repos: [repo] };
   const calls: unknown[][] = [];
   const { openPrinted, openPrintedUrl } = runInNewContext(routing + "\n({ openPrinted, openPrintedUrl })", {
-    findByKey: () => ({ node, repo }), navigator: { platform: "Win32" }, localPath, fileLinkPath, resolvePath, isDevAddress, projectOf,
+    findByKey: () => ({ node, repo }), fileKind, webTabKinds, navigator: { platform: "Win32" }, localPath, fileLinkPath, resolvePath, isDevAddress, projectOf,
     openWebTab: (project: string, url: string) => calls.push(["pane", project, url]),
     sessionForwards: new Map(), renderPanes: () => {}, withoutCredentials, t: (id: string) => id,
     workspace: {
@@ -31,8 +32,8 @@ function harness(kind: "local" | "ssh", actual: "file" | "folder") {
       focus: (id: string) => calls.push(["focus", id]),
     },
     cockpit: {
-      async locateFile(id: string, path: string) {
-        calls.push(["locate", id, path]);
+      async locateFile(id: string, path: string, _root: string, _folder?: boolean, anySize?: boolean) {
+        calls.push(["locate", id, path, ...(anySize ? ["anySize"] : [])]);
         return { ok: true, path, ...(actual === "folder" ? { folder: true } : {}) };
       },
       async openLink(id: string, url: string) { calls.push(["browser", id, url]); },
@@ -130,4 +131,15 @@ test("a Windows folder link expands the existing row despite case differences an
   `, context);
   assert.deepEqual([...openTrees].sort(), [`pc\0${repo.path}/docs`, `pc\0${repo.path}/docs/sub`, "pc\0repo"]);
   assert.equal(context.result, `pc\0${repo.path}/docs/sub`);
+});
+
+test("a printed page, PDF, video, sound, picture or Office file is looked up at any size; what the overlay reads keeps the cap", async () => {
+  const cases: Array<[string, boolean]> = [["a.html", true], ["b.PDF", true], ["c.mp4", true], ["d.flac", true], ["e.png", true],
+    ["f.md", false], ["g.csv", false], ["h.docx", true], ["j.XLSX", true], ["i.log", false]];
+  for (const [name, anySize] of cases) {
+    const { calls, openPrinted } = harness("local", "file");
+    openPrinted(key, event, `${repo.path}/${name}`);
+    await Promise.resolve();
+    assert.deepEqual(calls[0], ["locate", "pc", `${repo.path}/${name}`, ...(anySize ? ["anySize"] : [])], name);
+  }
 });

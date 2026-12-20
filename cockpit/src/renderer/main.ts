@@ -6,6 +6,7 @@ import { renderMarkdown, selectionSource } from "./markdown.ts";
 import { clearImeResidue } from "./ime-residue.ts";
 
 import { fileLinkPath, resolvePath, typedPaths } from "../shared/term-paths.ts";
+import { mentionsClaude } from "../shared/claude-line.ts";
 import { botKey, botOfKey, localNodeId, machineLabel, nothingSetUp, osName, sessionKey, tmuxAtLeast } from "../shared/ipc.ts";
 import { attachHover, hideTip, showTipAt } from "./hover.ts";
 import { oneLine as flatLine } from "../phone/input.ts";
@@ -13,7 +14,8 @@ import { createChangesView, tabLabel } from "./git-tab.ts";
 import { pasteSafe } from "./git-changes.ts";
 import { iconFile, type IconMap } from "./file-icons.ts";
 import { treeHits } from "./tree-search.ts";
-import { base64Bytes, decodeText, fileKind, imageMime } from "./file-view.ts";
+import { base64Bytes, decodeText, fileKind, imageMime, parseTable, webTabKinds } from "./file-view.ts";
+import { addressName } from "../shared/file-address.ts";
 import { chatImagePath, localPath } from "../shared/image-path.ts";
 import { hostLabel, isDevAddress, withoutCredentials } from "../shared/web-url.ts";
 import { driveBand, drivenWeb, driveRefocus, dropWeb, lentWeb, focusWeb, initWebTabs, mountWebTab, toolbarOf, wakeWebTabs, webByContentsId, webTabId } from "./web-tab.ts";
@@ -2210,8 +2212,11 @@ function openPrinted(key: string, event: MouseEvent, printed: string, folder?: b
   const path = resolvePath(found.repo.path, found.node.home, printed);
   // A share or device path on this PC is plain text: even a look at it connects out (localPath; main holds to it too).
   if (found.node.kind === "local" && !localPath(path, navigator.platform.startsWith("Win"))) return;
-  // Checked first, so a path that is not there says so, with the full path it looked at.
-  void cockpit.locateFile(found.node.id, path, found.repo.path, folder).then((located) => {
+  // Checked first, so a path that is not there says so, with the full path it looked at. What a web tab shows (an
+  // image too, past the cap) and an Office file's card (it reads nothing) open at any size; only what the overlay
+  // reads keeps the preview cap.
+  const anySize = folder !== true && (webTabKinds.has(fileKind(path)) || ["image", "office"].includes(fileKind(path)));
+  void cockpit.locateFile(found.node.id, path, found.repo.path, folder, anySize).then((located) => {
     if (!located.ok) return showTipAt(located.error, event);
     if (!located.folder) {
       const owner = workspace.leaves().find((leaf) => leaf.tabs.some((tab) => tab.kind === "session" && tab.key === key));
@@ -2734,7 +2739,21 @@ cockpit.onChatRecord((key) => {
 function typeInto(key: string, data: string): void {
   // Straight through, as before 1.10.12: leaving tmux's copy mode on any input pulled a pane scrolled up to read
   // back to the bottom on every focus and mouse report, while the agent printed.
+  // A terminal tab's Enter: the line under the cursor, read before it goes (the shell clears it), says whether a claude starts.
+  const line = data === "\r" && key.endsWith("::terminal") ? cursorLine(key) : "";
   cockpit.writeSession(key, data);
+  if (mentionsClaude(line)) cockpit.claudeLine(key);
+}
+
+/** The line the cursor is on in a tab's terminal, with the wrapped lines above it joined. */
+function cursorLine(key: string): string {
+  const buffer = terminals.get(key)?.term.buffer.active;
+  if (!buffer) return "";
+  let at = buffer.baseY + buffer.cursorY;
+  let line = buffer.getLine(at)?.translateToString(true) ?? "";
+  // Rows above the cursor's keep their trailing space (a wrap may fall right after "npx ").
+  while (buffer.getLine(at)?.isWrapped && at > 0) line = (buffer.getLine(--at)?.translateToString(false) ?? "") + line;
+  return line;
 }
 
 /** A menu on the screen as last read, the phone's or one only the PC reads, or a key hint asking (chat-ask.ts). */
@@ -3841,8 +3860,8 @@ function renderPaneNode(node: PaneNode, multiPane: boolean): HTMLElement {
       return button;
     };
     // Text opens in the editor; Save shows only while there is something to
-    // save. Markdown and HTML can still flip to their rendered view and back.
-    const rendered = fileKind(file.name) === "markdown" || fileKind(file.name) === "html";
+    // save. Markdown, HTML and tables can still flip to their rendered view and back.
+    const rendered = ["markdown", "html", "table"].includes(fileKind(file.name));
     if (file.editing) {
       const save = textButton(t("edit.save"), () => void saveEdit(file, false));
       save.hidden = !file.editing.dirty;
@@ -4094,7 +4113,7 @@ function tabButton(leaf: PaneLeaf, tab: PaneTab, index: number): HTMLButtonEleme
     button.append(name);
   } else if (tab.kind === "web") {
     const web = tab.web;
-    name.textContent = web.title || hostLabel(web.url) || t("web.newTab");
+    name.textContent = web.title || hostLabel(web.url) || addressName(web.url) || t("web.newTab");
     attachHover(name, () => withoutCredentials(web.url));
     if (drivenWeb(web)) {
       const badge = document.createElement("span");
@@ -7134,7 +7153,7 @@ function mountFileTab(file: PaneFile): void {
   // Anything that may be text opens straight into the editor; startEdit falls
   // back to the read-only view for what cannot be edited. Markdown opens
   // rendered, to be read; its header's Edit button opens the editor.
-  if (kind === "image" || kind === "pdf" || kind === "markdown") void fillFileOverlay(file, node);
+  if (["image", "pdf", "markdown", "table", "office"].includes(kind)) void fillFileOverlay(file, node);
   else void startEdit(file, true);
 }
 
@@ -7222,6 +7241,12 @@ initWebTabs({
     return false;
   },
   project: (web) => workspace.ownerOfWeb(web)?.project ?? undefined,
+  // The editor a click on the file used to open, as a file tab in the same folder's pane.
+  edit: (web) => {
+    const node = nodes.find((candidate) => candidate.id === web.nodeId);
+    if (!node || web.file === undefined) return;
+    placeFileTab(node, web.file, baseName(web.file), workspace.ownerOfWeb(web)?.project ?? projectOfFile(node.repos, node.id, web.file));
+  },
 });
 
 // An AI's browser tools (main/browser-drive.ts): the folder's tabs, and its band on a tab it drives.
@@ -7251,18 +7276,21 @@ cockpit.onDriveRequest((id, request) => void answerDrive({
 cockpit.onDriveBand(driveBand);
 cockpit.onDriveRefocus(driveRefocus);
 
-/** Opens a web tab in the project's pane, browsing from the project's PC; the same address already open there is shown instead. */
-function openWebTab(project: string, url: string): PaneWeb | undefined {
+/**
+ * Opens a web tab in the project's pane, browsing from the project's PC; the same address (or file) already open there
+ * is shown instead. `file`: the path a `lepons-file:` address shows, kept so the tab comes back after a restart.
+ */
+function openWebTab(project: string, url: string, file?: string): PaneWeb | undefined {
   showView("terminal");
   const nodeId = findByKey(project)?.node.id ?? project.split("::")[0]!; // a removed folder's project is still "node::repo"
   for (const leaf of url === "about:blank" ? [] : workspace.leaves().filter((each) => each.project === project)) {
-    const index = leaf.tabs.findIndex((tab) => tab.kind === "web" && tab.web.nodeId === nodeId && tab.web.url === url);
+    const index = leaf.tabs.findIndex((tab) => tab.kind === "web" && tab.web.nodeId === nodeId && (tab.web.url === url || (file !== undefined && tab.web.file === file)));
     if (index >= 0) {
       showTab(leaf, index);
       return (leaf.tabs[index] as Extract<PaneTab, { kind: "web" }>).web;
     }
   }
-  const web: PaneWeb = { nodeId, url };
+  const web: PaneWeb = { nodeId, url, ...(file !== undefined ? { file } : {}) };
   if (!placeTab(project, { kind: "web", web })) return undefined;
   if (workspace.ownerOfWeb(web)) mountWebTab(web);
   activeKey = undefined;
@@ -7409,6 +7437,18 @@ async function saveFile(file: PaneFile): Promise<void> {
 function openFileInPane(node: NodeConfig, path: string, name: string, repo?: RepoConfig): void {
   const project = repo ? sessionKey(node.id, repo.id) : projectOfFile(node.repos, node.id, path);
   if (activeView !== "terminal") showView("terminal");
+  // Chromium draws these whole, a page's own images, styles and scripts included: a web tab at the file's address.
+  // No address (the PC gone from the list meanwhile): the file tab, as before.
+  if (webTabKinds.has(fileKind(name))) {
+    return void fileAddress(node.id, path).then((url) => (url ? void openWebTab(project, url, path) : placeFileTab(node, path, name, project)));
+  }
+  placeFileTab(node, path, name, project);
+}
+
+/** A file's Lepons address; undefined when main has none for it (an unknown PC rejects). */
+const fileAddress = (nodeId: string, path: string): Promise<string | undefined> => cockpit.fileAddress(nodeId, path).catch(() => undefined);
+
+function placeFileTab(node: NodeConfig, path: string, name: string, project: string): void {
   const file: PaneFile = { nodeId: node.id, path, name };
   if (!placeTab(project, { kind: "file", file })) return;
   // An already open tab was shown instead: this `file` went nowhere.
@@ -7493,8 +7533,12 @@ function markdownStyle(): string {
 </style>`;
 }
 
+/** How many rows of a CSV or TSV its table shows. */
+const TABLE_ROWS = 5000;
+
 /**
- * Fills a file tab's overlay, once.
+ * Fills a file tab's overlay, once. HTML, PDFs, video and audio open in a web tab instead (openFileInPane); a file
+ * tab gets them only when that could not be, or from before.
  *
  * Markdown and HTML render inside a sandboxed, script-less iframe -- the
  * source is a file on some node, not this app's own content, and the sandbox
@@ -7533,6 +7577,22 @@ async function fillFileOverlay(file: PaneFile, node: NodeConfig): Promise<void> 
   };
   const kind = fileKind(name);
 
+  // Office and 한글 files: no viewer here draws them right, so their own program on the PC opens them.
+  if (kind === "office") {
+    fail(t("files.officeNote"));
+    const open = document.createElement("button");
+    open.type = "button";
+    open.className = "railBtn";
+    open.textContent = t("files.openInApp");
+    open.addEventListener("click", () => {
+      void cockpit.openInApp(file.nodeId, path).catch((error: unknown) => String(error)).then((failure) => {
+        if (failure) paneNotice(file, failure);
+      });
+    });
+    note.querySelector("button")?.before(open);
+    return;
+  }
+
   if (kind === "markdown" || kind === "html") {
     const result = await cockpit.readText(node.id, path);
     // Disconnected: the tab was closed meanwhile.
@@ -7567,7 +7627,15 @@ async function fillFileOverlay(file: PaneFile, node: NodeConfig): Promise<void> 
 
   const result = await cockpit.readBinary(node.id, path);
   if (!overlay.isConnected) return;
-  if (!result.ok) return fail(result.error);
+  if (!result.ok) {
+    // An image over the preview cap: a web tab takes its place, reading it from the file's address with no cap.
+    const leaf = kind === "image" && result.tooBig ? workspace.ownerOf(file) : undefined;
+    const url = leaf ? await fileAddress(node.id, path) : undefined;
+    if (!leaf || !url || !overlay.isConnected) return fail(result.error);
+    const project = leaf.project ?? projectOfFile(node.repos, node.id, path);
+    await closeTab(leaf, leaf.tabs.findIndex((tab) => tab.kind === "file" && tab.file === file));
+    return void openWebTab(project, url, path);
+  }
   if (kind === "pdf") {
     const frame = document.createElement("iframe");
     frame.className = "fileFrame";
@@ -7584,6 +7652,23 @@ async function fillFileOverlay(file: PaneFile, node: NodeConfig): Promise<void> 
   }
   const text = decodeText(base64Bytes(result.base64));
   if (text === undefined) return fail(t("files.unsupported"));
+  if (kind === "table") {
+    const { rows, cut } = parseTable(text, name.toLowerCase().endsWith(".tsv") ? "\t" : ",", TABLE_ROWS);
+    // The note stays as the line saying the rest is cut.
+    if (cut) note.textContent = t("files.tableCut", { rows: TABLE_ROWS.toLocaleString("en-US") });
+    else note.remove();
+    const table = document.createElement("table");
+    table.className = "fileTable";
+    for (const row of rows) {
+      const line = table.insertRow();
+      for (const cell of row) line.insertCell().textContent = cell;
+    }
+    const box = document.createElement("div");
+    box.className = "fileCode";
+    box.append(table);
+    overlay.append(box);
+    return;
+  }
   // Code and plain text alike: line numbers, and VS Code's colours where the
   // language is known. renderCode escapes all it returns, highlighted or not,
   // which is what makes setting it as markup safe.
@@ -8414,18 +8499,28 @@ function openWithLepons(opens: OpenWith[]): void {
     const node = nodes.find((candidate) => candidate.id === localNodeId);
     if (!node) continue;
     if (open.folder) void activate(node.id, open.repoId);
-    else if (node.repos.some((repo) => isUnder(open.path, repo.path))) openFileInPane(node, open.path, baseName(open.path));
+    // What a web tab shows goes to its folder's pane, as a click in the tree sends it.
+    else if (node.repos.some((repo) => isUnder(open.path, repo.path)) || webTabKinds.has(fileKind(baseName(open.path)))) openFileInPane(node, open.path, baseName(open.path));
     else openInNewPane(node, open.path);
   }
   renderRail();
 }
 
-/** A file in a new pane -- an empty one, else one split off -- as openToSide does. */
+/** A file in a new pane -- an empty one, else one split off -- as openToSide does: what a web tab shows, as a web tab. */
 function openInNewPane(node: NodeConfig, path: string): void {
   if (activeView !== "terminal") showView("terminal");
   const name = baseName(path);
   // Already open: shown where it is.
   if (workspace.files().some((file) => file.nodeId === node.id && file.path === path)) return openFileInPane(node, path, name);
+  const file: PaneTab = { kind: "file", file: { nodeId: node.id, path, name } };
+  // No address (the PC gone from the list meanwhile): the file tab, as before.
+  if (webTabKinds.has(fileKind(name))) {
+    return void fileAddress(node.id, path).then((url) => tabBeside(node, path, url ? { kind: "web", web: { nodeId: node.id, url, file: path } } : file));
+  }
+  tabBeside(node, path, file);
+}
+
+function tabBeside(node: NodeConfig, path: string, tab: PaneTab): void {
   const findEmpty = () => workspace.leaves().find((leaf) => leaf.project === null);
   // A full grid grows a cell for it.
   const empty = findEmpty() ?? (growGrid() ? findEmpty() : undefined);
@@ -8435,10 +8530,10 @@ function openInNewPane(node: NodeConfig, path: string): void {
   const beside = empty ? undefined : [own, workspace.focused, ...workspace.leaves().map((leaf) => leaf.id)].find((id) => id !== undefined && autoSplitWay(id) !== null);
   if (!empty && beside === undefined) return showToast(t("openWith.noRoom"), 6000);
   const leaf = empty ?? workspace.split(beside!, autoSplitWay(beside!)!);
-  const file: PaneFile = { nodeId: node.id, path, name };
-  workspace.addTab(leaf, projectOfFile(node.repos, node.id, path), { kind: "file", file });
+  workspace.addTab(leaf, project, tab);
   workspace.focus(leaf.id);
-  mountFileTab(file);
+  if (tab.kind === "file") mountFileTab(tab.file);
+  else if (tab.kind === "web") mountWebTab(tab.web);
   activeKey = undefined;
   renderPanes();
   renderRail();
@@ -8453,9 +8548,12 @@ cockpit.onFileAction(async (action, nodeId, path, isDirectory) => {
     case "openToSide": {
       // Open beside the AI in its own pane: one already open there among other tabs is taken out
       // into an empty pane, else one split off its pane; open alone already, it is just shown.
-      const from = workspace.leaves().find((leaf) => leaf.tabs.some((tab) => tab.kind === "file" && tab.file.nodeId === nodeId && tab.file.path === path));
+      // The file's tab: a file tab, or the web tab showing it.
+      const its = (tab: PaneTab) => (tab.kind === "file" && tab.file.nodeId === nodeId && tab.file.path === path)
+        || (tab.kind === "web" && tab.web.nodeId === nodeId && tab.web.file === path);
+      const from = workspace.leaves().find((leaf) => leaf.tabs.some(its));
       if (!from) return openInNewPane(node, path);
-      const index = from.tabs.findIndex((tab) => tab.kind === "file" && tab.file.nodeId === nodeId && tab.file.path === path);
+      const index = from.tabs.findIndex(its);
       if (from.tabs.length === 1) return openFileInPane(node, path, name);
       const findEmpty = () => workspace.leaves().find((leaf) => leaf.project === null);
       const empty = findEmpty() ?? (growGrid() ? findEmpty() : undefined);
@@ -10382,19 +10480,36 @@ cockpit.onPhoneForgot((key) => {
 // A Claude from a terminal, ended there by main once left alone: its folder's pane, going on with that conversation in
 // place. Not over anything this window opened meanwhile, and the view the person is on stays. "옮겼어요" only once it is
 // up under that conversation (its launch line falls back to an empty one); otherwise said plainly where the talk is.
-cockpit.onOutsideMoved(async (nodeId, repoId, sessionId, list) => {
+// `how` "tab": one typed in a Lepons terminal tab, its folder's Claude Code tab shown in front and taking the keys
+// (`sessionId` null: no conversation written yet, a fresh one); "tabBusy": that folder's tab already has an AI, only said.
+cockpit.onOutsideMoved(async (nodeId, repoId, sessionId, list, how, tabKey) => {
   nodes = list;
   const key = sessionKey(nodeId, repoId);
   const found = findByKey(key);
   const folder = found?.repo.label ?? repoId.split("/").pop() ?? repoId;
   renderRail();
+  if (how === "tabBusy") return showToast(t("outside.tabBusy", { folder }), 10_000);
   if (!found || sessionRunning(key)) return showToast(t("outside.closed", { folder }), 10_000);
-  placeTab(projectOf(key), { kind: "session", key });
-  terminalFor(key);
-  renderPanes();
-  await restartPaneSession(nodeId, repoId, { executor: "claude", resume: { own: sessionId }, background: true });
-  const up = states.get(key)?.kind === "ready" && await cockpit.outsideResumed(sessionId).catch(() => false);
-  showToast(t(up ? "outside.moved" : "outside.closed", { folder }), 10_000);
+  if (how === "tab") {
+    // In front, taking the keys, only when the person is on the terminal tab it came from; elsewhere it is placed quietly.
+    const front = activeKey === tabKey;
+    if (front) showView("terminal");
+    // placeTab says "no room" itself; a fresh one has no past chat to point to.
+    if (!placeTab(projectOf(key), { kind: "session", key })) return sessionId === null ? undefined : showToast(t("outside.closed", { folder }), 10_000);
+    if (front) {
+      activeKey = key;
+      activityOf(key).waiting = false;
+    }
+    terminalFor(key);
+    renderPanes();
+  } else {
+    placeTab(projectOf(key), { kind: "session", key });
+    terminalFor(key);
+    renderPanes();
+  }
+  await restartPaneSession(nodeId, repoId, { executor: "claude", resume: sessionId ? { own: sessionId } : false, ...(how === "tab" && activeKey === key ? {} : { background: true }) });
+  const up = states.get(key)?.kind === "ready" && (sessionId === null || await cockpit.outsideResumed(sessionId).catch(() => false));
+  showToast(t(up ? (how === "tab" ? "outside.tabMoved" : "outside.moved") : "outside.closed", { folder }), 10_000);
 });
 // A closed folder tapped on the phone: its AI, the one last used there (else the PC's), carrying on its last conversation. No question: nobody may be at the PC to answer it.
 cockpit.onPhoneOpen((nodeId, repoId) => {
@@ -10644,7 +10759,7 @@ async function offerRestore(saved: SavedLayout, clean: boolean): Promise<void> {
   };
   const tabRows = leaves(plan.tree).flatMap((leaf) => leaf.tabs.flatMap((tab) => (tab.kind === "file" ? [`· ${tab.file.name}`]
     : tab.kind === "changes" ? [`· ${t("changes.tab")} · ${findByKey(sessionKey(tab.changes.nodeId, tab.changes.repoId))?.repo.label ?? tab.changes.repoId}`]
-    : tab.kind === "web" ? [`· ${projectLabel(tab.web.nodeId)} · ${hostLabel(tab.web.url) || tab.web.url}`] : [])));
+    : tab.kind === "web" ? [tab.web.file !== undefined ? `· ${baseName(tab.web.file)}` : `· ${projectLabel(tab.web.nodeId)} · ${hostLabel(tab.web.url) || tab.web.url}`] : [])));
   // Six tabs on one PC's dev server are one row, ×6; the same address on two PCs stays two rows.
   const rowCounts = new Map<string, number>();
   for (const row of tabRows) rowCounts.set(row, (rowCounts.get(row) ?? 0) + 1);

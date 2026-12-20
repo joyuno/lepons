@@ -1,7 +1,8 @@
 // Pure rules for the pane browser's web tab: which error card to show, which AI session
 // gets a screenshot or picked element, and the text sent for a picked element.
 import { t } from "../i18n/i18n.ts";
-import { hostLabel, isDevAddress, type RouteFailure } from "../shared/web-url.ts";
+import { FILE_SCHEME } from "../shared/file-address.ts";
+import { hostLabel, isDevAddress, typedToUrl, type RouteFailure } from "../shared/web-url.ts";
 
 export type CardAction = "retry" | "external" | "reconnect" | "proceed";
 
@@ -39,4 +40,22 @@ export function pickedBlock(p: { selector: string; url: string; html: string; tr
   lines.push(`${t("web.pickStyles")} ${Object.entries(p.styles).map(([name, value]) => `${name}: ${value}`).join("; ")}`);
   if (imagePath) lines.push(imagePath);
   return lines.join("\n");
+}
+
+/**
+ * The address box's text. A file's tab shows its path, focused or not: its address carries a token, and Enter on it
+ * would go nowhere useful. Another page shows its host, and its address while focused. `pc`: another PC's name.
+ */
+export function addressText(web: { url: string; file?: string }, focused: boolean, pc?: string): string {
+  if (focused && web.file === undefined) return web.url === "about:blank" ? "" : web.url;
+  const host = web.file ?? hostLabel(web.url);
+  return host && pc ? `${host} · ${pc}` : host;
+}
+
+/** What Enter in the box does: "file", the file's path as shown, loads the file again; a file address goes as typed, never to a search. */
+export function enterAddress(typed: string, web: { url: string; file?: string }, pc?: string): "file" | { url: string } | null {
+  const text = typed.trim();
+  if (web.file !== undefined && (text === addressText(web, true, pc) || text === web.file)) return "file";
+  if (text.toLowerCase().startsWith(`${FILE_SCHEME}:`)) return { url: text };
+  return typedToUrl(text);
 }

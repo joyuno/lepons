@@ -36,6 +36,19 @@ test("navigation and popups: http(s) only", () => {
   }
 });
 
+test("a Lepons file address opens in a tab; no other non-web scheme does", () => {
+  const file = "lepons-file://0123456789abcdef0123456789abcdef/docs/index.html";
+  assert.equal(allowNavigate(file), true);
+  assert.equal(allowNavigate("LEPONS-FILE://0123456789abcdef0123456789abcdef/a.pdf"), true);
+  const known = (p: string) => p === "persist:lepons-web-local";
+  assert.equal(admitAttach({ fromMainWindow: true, partition: "persist:lepons-web-local", src: file, knownPartition: known }), true);
+  for (const url of ["file:///c:/x", "lepons-file:relative", "lepons-files://t/a", "x-lepons-file://t/a", "javascript:alert(1)"]) {
+    assert.equal(allowNavigate(url), false, url);
+    assert.equal(admitAttach({ fromMainWindow: true, partition: "persist:lepons-web-local", src: url, knownPartition: known }), false, url);
+  }
+  assert.equal(popupUrl(file), undefined, "a page's window.open still takes only http(s)");
+});
+
 test("appShortcut mirrors the renderer's keys", () => {
   const k = (o: object, mac = false) => appShortcut({ type: "keyDown", key: "", code: "", control: false, meta: false, shift: false, alt: false, ...o }, mac);
   assert.equal(k({ code: "KeyP", key: "P", control: true, shift: true }), "forward");

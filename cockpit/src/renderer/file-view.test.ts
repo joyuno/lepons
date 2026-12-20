@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 
-import { base64Bytes, decodeText, fileKind, imageMime } from "./file-view.ts";
+import { base64Bytes, decodeText, fileKind, imageMime, parseTable } from "./file-view.ts";
 
 test("the kind comes from the extension where that settles it", () => {
   assert.equal(fileKind("notes.md"), "markdown");
@@ -39,4 +39,42 @@ test("binary is refused rather than shown as garbage", () => {
 test("base64 from the main process decodes to the same bytes", () => {
   assert.deepEqual([...base64Bytes("aGk=")], [0x68, 0x69]);
   assert.deepEqual([...base64Bytes("")], []);
+});
+
+test("each kind's extensions, in any case", () => {
+  const kinds: Record<string, string[]> = {
+    html: ["html", "htm"],
+    pdf: ["pdf"],
+    video: ["mp4", "webm", "mov", "m4v", "ogv"],
+    audio: ["mp3", "wav", "ogg", "oga", "m4a", "aac", "flac", "opus"],
+    table: ["csv", "tsv"],
+    office: ["docx", "doc", "xlsx", "xls", "pptx", "ppt", "hwp", "hwpx", "odt", "ods", "odp"],
+  };
+  for (const [kind, exts] of Object.entries(kinds)) {
+    for (const ext of exts) {
+      assert.equal(fileKind(`a.${ext}`), kind, ext);
+      assert.equal(fileKind(`보고서 1.${ext.toUpperCase()}`), kind, ext.toUpperCase());
+    }
+  }
+  assert.equal(fileKind("a.mp4.txt"), "other", "only the last extension counts");
+});
+
+test("a table keeps quoted commas, doubled quotes, CRLF and a quoted newline", () => {
+  assert.deepEqual(parseTable('a,b,c\r\n1,"x, y","say ""hi"""\r\n2,"two\nlines",\n', ",", 10), {
+    rows: [["a", "b", "c"], ["1", "x, y", 'say "hi"'], ["2", "two\nlines", ""]],
+    cut: false,
+  });
+  assert.deepEqual(parseTable("a\tb\n1\t\"q\"\n3", "\t", 10), { rows: [["a", "b"], ["1", "q"], ["3"]], cut: false });
+  assert.deepEqual(parseTable("", ",", 10), { rows: [], cut: false });
+});
+
+test("a table stops at its row limit and says so", () => {
+  const text = Array.from({ length: 5001 }, (_, i) => `${i},x`).join("\n");
+  const all = parseTable(text, ",", 5000);
+  assert.equal(all.rows.length, 5000);
+  assert.equal(all.cut, true);
+  assert.deepEqual(all.rows[4999], ["4999", "x"]);
+  const exact = parseTable(`${Array.from({ length: 5000 }, (_, i) => String(i)).join("\n")}\n`, ",", 5000);
+  assert.equal(exact.rows.length, 5000);
+  assert.equal(exact.cut, false, "a trailing newline is not a row");
 });

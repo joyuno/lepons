@@ -45,7 +45,7 @@ for (const kind of ["local", "ssh"]) {
     const launches = new Map([["pc::repo", { port: 1 }]]);
     const relaunch = runInNewContext(`(${start})`, {
       node: { kind, useTmux: false, agent: "opencode" }, key: "pc::repo", cwd: undefined, repo: undefined,
-      bot: undefined, bypass: false, skipAsking: false, botLlmId: () => undefined, llmLaunches: launches, accountLaunches: new Map(),
+      bot: undefined, bypass: false, skipAsking: false, carry: undefined, botLlmId: () => undefined, llmLaunches: launches, accountLaunches: new Map(),
       llmHost: { launchFor: async () => ({ port: 2 }) },
       session: { write: (line: string) => { writes.push(line); } },
       plan: async (resume: boolean, fresh: boolean) => {
@@ -67,7 +67,7 @@ test("an SSH Claude without tmux gets a new token file for the line typed again,
   const asked: unknown[][] = [];
   const relaunch = runInNewContext(`(${start})`, {
     node: { kind: "ssh", useTmux: false, agent: "claude" }, key: "pc::repo", cwd: undefined, repo: undefined,
-    bot: undefined, bypass: false, skipAsking: false, botLlmId: () => undefined, llmLaunches: new Map(), accountLaunches: accounts,
+    bot: undefined, bypass: false, skipAsking: false, carry: undefined, botLlmId: () => undefined, llmLaunches: new Map(), accountLaunches: accounts,
     claudeAccountOf: new Map([["pc::repo", "token-b"]]), DEFAULT_LOGIN: "", CLAUDE_TOKEN_ENV: "CLAUDE_CODE_OAUTH_TOKEN",
     llmHost: { secretLaunch: async (...args: unknown[]) => (asked.push(args.slice(1)), { flags: "", env: {}, keyFile: "/home/u/.lepons/llm/new.key", keyEnv: "CLAUDE_CODE_OAUTH_TOKEN" }) },
     session: { write: (line: string) => { writes.push(line); } },
@@ -85,7 +85,7 @@ test("an SSH Cursor without tmux gets its API key again in Cursor's own variable
   const asked: unknown[][] = [];
   const relaunch = runInNewContext(`(${start})`, {
     node: { kind: "ssh", useTmux: false, agent: "agent" }, key: "pc::repo", cwd: undefined, repo: undefined,
-    bot: undefined, bypass: false, skipAsking: false, botLlmId: () => undefined, llmLaunches: new Map(), accountLaunches: accounts,
+    bot: undefined, bypass: false, skipAsking: false, carry: undefined, botLlmId: () => undefined, llmLaunches: new Map(), accountLaunches: accounts,
     claudeAccountOf: new Map([["pc::repo", "cursor-key"]]), DEFAULT_LOGIN: "", CLAUDE_TOKEN_ENV: "CLAUDE_CODE_OAUTH_TOKEN",
     llmHost: { secretLaunch: async (_node: unknown, id: string, name: string) => (asked.push([id, name]), { flags: "", env: {}, keyFile: "/home/u/.lepons/llm/new.key", keyEnv: name }) },
     session: { write: () => {} },
@@ -135,6 +135,25 @@ test("every Codex launch line carries SessionStart only when it can run", () => 
   for (const node of [{ ...ssh, home: "" }, { ...ssh, home: "C:/Users/who" }, { ...ssh, id: "gone" }])
     assert.doesNotMatch(launchLine(node, "pc::repo", undefined, false, false, false, false, undefined), /hooks\./);
   assert.doesNotMatch(launchLine({ ...local, agent: "claude" }, "pc::repo", undefined, false, false, false, false, undefined), /hooks\./);
+});
+
+test("a moved terminal claude's own options go on its folder's Claude line, quoted for the shell; never on a bot's or another AI's", () => {
+  const flags = ["--permission-mode", "plan", "--add-dir", "C:\\My Work\\", "--allowedTools", "Bash(git *)", "--tools", ""];
+  const sandbox = (platform: string) => runInNewContext(`(${source.slice(source.indexOf("function launchLine("), source.indexOf("\nfunction buildSession("))})`, {
+    agentSpec, botDenyFlag, envPrefix, launchFlags, resumeLine, withUpdate, codexStartFlag, posixQuote, botEnvOf, botCompactFlag,
+    llmLaunches: new Map(), accountLaunches: new Map(), modelLaunches: new Map(), shares: new Map(),
+    isAccountAgent: () => false, usageFlag: () => "", sessionEnvFor: () => ({}), shareTokenRead: () => "",
+    agentPath: "PATH=x", LLM_KEY_ENV: "K", nativeTheme: { shouldUseDarkColors: false },
+    process: { platform }, homedir: () => "C:/u",
+  });
+  const local = { id: "pc", kind: "local", agent: "claude" };
+  const cmd: string = sandbox("win32")(local, "pc::repo", undefined, { own: "0f0e0d0c-0b0a-4909-8807-060504030201" }, false, false, false, undefined, false, flags);
+  assert.ok(cmd.includes(' --permission-mode plan --add-dir "C:\\My Work\\\\" --allowedTools "Bash(git *)" --tools ""'), cmd);
+  const posix: string = sandbox("linux")(local, "pc::repo", undefined, false, false, false, false, undefined, false, flags);
+  assert.ok(posix.includes(` --permission-mode plan --add-dir ${posixQuote("C:\\My Work\\")} --allowedTools ${posixQuote("Bash(git *)")} --tools ${posixQuote("")}`), posix);
+  assert.doesNotMatch(sandbox("win32")(local, "pc::repo", undefined, false, false, false, false, undefined), /permission-mode/, "none taken: as before");
+  assert.doesNotMatch(sandbox("win32")({ ...local, agent: "codex" }, "pc::repo", undefined, false, false, false, false, undefined, false, flags), /permission-mode/);
+  assert.doesNotMatch(sandbox("win32")(local, "pc::repo", undefined, false, false, false, false, undefined, true, flags), /permission-mode/);
 });
 
 // A bot on an Anthropic API key: accountLaunch, usageFlag and launchLine as index.ts has them.

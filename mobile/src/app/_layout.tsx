@@ -8,6 +8,7 @@ import { ConnectionProvider, useConnection } from "@/connection";
 import { t } from "@/i18n";
 import { loadScheme } from "@/store";
 import { font, useTheme } from "@/ui";
+import { askToUpdate } from "@/update";
 
 // Before the first draw, so a dark pick never shows light. useColorScheme, the map, alerts and the keyboard all follow it. The web demo has no such call.
 const picked = loadScheme();
@@ -39,6 +40,8 @@ function ToSignInWhenSignedOut() {
 
 export default function Layout() {
   const { c } = useTheme();
+  // Once per open: a newer store version asks (update.ts).
+  useEffect(() => { void askToUpdate(); }, []);
   return (
     // The gesture handler's root: the 봇 tab's empty group leans with a drag (bot-group.tsx).
     <GestureHandlerRootView style={{ flex: 1 }}>

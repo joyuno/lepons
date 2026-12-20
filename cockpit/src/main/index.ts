@@ -1,4 +1,4 @@
-import { app, BrowserWindow, clipboard, dialog, ipcMain, Menu, nativeTheme, net, powerMonitor, powerSaveBlocker, safeStorage, screen, shell, type MenuItemConstructorOptions } from "electron";
+import { app, BrowserWindow, clipboard, dialog, ipcMain, Menu, nativeTheme, net, powerMonitor, powerSaveBlocker, protocol, safeStorage, screen, shell, type MenuItemConstructorOptions } from "electron";
 import { randomUUID } from "node:crypto";
 import { copyFileSync, existsSync, mkdirSync, readFileSync, statSync, symlinkSync, writeFileSync, watch as fsWatch } from "node:fs";
 import { chmod, lstat, mkdir, mkdtemp, readdir, readFile, rm, stat, writeFile } from "node:fs/promises";
@@ -42,7 +42,9 @@ import { scanImports } from "./import-scan.ts";
 import { existingFoldersCommand, parseExistingFolders, parseRemoteProjects, remoteProjectsCommand } from "./remote-projects.ts";
 import { onSomeScreen } from "./window-place.ts";
 import { awayClose, awayCloseMinutes } from "./away-close.ts";
+import { createFileServer } from "./file-address.ts";
 import { registerPaneBrowser, type PaneBrowser } from "./pane-browser.ts";
+import { FILE_SCHEME } from "../shared/file-address.ts";
 import { createBrowserHub, type BrowserHub, type TabInfo } from "./browser-drive.ts";
 import { createToolGate, type DriveKind } from "./tool-gate.ts";
 import { createDesktopHub, type DesktopBarState } from "./desktop-drive.ts";
@@ -80,7 +82,7 @@ import { readRelay } from "../mcp/read-relay.ts";
 import { reachableSessions } from "../mcp/sessions.ts";
 import { callerSession, SESSION_HEADER, SESSION_VARIABLE, sessionHeaderValue } from "../mcp/caller.ts";
 import { CODEX_START_CMD, CODEX_START_SH, codexStartFlag, codexStartScript, newTalkRead, recordAfter, recordedId, recordFits, type SessionRecord } from "../agent/session-start.ts";
-import { endGently, mayMove, PROCESS_TABLE_WINDOWS, processTable, seenFromAgents, shellUnder, startedFrom, toMove, type SeenClaude } from "../agent/outside-claude.ts";
+import { atStartToMove, carriedFlags, commandWords, endGently, PROCESS_TABLE_WINDOWS, processTable, seenFromAgents, shellUnder, startedFrom, TAB_QUIET_MS, WATCH_GRACE_MS, tabFollowUp, tabResume, tabToMove, terminalTabOf, type SeenClaude } from "../agent/outside-claude.ts";
 import { hookHolds } from "./hook-holds.ts";
 import { placeFor, registerClaudeConfig } from "./claude-config-io.ts";
 import { hookCardOf, hookReply, RELEASE } from "../agent/claude-hooks.ts";
@@ -847,6 +849,12 @@ const claudeSpent = new Map<string, Set<string>>();
 const claudeMoving = new Map<string, number>();
 /** A folder's Claude token on its way to the session, as 내 LLM's key goes (llm-host.ts secretLaunch). */
 const accountLaunches = new Map<string, LlmLaunch>();
+/**
+ * A terminal's claude moved into a folder's Claude Code tab: what it was started with (outside-claude.ts carriedFlags),
+ * and when. Taken by that tab's next open within a minute, which starts with it (and its relaunches, the AI gone);
+ * any later open is the person's own, with Lepons' settings again.
+ */
+const carriedLaunches = new Map<string, { flags: string[]; bypass: boolean; at: number }>();
 const CLAUDE_TOKEN_ENV = "CLAUDE_CODE_OAUTH_TOKEN";
 let llmHost: LlmHost | undefined;
 
@@ -1062,6 +1070,7 @@ function launchLine(
   bypass: boolean,
   name: string | undefined,
   bot = false,
+  carried: readonly string[] = [],
 ): string | undefined {
   const spec = agentSpec(node.agent);
   const llm = node.agent === "opencode" ? llmLaunches.get(scope) : isAccountAgent(node.agent) && !plain ? accountLaunches.get(scope) : undefined;
@@ -1077,7 +1086,10 @@ function launchLine(
   // Ahead of the whole line, not in `wrap`: resumeLine's `resume || new` would otherwise run a new session after a resume.
   const clear = (line: string | undefined, shell: "posix" | "cmd"): string | undefined =>
     line !== undefined && apiKeyed ? clearEnvKeys(shell) + line : line;
-  const extra = (shell: "posix" | "cmd") => [usageFlag(node, shell, apiKeyed), llm?.flags ?? "", model ? `-m ${model}` : "", start(shell), (bot && botCompactFlag[node.agent]) || "", botDenyFlag(spec, shell, bot)].filter((flag) => flag !== "").join(" ");
+  // A moved terminal claude's own options (carriedLaunches): plain words go as they are, others quoted for the shell.
+  const carry = (shell: "posix" | "cmd") => (node.agent === "claude" && !bot ? carried : [])
+    .map((word) => /^[\w.,:=@/\\+-]+$/.test(word) ? word : shell === "cmd" ? `"${word.replace(/\\+$/, "$&$&")}"` : posixQuote(word)).join(" ");
+  const extra = (shell: "posix" | "cmd") => [usageFlag(node, shell, apiKeyed), llm?.flags ?? "", model ? `-m ${model}` : "", carry(shell), start(shell), (bot && botCompactFlag[node.agent]) || "", botDenyFlag(spec, shell, bot)].filter((flag) => flag !== "").join(" ");
   // Only a session that is started runs this: one reattached in tmux keeps
   // its own conversation, which is the better answer anyway. `wrap` is what
   // each launch needs on its way out -- an environment, on the remote nodes.
@@ -1127,9 +1139,10 @@ function buildSession(
   bypass = false,
   name?: string,
   bot = false,
+  carried: readonly string[] = [],
 ): { session: Session; survives: boolean } {
   const term = { name: "xterm-256color", cols, rows };
-  const command = launchLine(node, scope, cwd, resume, update, plain, bypass, name, bot);
+  const command = launchLine(node, scope, cwd, resume, update, plain, bypass, name, bot, carried);
   if (node.kind === "local") {
     // A local terminal has no connection to lose, so nothing to survive.
     return {
@@ -2736,6 +2749,9 @@ app.on("web-contents-created", (_event, contents) => {
   contents.setWindowOpenHandler(() => ({ action: "deny" }));
 });
 
+// The Lepons file address (main/file-address.ts); a scheme must be declared before the app is ready.
+protocol.registerSchemesAsPrivileged([{ scheme: FILE_SCHEME, privileges: { standard: true, secure: true, supportFetchAPI: true, stream: true } }]);
+
 app.whenReady().then(() => {
   if (!onlyInstance) return;
   // Main's own dialogs and menus speak the first-start language until the
@@ -2855,7 +2871,13 @@ app.whenReady().then(() => {
   window.webContents.on("destroyed", () => approvals.gone());
   window.webContents.on("render-process-gone", () => approvals.gone());
 
+  const fileServer = createFileServer({ node: (id) => nodes.list().find((candidate) => candidate.id === id), machineOf, sizeOn: (node, path) => sizeOn(node, path) });
+  ipcMain.handle(channels.fileAddress, (_event, nodeId: unknown, path: unknown): Promise<string> | undefined =>
+    typeof nodeId === "string" && typeof path === "string" && path !== "" ? fileServer.address(nodeId, path) : undefined);
+  ipcMain.handle(channels.fileFromInternet, (_event, nodeId: unknown, path: unknown): Promise<boolean> | false =>
+    typeof nodeId === "string" && typeof path === "string" && path !== "" && fileServer.marked(nodeId, path));
   paneBrowser = registerPaneBrowser({
+    fileRequest: fileServer.handle,
     mainWindow: () => mainWindow,
     node: (id) => nodes.list().find((candidate) => candidate.id === id),
     ensureKeyReady,
@@ -4186,8 +4208,8 @@ app.whenReady().then(() => {
     return said === "dir" ? "dir" : /^\d+$/.test(said) ? Number(said) : "missing";
   };
   /** Why a file could not be read, one reason and the full path: not there, a folder, or over the 10MB a preview takes. */
-  const unreadable = async (node: NodeConfig, path: string): Promise<string> => {
-    const size = await sizeOn(node, path);
+  const unreadable = async (node: NodeConfig, path: string, known?: number | "dir" | "missing"): Promise<string> => {
+    const size = known ?? await sizeOn(node, path);
     const shown = machineOf(node).nativePath(path);
     if (size === "missing") return t("files.missing", { path: shown });
     if (size === "dir") return t("files.isFolder", { path: shown });
@@ -4199,7 +4221,7 @@ app.whenReady().then(() => {
    * not, the one file in its folder whose path ends the same (an agent that
    * cd'ed into a subfolder prints paths from there). Else why not, plainly.
    */
-  ipcMain.handle(channels.locateFile, async (_event, nodeId: string, path: string, root: string, folder?: boolean): Promise<{ ok: true; path: string; folder?: true } | { ok: false; error: string }> => {
+  ipcMain.handle(channels.locateFile, async (_event, nodeId: string, path: string, root: string, folder?: boolean, anySize?: boolean): Promise<{ ok: true; path: string; folder?: true } | { ok: false; error: string }> => {
     const node = requireNode(nodeId);
     if (typeof path !== "string" || path === "") return { ok: false, error: t("files.missing", { path: String(path) }) };
     let at = path;
@@ -4220,7 +4242,7 @@ app.whenReady().then(() => {
     if (size === "dir") return { ok: true, path: at, folder: true };
     // One that looked like a folder is said to be a missing folder, not a missing file.
     if (size === "missing" && folder === true) return { ok: false, error: t("files.folderMissing", { path: machineOf(node).nativePath(at) }) };
-    if (size === "missing" || size > previewLimit) return { ok: false, error: await unreadable(node, at) };
+    if (size === "missing" || (size > previewLimit && anySize !== true)) return { ok: false, error: await unreadable(node, at, size) };
     return { ok: true, path: at };
   });
   // A printed folder on this PC opens in its own file manager. Another PC's
@@ -4239,12 +4261,12 @@ app.whenReady().then(() => {
       const failure = await shell.openPath(path);
       return failure === "" ? undefined : failure;
     }
-    const bytes = await machineOf(node).read(path, previewLimit);
-    if (bytes === undefined) return unreadable(node, path);
+    // Copied down whole, at any size (a big spreadsheet too), as a download is: not read through the preview cap.
     const local = join(app.getPath("temp"), "lepons", nodeId.replace(/[^A-Za-z0-9_.-]/g, "-"));
     await mkdir(local, { recursive: true });
     const target = join(local, path.split("/").pop() ?? "file");
-    await writeFile(target, bytes);
+    const copyFailure = await machineOf(node).saveCopy(path, target);
+    if (copyFailure !== undefined) return copyFailure;
     const failure = await shell.openPath(target);
     return failure === "" ? undefined : failure;
   };
@@ -4266,6 +4288,8 @@ app.whenReady().then(() => {
     return machineOf(node).saveCopy(path, picked.filePath);
   };
   ipcMain.handle(channels.downloadFile, (_event, nodeId: string, path: string) => downloadNodeFile(nodeId, path));
+  // A file only its own program shows (an Office or 한글 file's card), opened there: another PC's as a copy here.
+  ipcMain.handle(channels.openInApp, (_event, nodeId: string, path: string) => openNodeFile(nodeId, path));
 
   /**
    * Editing a file in a pane. The path comes from the page, so this is where
@@ -4603,10 +4627,13 @@ app.whenReady().then(() => {
       _event,
       nodeId: string,
       path: string,
-    ): Promise<{ ok: true; base64: string } | { ok: false; error: string }> => {
+    ): Promise<{ ok: true; base64: string } | { ok: false; error: string; tooBig?: true }> => {
       const node = requireNode(nodeId);
       const bytes = await machineOf(node).read(path, previewLimit);
-      return bytes === undefined ? { ok: false, error: await unreadable(node, path) } : { ok: true, base64: bytes.toString("base64") };
+      if (bytes !== undefined) return { ok: true, base64: bytes.toString("base64") };
+      // Too big is said apart: an image over the cap opens in a web tab instead (renderer fillFileOverlay).
+      const size = await sizeOn(node, path);
+      return { ok: false, error: await unreadable(node, path, size), ...(typeof size === "number" && size > previewLimit ? { tooBig: true as const } : {}) };
     },
   );
 
@@ -4773,17 +4800,11 @@ app.whenReady().then(() => {
   };
 
   // A Claude typed in a terminal on this PC (not Lepons'), moved into Lepons by itself once left alone: ended gently,
-  // then resumed in a pane of its folder (agent/outside-claude.ts). Every 12 s; off in 설정 > 일반. This PC only:
-  // on another PC a shared login's Claude may be someone else's.
+  // then resumed in a pane of its folder (agent/outside-claude.ts). Looked for once, when Lepons starts, and for a terminal
+  // tab only after a `claude` line was entered there: nothing polls. Off in 설정 > 일반. This PC only: on another PC a
+  // shared login's Claude may be someone else's.
   const outsideStore = new TextMapStore(join(userData, "outside-claude.json"));
   const adoptOn = () => outsideStore.get("adopt") !== "0";
-  /** Moved, given up on, or not a person's: not tried again while Lepons runs. */
-  const outsideSettled = new Set<string>();
-  /** Started in an IDE's terminal: moved only while the phone app is in front, so not looked at otherwise. */
-  const outsideIde = new Set<string>();
-  /** The conversations idle at the last look. */
-  let outsideIdle = new Set<string>();
-  let outsideLooking = false;
   const claudeDir = () => process.env["CLAUDE_CONFIG_DIR"] || join(homedir(), ".claude");
   const localMachine = machineOf(localNode());
   /** This PC's live Claude sessions; for those `wanted`, what sessions/<pid>.json and their conversation's file say too. */
@@ -4795,7 +4816,7 @@ app.whenReady().then(() => {
     const projects = rows.some(wanted) ? await readdir(join(dir, "projects")).catch(() => [] as string[]) : [];
     return Promise.all(rows.map(async (row): Promise<SeenClaude> => {
       if (!wanted(row)) return row;
-      const file = await readFile(join(dir, "sessions", `${row.pid}.json`), "utf8").then((text) => JSON.parse(text) as Record<string, unknown>, () => undefined);
+      const file = await readFile(join(dir, "sessions", `${row.pid}.json`), "utf8").then((text) => { try { return JSON.parse(text) as Record<string, unknown>; } catch { return undefined; } }, () => undefined);
       const entrypoint = typeof file?.["entrypoint"] === "string" ? file["entrypoint"] : undefined;
       // Its own conversation's file: one /clear'ed to another since is not this row's.
       let lastWrite: number | undefined;
@@ -4806,25 +4827,42 @@ app.whenReady().then(() => {
       return { ...row, ...(entrypoint ? { entrypoint } : {}), ...(lastWrite !== undefined ? { lastWrite } : {}) };
     }));
   };
+  /** What a live claude was started with, read before it is ended (its Claude Code tab starts with it: carriedLaunches). */
+  // Linux: its words exactly (NUL apart). ponytail: macOS has no such file and `ps` loses the quotes, so a value could be
+  // carried wrong (a deny rule cut short under a bypass): none carried there, Lepons' own settings as before. KERN_PROCARGS2 if it matters.
+  const carriedOf = async (pid: number) => {
+    if (process.platform === "linux") {
+      const raw = await readFile(`/proc/${pid}/cmdline`, "utf8").catch(() => undefined);
+      return raw === undefined ? undefined : carriedFlags(raw.split("\0").filter((word, i, all) => word !== "" || i < all.length - 1));
+    }
+    if (process.platform !== "win32") return undefined;
+    const ran = await localMachine.run(`powershell -NoProfile -NonInteractive -Command "[Console]::OutputEncoding=[Text.Encoding]::UTF8; (Get-CimInstance Win32_Process -Filter 'ProcessId=${pid}').CommandLine"`, { timeoutMs: 8000 }).catch(() => undefined);
+    return ran && !ran.timedOut ? carriedFlags(commandWords(ran.output.trim())) : undefined;
+  };
   const pidAlive = (pid: number): boolean => {
     try { process.kill(pid, 0); return true; } catch (error) { return (error as NodeJS.ErrnoException).code === "EPERM"; }
   };
+  /** Ends a claude gently (its conversation's turn done, nothing running under it), whichever path moves it. */
+  const endClaude = (one: SeenClaude, stillOk: () => boolean = () => true) => endGently(one, process.platform === "win32", {
+    // `stillOk` false (someone typed since the decision): reads as busy, nothing is signalled.
+    // Awaited first: keys typed during the look itself count too.
+    look: async () => { const row = (await lookOutside().catch(() => undefined))?.find((r) => r.pid === one.pid); return stillOk() ? row : undefined; },
+    alive: async () => pidAlive(one.pid),
+    signal: async (step) => {
+      if (process.platform === "win32") await localMachine.run(`taskkill /PID ${one.pid} /T${step === "force" ? " /F" : ""}`, { timeoutMs: 5000 });
+      else try { process.kill(one.pid, step === "TERM" ? "SIGTERM" : "SIGINT"); } catch { /* gone */ }
+    },
+    wait: (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
+  });
   const moveOutside = async (one: SeenClaude): Promise<void> => {
-    const ended = await endGently(one, process.platform === "win32", {
-      look: async () => (await lookOutside().catch(() => undefined))?.find((row) => row.pid === one.pid),
-      alive: async () => pidAlive(one.pid),
-      signal: async (step) => {
-        if (process.platform === "win32") await localMachine.run(`taskkill /PID ${one.pid} /T${step === "force" ? " /F" : ""}`, { timeoutMs: 5000 });
-        else try { process.kill(one.pid, step === "TERM" ? "SIGTERM" : "SIGINT"); } catch { /* gone */ }
-      },
-      wait: (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
-    });
+    const carry = await carriedOf(one.pid);
+    const ended = await endClaude(one);
     if (ended === "busy") return;
-    outsideSettled.add(one.sessionId);
     if (ended === "stuck") return console.log(`outside claude ${one.pid} did not exit; left as it is`);
     const { nodes: list, repoId } = addFolder(localNode(), one.cwd);
+    if (carry) carriedLaunches.set(sessionKey(localNodeId, repoId), { ...carry, at: Date.now() });
     // ponytail: a window closed while it was being ended hears nothing; the conversation stays in 지난 대화.
-    if (!window.isDestroyed()) window.webContents.send(channels.outsideMoved, localNodeId, repoId, one.sessionId, list);
+    if (!window.isDestroyed()) window.webContents.send(channels.outsideMoved, localNodeId, repoId, one.sessionId, list, "outside");
   };
   // The window's check once it opened the moved conversation: up under that id, not the empty one its launch line falls back to.
   ipcMain.handle(channels.outsideResumed, async (_event, sessionId: unknown) => {
@@ -4834,40 +4872,124 @@ app.whenReady().then(() => {
     }
     return false;
   });
-  const lookAround = async () => {
-    if (outsideLooking || !adoptOn() || window.isDestroyed()) return;
-    outsideLooking = true;
-    try {
-      const known = new Set([...sessionRecords.values()].flatMap((record) => recordedId(record.path, "claude") ?? []));
-      const local = localNode();
-      const openFolders = [...sessions]
-        .filter(([key, session]) => key.startsWith(`${localNodeId}::`) && session.state.kind !== "closed")
-        .flatMap(([key]) => repoOf(local, projectOf(key).slice(localNodeId.length + 2))?.path ?? []);
-      const phoneInFront = phoneHost?.api.looking() === true;
-      const settled = phoneInFront ? outsideSettled : new Set([...outsideSettled, ...outsideIde]);
-      const seen = await lookOutside((row) => row.status === "idle" && !known.has(row.sessionId) && !settled.has(row.sessionId)
-        && !openFolders.some((folder) => within(row.cwd, folder))).catch(() => undefined);
-      if (!seen) return;
-      const idleBefore = outsideIdle;
-      outsideIdle = new Set(seen.filter((row) => row.status === "idle").map((row) => row.sessionId));
-      const maybe = toMove(seen, { known, openFolders, settled, idleBefore, phoneInFront, pcIdleMs: powerMonitor.getSystemIdleTime() * 1000, now: Date.now() });
-      if (maybe.length === 0) return;
-      // Who started it (a person's shell in a terminal, or an IDE's while on the phone; not Lepons or another program), read only now: it costs a process table.
-      const table = processTable((await localMachine.run(process.platform === "win32" ? PROCESS_TABLE_WINDOWS : "ps -A -o pid=,ppid=,comm=", { timeoutMs: 10_000 }))?.output ?? "");
-      const roots = new Set([process.pid, ...[...sessions.values()].flatMap((session) => session instanceof LocalSession && session.pid !== undefined ? [session.pid] : [])]);
-      for (const one of maybe) {
-        const from = startedFrom(one.pid, table, roots);
-        if (from === "other") outsideSettled.add(one.sessionId);
-        if (from === "ide") outsideIde.add(one.sessionId);
-        // A shell under it (a background dev server, a long test) would end with it: not this time.
-        if (!mayMove(from, phoneInFront) || shellUnder(one.pid, table) || !adoptOn() || window.isDestroyed()) continue;
-        await moveOutside(one);
-      }
-    } finally {
-      outsideLooking = false;
+  /** Once, when Lepons starts: two looks 5 s apart; a terminal's Claude idle at both and unwritten for a minute moves in. */
+  let startLooking = false;
+  const lookAtStart = async () => {
+    if (startLooking || !adoptOn() || window.isDestroyed()) return;
+    startLooking = true;
+    try { await lookAtStartNow(); } finally { startLooking = false; }
+  };
+  const lookAtStartNow = async () => {
+    const first = await lookOutside().catch((error) => { console.log("outside claude: look failed:", String(error)); return undefined; });
+    const idleBefore = new Set((first ?? []).filter((row) => row.status === "idle").map((row) => row.sessionId));
+    if (idleBefore.size === 0) return;
+    await new Promise((resolve) => setTimeout(resolve, 5000));
+    const known = new Set([...sessionRecords.values()].flatMap((record) => recordedId(record.path, "claude") ?? []));
+    const local = localNode();
+    const openFolders = [...sessions]
+      .filter(([key, session]) => key.startsWith(`${localNodeId}::`) && session.state.kind !== "closed")
+      .flatMap(([key]) => repoOf(local, projectOf(key).slice(localNodeId.length + 2))?.path ?? []);
+    const seen = await lookOutside((row) => row.status === "idle" && !known.has(row.sessionId) && !openFolders.some((folder) => within(row.cwd, folder))).catch(() => undefined);
+    if (!seen) return;
+    const maybe = atStartToMove(seen, { known, openFolders, idleBefore, now: Date.now() });
+    if (maybe.length === 0) return;
+    // Who started it (a person's shell in a terminal; not Lepons, an IDE or another program), read only now: it costs a process table.
+    const table = processTable((await localMachine.run(process.platform === "win32" ? PROCESS_TABLE_WINDOWS : "ps -A -o pid=,ppid=,comm=", { timeoutMs: 10_000 }))?.output ?? "");
+    if (table.size === 0) console.log("outside claude: process table came back empty; nothing moved");
+    const roots = new Set([process.pid, ...[...sessions.values()].flatMap((session) => session instanceof LocalSession && session.pid !== undefined ? [session.pid] : [])]);
+    for (const one of maybe) {
+      // A shell under it (a background dev server, a long test) would end with it: not this time.
+      if (startedFrom(one.pid, table, roots) !== "terminal" || shellUnder(one.pid, table) || !adoptOn() || window.isDestroyed()) continue;
+      await moveOutside(one);
     }
   };
-  setInterval(() => void lookAround().catch(() => undefined), 12_000).unref();
+  // A Claude typed in one of Lepons' own terminal tabs on this PC: ended there and resumed in its folder's Claude Code tab
+  // (agent/outside-claude.ts tabToMove). Only tabs a `claude` line was entered in are looked at (watchedTabs: tab key ->
+  // when it was last told); with none, no `claude agents` runs at all.
+  const watchedTabs = new Map<string, number>();
+  const tabSettled = new Set<string>();
+  /** The conversations idle at the previous tab look. */
+  let tabIdle = new Set<string>();
+  let tabLooking = false;
+  /** A trigger came while a look ran: one more look after it, not one per trigger. */
+  let tabAgain = false;
+  /** `followUp`: this look is the one a "wait" asked for; it asks for no further one. */
+  const lookTabs = async (followUp = false) => {
+    if (watchedTabs.size === 0 || !adoptOn() || window.isDestroyed()) return;
+    if (tabLooking) { tabAgain = true; return; }
+    tabLooking = true;
+    try {
+      // Taken before the look: a slow `claude agents` must not make a watch look older than it was.
+      const lookedAt = Date.now();
+      let followScheduled = followUp;
+      const tabs = new Map<number, string>();
+      for (const key of watchedTabs.keys()) {
+        const session = sessions.get(key);
+        if (session instanceof LocalSession && session.pid !== undefined && session.state.kind !== "closed") tabs.set(session.pid, key);
+        else watchedTabs.delete(key);
+      }
+      if (tabs.size === 0) return;
+      const seen = await lookOutside((row) => !tabSettled.has(String(row.pid))).catch((error) => { console.log("terminal-tab claude: look failed:", String(error)); return undefined; });
+      if (!seen) return;
+      const idleBefore = tabIdle;
+      tabIdle = new Set(seen.filter((row) => row.status === "idle").map((row) => row.sessionId));
+      const live = seen.filter((row) => !tabSettled.has(String(row.pid)));
+      const table = live.length > 0 ? processTable((await localMachine.run(process.platform === "win32" ? PROCESS_TABLE_WINDOWS : "ps -A -o pid=,ppid=,comm=", { timeoutMs: 10_000 }))?.output ?? "") : new Map();
+      if (live.length > 0 && table.size === 0) console.log("terminal-tab claude: process table came back empty; nothing moved");
+      const found = new Set<string>();
+      for (const one of live) {
+        const tabKey = terminalTabOf(one.pid, table, tabs);
+        if (tabKey === undefined) continue;
+        found.add(tabKey);
+        const verdict = tabToMove(one, { lastInputAt: lastInputAt.get(tabKey), lastEnterAt: lastEnterAt.get(tabKey) }, { idleBefore, now: Date.now() });
+        if (verdict === "never") { tabSettled.add(String(one.pid)); watchedTabs.delete(tabKey); continue; }
+        if (verdict === "wait" && !followScheduled && tabFollowUp(one, { lastInputAt: lastInputAt.get(tabKey), lastEnterAt: lastEnterAt.get(tabKey) })) {
+          followScheduled = true;
+          setTimeout(() => void lookTabs(true).catch((error) => console.log("terminal-tab look failed:", String(error))), TAB_QUIET_MS + 500).unref();
+        }
+        if (verdict === "wait" || shellUnder(one.pid, table) || !adoptOn() || window.isDestroyed()) continue;
+        // One AI per folder tab: that folder's own Claude Code tab is taken, so this one stays and is said so once.
+        const target = localNode().repos.find((repo) => within(repo.path, one.cwd) && within(one.cwd, repo.path));
+        const typedAt = lastInputAt.get(tabKey);
+        if (target && (sessions.get(sessionKey(localNodeId, target.id))?.state.kind ?? "closed") !== "closed") {
+          tabSettled.add(String(one.pid));
+          watchedTabs.delete(tabKey);
+          window.webContents.send(channels.outsideMoved, localNodeId, target.id, null, nodes.list(), "tabBusy", tabKey);
+          continue;
+        }
+        const carry = await carriedOf(one.pid);
+        const ended = await endClaude(one, () => lastInputAt.get(tabKey) === typedAt);
+        if (ended === "busy") continue;
+        tabSettled.add(String(one.pid));
+        watchedTabs.delete(tabKey);
+        if (ended === "stuck") { console.log(`terminal-tab claude ${one.pid} did not exit; left as it is`); continue; }
+        // The folder the busy check looked at (its match is case-insensitive); addFolder's is exact and could register a twin.
+        const { nodes: list, repoId } = target ? { nodes: nodes.list(), repoId: target.id } : addFolder(localNode(), one.cwd);
+        if (carry) carriedLaunches.set(sessionKey(localNodeId, repoId), { ...carry, at: Date.now() });
+        if (!window.isDestroyed()) window.webContents.send(channels.outsideMoved, localNodeId, repoId, tabResume(one) ?? null, list, "tab", tabKey);
+      }
+      // Its grace runs from the claude line, or from an Enter up to 2 min after it: a first run's trust question, answered
+      // late, starts the claude only then. Never later, or a watch whose claude never came would live on every Enter.
+      for (const key of tabs.values()) {
+        const told = watchedTabs.get(key) ?? 0;
+        const since = Math.max(told, Math.min(lastEnterAt.get(key) ?? 0, told + 120_000));
+        if (!found.has(key) && lookedAt - since >= WATCH_GRACE_MS) watchedTabs.delete(key);
+      }
+    } finally {
+      tabLooking = false;
+      if (tabAgain) { tabAgain = false; void lookTabs().catch((error) => console.log("terminal-tab look failed:", String(error))); }
+    }
+  };
+  const lookTabsSoon = () => { for (const ms of [1500, 4000]) setTimeout(() => void lookTabs().catch((error) => console.log("terminal-tab look failed:", String(error))), ms).unref(); };
+  // The window's note that a `claude` line was entered in a terminal tab (the only thing that starts watching one).
+  ipcMain.on(channels.claudeLine, (_event, key: unknown) => {
+    if (typeof key !== "string" || !key.startsWith(`${localNodeId}::`) || !key.endsWith("::terminal")) return;
+    watchedTabs.set(key, Date.now());
+    lookTabsSoon();
+  });
+  // Lepons has started: one check of terminals' Claudes, 5 s after the window loaded. The phone app coming to the front
+  // (phone/server.ts streamOpened, via startPhoneHost's phoneCameToFront) runs the same check.
+  window.webContents.once("did-finish-load", () => setTimeout(() => void lookAtStart().catch((error) => console.log("outside claude start look failed:", String(error))), 5000).unref());
 
   ipcMain.handle(channels.addLocalFolder, async () => {
     const picked = await dialog.showOpenDialog({
@@ -5965,7 +6087,12 @@ app.whenReady().then(() => {
     }
     forgetChangedKeyAnswers(node.id);
     const key = sessionKey(nodeId, repoId, terminal, bot);
-    const skipAsking = bot === undefined ? bypass === true : own !== undefined && botLaunchBypass(own);
+    // A moved terminal claude's permissions are its own, not the bypass the window passes (carriedLaunches).
+    // Taken once, here, with the bypass: a later move to the same folder cannot change what this session relaunches with.
+    const moved = carriedLaunches.get(key);
+    carriedLaunches.delete(key);
+    const carry = moved && Date.now() - moved.at <= 60_000 && !plain && bot === undefined && node.agent === "claude" ? moved : undefined;
+    const skipAsking = carry ? carry.bypass : bot === undefined ? bypass === true : own !== undefined && botLaunchBypass(own);
     // Known before it connects: a session still connecting, or one whose PC is off, is the phone's to see and close too.
     // Not over a running one's: a restart that fails leaves that session, and stopping it needs its own agent's name.
     if (!sessionExecutor.has(key)) sessionExecutor.set(key, plain ? "shell" : node.agent);
@@ -6064,7 +6191,7 @@ app.whenReady().then(() => {
     if (!plain && !firstPrompt && bot === undefined) updatedThisRun.add(updateKey);
     // A PC's own terminal has no folder: home, as a remote login lands there too.
     const cwd = repo?.path ?? (node.kind === "local" ? homedir() : undefined);
-    const { session, survives } = buildSession(node, key, cwd, cols, rows, launch, update, plain, skipAsking, repo?.label, bot !== undefined);
+    const { session, survives } = buildSession(node, key, cwd, cols, rows, launch, update, plain, skipAsking, repo?.label, bot !== undefined, carry?.flags);
     sessions.set(key, session);
     // Only the same AI reattached in tmux keeps its record; any other open starts a CLI that reports its own. `replace`
     // (a fresh start, or a picked conversation) killed the tmux session above: a new CLI too.
@@ -6126,13 +6253,14 @@ app.whenReady().then(() => {
         const back = node.kind !== "local" || !cwd ? "" : process.platform === "win32" ? `cd /d "${cwd}" && ` : `cd ${posixQuote(cwd)} && `;
         // A bot never continues a conversation: it would take up the person's newest in the folder.
         const goOn = (await plan(bot === undefined, false)).launch;
-        session.write(`${back}${launchLine(node, key, cwd, goOn, false, false, skipAsking, repo?.label, bot !== undefined)}\r`);
+        session.write(`${back}${launchLine(node, key, cwd, goOn, false, false, skipAsking, repo?.label, bot !== undefined, carry?.flags)}\r`);
         const fork = agentSpec(node.agent).forkCommand;
         if (fork) typeFork(fork, Date.now());
       })(),
     } : undefined;
     if (watch) agentWatch.set(key, watch);
     let outputQuiet: NodeJS.Timeout | undefined;
+    let tabQuiet: NodeJS.Timeout | undefined;
     // A character split between two chunks (Korean is 3 bytes) waits for its rest instead of showing as U+FFFD.
     // One per session: it goes with this closure when the session does.
     const decoder = new StringDecoder("utf8");
@@ -6142,6 +6270,12 @@ app.whenReady().then(() => {
         clearTimeout(outputQuiet);
         outputQuiet = setTimeout(() => lookAt(node), OUTPUT_QUIET_MS);
         outputQuiet.unref();
+      }
+      // A watched terminal tab going quiet for TAB_QUIET_MS is one more look (its claude may have finished a turn).
+      if (watchedTabs.has(key)) {
+        clearTimeout(tabQuiet);
+        tabQuiet = setTimeout(() => void lookTabs().catch((error) => console.log("terminal-tab look failed:", String(error))), TAB_QUIET_MS);
+        tabQuiet.unref();
       }
       const text = decoder.write(chunk);
       screen.ring.push(chunk);
@@ -6222,7 +6356,11 @@ app.whenReady().then(() => {
     if (!isTerminalReport(data)) {
       const at = Date.now();
       lastInputAt.set(key, at);
-      if (data === "\r") lastEnterAt.set(key, at);
+      if (data === "\r") {
+        lastEnterAt.set(key, at);
+        // A tab whose claude is being watched: an Enter there is one more look.
+        if (watchedTabs.has(key)) lookTabsSoon();
+      }
     }
     sessions.get(key)?.write(data);
   });
@@ -7045,6 +7183,7 @@ app.whenReady().then(() => {
   const openBotSession = (bot: Bot, first?: string) =>
     openOrRestart(bot.nodeId, bot.repoId, 120, 40, false, bot.executor, false, false, false, firstPromptOf(bot.nodeId, bot.repoId, first, bot.slug), bot.slug);
   phoneHost = startPhoneHost({
+    phoneCameToFront: () => void lookAtStart().catch((error) => console.log("outside claude look failed:", String(error))),
     userData, window, ipcMain, safeStorage, nodes, sessions, screens, sessionExecutor, shareOutages, lastInputAt, lineSentAt,
     readTokenStats, workflowOf, accountsOf, machineOf, stopSessionKey, repoOf,
     botName: botNameOf,

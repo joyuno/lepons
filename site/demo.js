@@ -1,3 +1,28 @@
+/* A phone in low power or data-saver mode refuses autoplay. Then the first touch anywhere on the page
+   starts the clips that should be playing: the hero loop always, a feature clip while on screen. */
+let retryOnTouch = () => {};
+(() => {
+  const loop = document.querySelector(".loop video");
+  let armed = false;
+  // touchend and click count as a tap for playback on phones; pointerdown does not.
+  const go = () => {
+    if (!armed) return;
+    armed = false;
+    removeEventListener("touchend", go, true);
+    removeEventListener("click", go, true);
+    if (loop?.paused) loop.play().catch(retryOnTouch);
+    const clip = document.querySelector(".dframe video");
+    if (clip?.paused && clip.dataset.onScreen === "1" && !clip.controls) clip.play().catch(retryOnTouch);
+  };
+  retryOnTouch = () => {
+    if (armed) return;
+    armed = true;
+    addEventListener("touchend", go, { capture: true, passive: true });
+    addEventListener("click", go, { capture: true, passive: true });
+  };
+  if (loop) loop.play().catch(retryOnTouch);
+})();
+
 /* The hero's feature clips: one tab per feature. A clip plays while the player is on screen and hands
    over to the next tab when it ends. With motion reduced nothing plays by itself: the clip gets controls.
    Narrow screens get each clip's 4:5 cut (-m), framed on where the action is, instead of a shrunk window. */
@@ -15,7 +40,7 @@
   let onScreen = false;
   if (still) video.controls = true;
 
-  const play = () => { if (onScreen && !still) video.play().catch(() => {}); };
+  const play = () => { if (onScreen && !still) video.play().catch(retryOnTouch); };
   const show = (index, focus) => {
     at = index;
     tabs.forEach((tab, i) => { tab.setAttribute("aria-selected", String(i === at)); tab.tabIndex = i === at ? 0 : -1; });
@@ -45,6 +70,7 @@
   if ("IntersectionObserver" in window) {
     new IntersectionObserver(([entry]) => {
       onScreen = entry.isIntersecting;
+      video.dataset.onScreen = onScreen ? "1" : "";
       if (onScreen) play(); else video.pause();
     }, { threshold: 0.3 }).observe(video);
   }

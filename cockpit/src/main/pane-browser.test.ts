@@ -19,7 +19,7 @@ const fake = {
   session: {
     fromPartition(partition: string) {
       let s = sessions.get(partition);
-      if (!s) sessions.set(partition, (s = Object.assign(new EventEmitter(), { setPermissionRequestHandler() {}, setPermissionCheckHandler() {} })));
+      if (!s) sessions.set(partition, (s = Object.assign(new EventEmitter(), { setPermissionRequestHandler() {}, setPermissionCheckHandler() {}, protocol: { handle() {} } })));
       return s;
     },
   },
@@ -82,6 +82,7 @@ const pane = registerPaneBrowser({
   ensureKeyReady: async () => ({ ok: true }),
   sshOptions: () => { throw new Error("unused"); },
   zoom() {},
+  fileRequest: async () => new Response(null),
 });
 await handlers.get(channels.webRoute)!({}, "local");
 await handlers.get(channels.webRoute)!({}, "mac");

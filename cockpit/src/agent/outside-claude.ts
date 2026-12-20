@@ -103,33 +103,131 @@ const TOOL_SHELLS = new Set(["bash", "sh", "zsh", "fish", "pwsh", "powershell"])
 export const shellUnder = (pid: number, table: Table): boolean =>
   [...table.values()].some((child) => child.ppid === pid && TOOL_SHELLS.has(plainName(child.name)));
 
-/** A person at an IDE is at the PC, and moving would cut the IDE's link: only while they are on the phone. */
-export const mayMove = (from: ReturnType<typeof startedFrom>, phoneInFront: boolean): boolean =>
-  from === "terminal" || (from === "ide" && phoneInFront);
+/**
+ * A Windows command line (Win32_Process.CommandLine) as its words, as the C runtime splits it: double quotes group;
+ * backslashes are literal unless before a quote, where 2n of them are n and the quote groups, 2n+1 are n and a quote.
+ */
+export function commandWords(line: string): string[] {
+  const words: string[] = [];
+  let word: string | undefined;
+  let quoted = false;
+  for (let i = 0; i < line.length; i++) {
+    const c = line[i]!;
+    if (c === "\\") {
+      let n = 1;
+      while (line[i + n] === "\\") n++;
+      const beforeQuote = line[i + n] === '"';
+      word = (word ?? "") + "\\".repeat(beforeQuote ? n >> 1 : n);
+      if (beforeQuote && n % 2 === 1) { word += '"'; i += n; } else i += n - 1;
+    }
+    else if (c === '"') { quoted = !quoted; word ??= ""; }
+    else if (/\s/.test(c) && !quoted) { if (word !== undefined) words.push(word); word = undefined; }
+    else word = (word ?? "") + c;
+  }
+  if (word !== undefined) words.push(word);
+  return words;
+}
+
+/** The options a terminal's claude keeps in its Claude Code tab, and how many values each takes ("many": up to the next option). From `claude --help`, 2.1.353. */
+const CARRIED: Readonly<Record<string, 0 | 1 | "many">> = {
+  "--permission-mode": 1, "--allow-dangerously-skip-permissions": 0, "--model": 1, "--fallback-model": 1, "--effort": 1,
+  "--agent": 1, "--agents": 1, "--append-system-prompt": 1, "--system-prompt": 1, "--setting-sources": 1, "--autocompact": 1,
+  "--plugin-dir": 1, "--add-dir": "many", "--mcp-config": "many", "--allowedTools": "many", "--allowed-tools": "many",
+  "--disallowedTools": "many", "--disallowed-tools": "many", "--tools": "many", "--strict-mcp-config": 0, "--verbose": 0,
+  "--ide": 0, "--chrome": 0, "--no-chrome": 0, "--brief": 0, "--disable-slash-commands": 0, "--safe-mode": 0,
+  "--restricted": 0, "--ax-screen-reader": 0,
+};
+
+/**
+ * What a terminal's claude was started with that its Claude Code tab starts with too: permissions, model, effort,
+ * tools, folders, MCP servers, prompts. Not which conversation (the move resumes it), its name, or --settings
+ * (Lepons' own carries the status line and the cards; Claude takes one). `bypass`: --dangerously-skip-permissions,
+ * which the launch adds itself. A value cmd.exe cannot carry (`"`, `%`, `!`, a line break) drops its option.
+ * Undefined when the words are not a claude's.
+ */
+export function carriedFlags(words: readonly string[]): { flags: string[]; bypass: boolean } | undefined {
+  const at = words.findIndex((word) => /^(claude(\.cmd)?|cli\.m?js)$/.test(plainName(word)));
+  if (at < 0) return undefined;
+  const flags: string[] = [];
+  let bypass = false;
+  for (let i = at + 1; i < words.length; i++) {
+    const word = words[i]!;
+    const eq = word.startsWith("--") ? word.indexOf("=") : -1;
+    const name = eq < 0 ? word : word.slice(0, eq);
+    if (name === "--dangerously-skip-permissions") { bypass = true; continue; }
+    const arity = CARRIED[name];
+    if (arity === undefined) continue;
+    const values = eq < 0 ? [] : [word.slice(eq + 1)];
+    while (eq < 0 && arity !== 0 && i + 1 < words.length && !words[i + 1]!.startsWith("-") && (arity === "many" || values.length === 0)) values.push(words[++i]!);
+    if ((arity === 0) !== (values.length === 0) || values.some((value) => /["%!\r\n]/.test(value))) continue;
+    flags.push(name, ...values);
+  }
+  return { flags, bypass };
+}
 
 /** A just-started session's grace: Lepons' own reports its conversation within it (SessionStart). */
 const START_GRACE_MS = 10_000;
-/** How long a conversation goes unwritten before it counts as left: the person may still be reading or typing. */
-export const QUIET_MS = 10 * 60_000;
-/** The same while the phone app is open in front: the person is on the phone, not at that terminal. */
-export const QUIET_PHONE_MS = 20_000;
+/** How long a conversation goes unwritten before Lepons, starting up, counts its terminal Claude as left. */
+export const START_QUIET_MS = 60_000;
 
 /**
- * The sessions to move now, all but who started them (startedFrom, asked after: it costs a process table).
+ * The sessions to move when Lepons starts, all but who started them (startedFrom, asked after: it costs a process table).
  * `known`: the conversations Lepons' own sessions reported; `openFolders`: folders with a Lepons session open (one AI
- * per folder there; a session not reported yet is caught here too); `settled`: moved, given up on, or not a person's
- * -- never tried again; `idleBefore`: idle at the look before too; `phoneInFront`: the phone app is open and connected;
- * `pcIdleMs`: how long this PC has had no key or mouse input -- someone typing a next line in that terminal is at it.
+ * per folder there); `idleBefore`: idle at the first of the two looks too.
  */
-export function toMove(seen: readonly SeenClaude[], ctx: { known: ReadonlySet<string>; openFolders: readonly string[]; settled: ReadonlySet<string>; idleBefore: ReadonlySet<string>; phoneInFront: boolean; pcIdleMs: number; now: number }): SeenClaude[] {
-  const quiet = ctx.phoneInFront ? QUIET_PHONE_MS : QUIET_MS;
-  if (ctx.pcIdleMs < quiet) return [];
+export function atStartToMove(seen: readonly SeenClaude[], ctx: { known: ReadonlySet<string>; openFolders: readonly string[]; idleBefore: ReadonlySet<string>; now: number }): SeenClaude[] {
   return seen.filter((one) =>
-    one.entrypoint === "cli" && one.lastWrite !== undefined && ctx.now - one.lastWrite >= quiet &&
+    one.entrypoint === "cli" && one.lastWrite !== undefined && ctx.now - one.lastWrite >= START_QUIET_MS &&
     one.status === "idle" && ctx.idleBefore.has(one.sessionId) &&
     isConversationId(one.sessionId) && ctx.now - one.startedAt >= START_GRACE_MS &&
-    !ctx.known.has(one.sessionId) && !ctx.settled.has(one.sessionId) && !ctx.openFolders.some((folder) => within(one.cwd, folder)));
+    !ctx.known.has(one.sessionId) && !ctx.openFolders.some((folder) => within(one.cwd, folder)));
 }
+
+/**
+ * The Lepons terminal tab a `claude` was typed in: the tab key of the first ancestor of `pid` that is a tab's shell
+ * (`tabs`: shell pid -> tab session key). Undefined when none is (another terminal's), or the table does not hold it.
+ * `pid` itself is never a tab: the claude is not the shell.
+ */
+export function terminalTabOf(pid: number, table: Table, tabs: ReadonlyMap<number, string>): string | undefined {
+  if (!table.has(pid)) return undefined;
+  const walked = new Set<number>([pid]);
+  for (let at = table.get(pid)?.ppid; at !== undefined && at > 0 && !walked.has(at); at = table.get(at)?.ppid) {
+    const tab = tabs.get(at);
+    if (tab !== undefined) return tab;
+    walked.add(at);
+  }
+  return undefined;
+}
+
+/** How long a tab's person must have left the keyboard alone before its claude is moved: they may be about to type again. */
+export const TAB_QUIET_MS = 3_000;
+
+/**
+ * Whether a `claude` typed in a Lepons terminal tab moves to that tab's Claude Code tab now, waits for a better moment,
+ * or never does (not a person's typed run, or no conversation id to resume). `typed`: when the tab last got a key and
+ * its last Enter (epoch ms; absent: none). Left untouched since it started, it moves at once; once typed in, only with
+ * no line half-typed, a quiet {@link TAB_QUIET_MS}, and idle at the look before too.
+ */
+export function tabToMove(one: SeenClaude, typed: { lastInputAt?: number; lastEnterAt?: number }, ctx: { idleBefore: ReadonlySet<string>; now: number }): "now" | "wait" | "never" {
+  if (one.entrypoint !== "cli" || !isConversationId(one.sessionId)) return "never";
+  if (one.status !== "idle") return "wait";
+  const input = typed.lastInputAt;
+  if (input === undefined || input <= one.startedAt) return "now";
+  return input > (typed.lastEnterAt ?? 0) || ctx.now - input < TAB_QUIET_MS || !ctx.idleBefore.has(one.sessionId) ? "wait" : "now";
+}
+
+/**
+ * A tab's claude that "wait"s only for the person's quiet (idle, no line half-typed) will be movable shortly with no
+ * further event: one follow-up look is due after {@link TAB_QUIET_MS}. Busy, or a line pending, comes with its own event (output, Enter).
+ */
+export const tabFollowUp = (one: SeenClaude, typed: { lastInputAt?: number; lastEnterAt?: number }): boolean =>
+  one.status === "idle" && (typed.lastInputAt ?? 0) <= (typed.lastEnterAt ?? 0);
+
+/** A watch on a tab may end on a look that found no claude only once the claude had time to show (a cold start loads MCP servers and plugins). */
+export const WATCH_GRACE_MS = 10_000;
+
+/** What a tab's claude is resumed by: its conversation once one is written, else nothing (a fresh Claude Code tab). */
+export const tabResume = (one: SeenClaude): string | undefined => (one.lastWrite !== undefined ? one.sessionId : undefined);
 
 /**
  * Ends a terminal's Claude gently, never while it works: before each step it is looked at again and left running

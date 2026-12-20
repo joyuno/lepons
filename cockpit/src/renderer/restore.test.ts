@@ -199,3 +199,25 @@ test("a picked 1×1's mark, on a lone pane, round-trips through text and a resto
   const { grid: _, ...plain } = lone;
   assert.equal("grid" in readLayout(JSON.stringify(layoutOf(plain, {})), fileProject)!.tree, false);
 });
+
+test("a file's web tab is saved as its file, not its address, and comes back to be given a new one", () => {
+  const live: SavedPane = { kind: "leaf", id: "pane-root", project: "pc::a", active: 0, tabs: [
+    { kind: "web", web: { nodeId: "pc", url: "lepons-file://0123456789abcdef0123456789abcdef/docs/a.html", file: "C:/p/docs/a.html", title: "A" } as never }] };
+  const saved = layoutOf(live, {});
+  assert.deepEqual(saved.tree, { kind: "leaf", id: "pane-root", project: "pc::a", active: 0,
+    tabs: [{ kind: "web", web: { nodeId: "pc", url: "about:blank", file: "C:/p/docs/a.html" } }] });
+  const read = readLayout(JSON.stringify(saved), fileProject)!;
+  assert.deepEqual(read.tree, saved.tree);
+  assert.equal(restorable(read, () => true, (id) => id === "pc").files, 1);
+  assert.deepEqual(restorable(read, () => true, () => false).gone, ["C:/p/docs/a.html"], "a PC gone names the file");
+});
+
+test("a saved file address, or a web tab's file that is not a path, is dropped on read", () => {
+  const text = JSON.stringify({ version: 2, executors: {}, tree: { kind: "leaf", id: "pane-root", project: "pc::a", active: 0, tabs: [
+    { kind: "web", web: { nodeId: "pc", url: "lepons-file://0123456789abcdef0123456789abcdef/a.html" } },
+    { kind: "web", web: { nodeId: "pc", url: "about:blank", file: 3 } },
+    { kind: "web", web: { nodeId: "pc", url: "about:blank", file: "" } },
+    { kind: "web", web: { nodeId: "pc", url: "about:blank", file: "/home/u/a.pdf" } },
+  ] } });
+  assert.deepEqual(leaves(readLayout(text, fileProject)!.tree)[0]!.tabs, [{ kind: "web", web: { nodeId: "pc", url: "about:blank", file: "/home/u/a.pdf" } }]);
+});

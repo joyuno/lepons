@@ -1,24 +1,19 @@
 import Constants from "expo-constants";
-import { Linking, Platform } from "react-native";
+import * as PlayUpdate from "expo-in-app-updates";
+import { Alert, Linking, Platform } from "react-native";
+
+import { fmt, t } from "./i18n.ts";
+import { newerVersion, shouldAsk } from "./phone/update-ask.ts";
+import { loadDeclinedUpdate, saveDeclinedUpdate } from "./store.ts";
+
+export { newerVersion };
 
 /** This build's version, as app.json says. */
 export const installed = Constants.expoConfig?.version ?? "";
 
-/** Set in eas.json's production-apk profile: the APK on GitHub and lepons.app, not Play's. */
-const fromGithub = process.env.EXPO_PUBLIC_STORE === "github";
-
 const APP_STORE = "https://apps.apple.com/app/id6829282468";
 /** Play shows a closed-test tester the test version on the same page. */
 const PLAY = "https://play.google.com/store/apps/details?id=app.lepons.mobile";
-/** The latest release's APK, the same file lepons.app links to. */
-const APK = "https://github.com/joyuno/lepons/releases/latest/download/Lepons-Android.apk";
-
-/** True when x.y.z `a` is later than `b`. */
-export const newerVersion = (a: string, b: string): boolean => {
-  const x = a.split(".").map(Number), y = b.split(".").map(Number);
-  for (let i = 0; i < Math.max(x.length, y.length); i++) if ((x[i] || 0) !== (y[i] || 0)) return (x[i] || 0) > (y[i] || 0);
-  return false;
-};
 
 /**
  * The App Store's current version of this app, undefined when it cannot say.
@@ -37,13 +32,13 @@ export async function storeVersion(): Promise<string | undefined> {
 }
 
 /**
- * Where this copy updates. A store app cannot replace itself, so this opens the place that can: the APK for a copy
- * from GitHub or lepons.app, Play for Play's (testers included), and on an iPhone the App Store -- or TestFlight
- * when this build is newer than the store's or the store has none, which only a TestFlight build can be.
+ * Where this copy updates. A store app cannot replace itself, so this opens the place that can: Play (testers
+ * included), and on an iPhone the App Store -- or TestFlight when this build is newer than the store's or the store
+ * has none, which only a TestFlight build can be.
  */
 export function openUpdate(latest: string | undefined): void {
   if (Platform.OS === "android") {
-    void Linking.openURL(fromGithub ? APK : PLAY);
+    void Linking.openURL(PLAY);
     return;
   }
   const testflight = latest === undefined || newerVersion(installed, latest);
@@ -53,3 +48,32 @@ export function openUpdate(latest: string | undefined): void {
 
 /** The store page, as settings' 업데이트 opens it: the App Store's version is asked first, to tell TestFlight from the store. */
 export const openStore = () => void storeVersion().then(openUpdate);
+
+/**
+ * On open: a newer store version asks once per version, and one turned down waits for a later one. Android hands it to
+ * Play's own full-screen update (Play's in-app updates); an iPhone has no such thing, so an alert offers the App Store.
+ * Anything that fails (not from Play, no Play services, offline) says nothing.
+ */
+export async function askToUpdate(): Promise<void> {
+  try {
+    const declined = await loadDeclinedUpdate();
+    if (Platform.OS === "android") {
+      const play = await PlayUpdate.checkForUpdate();
+      const code = play.storeVersion ?? undefined;
+      // An update already under way must be resumed, Play says; otherwise only a version code not yet turned down.
+      if (!play.updateInProgress && (!play.updateAvailable || code === undefined || code === declined)) return;
+      const off = PlayUpdate.addUpdateListener("updateCancelled", () => {
+        off();
+        if (code !== undefined) void saveDeclinedUpdate(code);
+      });
+      if (!(await PlayUpdate.startUpdate(true).catch(() => false))) off();
+      return;
+    }
+    const latest = await storeVersion();
+    if (!shouldAsk(installed, latest, declined)) return;
+    Alert.alert(t.updateAskTitle, fmt(t.updateAskBody, { latest }), [
+      { text: t.updateAskLater, style: "cancel", onPress: () => void saveDeclinedUpdate(latest) },
+      { text: t.updateAskNow, onPress: () => openUpdate(latest) },
+    ]);
+  } catch { /* nothing to ask */ }
+}
