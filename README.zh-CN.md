@@ -45,7 +45,9 @@
 
 ### 2. 在一个窗口里使用所有机器的 AI 智能体
 
-- 点击文件夹，选择 **Claude Code、Codex、Grok、Antigravity、Cursor、OpenCode** 或终端，即在该文件夹中打开。本机和通过 SSH 访问的虚拟机、服务器都一样。本机和在其终端中直接打开的 Claude 都超过 10 分钟未使用时，这个 Claude 会移到 Lepons 里继续同一个对话（**⚙ 设置** 中的 **将在终端中打开的 Claude 也移到 Lepons**）。
+- 点击文件夹，选择 **Claude Code、Codex、Grok、Antigravity、Cursor、OpenCode** 或终端，即在该文件夹中打开。本机和通过 SSH 访问的虚拟机、服务器都一样。
+- **在终端中输入的 `claude` 也会移到 Lepons**：在 Lepons 终端标签页中运行 `claude`，它会移到该文件夹的 Claude Code 标签页。在本机其他终端中打开的 Claude，会在 Lepons 启动或打开手机应用时检查，空闲超过 1 分钟就移过来继续同一个对话。同一文件夹中开了多个时保持原样。可在 **⚙ 设置** 的 **将在终端中打开的 Claude 也移到 Lepons** 中开关。
+- **关闭后重新打开**：重新打开 Lepons 时可以恢复上次的界面。在 Windows 上，终端标签页中的 Claude 对话也会在 Claude Code 标签页中继续。用 `/exit` 或 `/quit` 结束 AI 时，该会话也会一起关闭。
 - **本地 LLM 和 API 密钥模型**：用 OpenCode 运行自有服务器上的模型（Ollama、LM Studio、vLLM），或 OpenRouter、OpenAI、Anthropic、Google Gemini、DeepSeek、Groq 的 API 密钥模型。打开会话时在 **我的 LLM** 中选择；API 密钥只加密保存在本机的 **⚙ 设置 → 我的 API 密钥** 中，用身份验证器验证码查看原文。
 - 在标题栏的 **窗格布局** 中选择横竖形状，即可把屏幕均匀拆分为最多十二个窗格（每行最多六个）。每打开一个新会话，布局会扩大一级。一个面板以标签形式汇集一个项目（一台机器和一个文件夹）的 AI 会话、终端和文件；把标签拖到面板边缘即可拆出新面板。
 - **Chat UI（测试版）**：在 **⚙ 设置 → 显示** 中打开后，Claude Code 和 Codex 会话会以气泡显示，代码和表格排版清楚。附加文件和切换模型也在这个画面里完成。在 Claude 会话中输入 `/config` 或 `/permissions`，就能在 Lepons 窗口中修改默认权限模式、自动压缩、回答语言和权限规则；输入 `/agents`、`/hooks`、`/status` 可查看子代理、钩子、账号和用量限额。

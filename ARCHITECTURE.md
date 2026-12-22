@@ -91,12 +91,12 @@ into the AI) and why every key sent for a card is re-checked against the screen 
 
 Each of these has a `*.test.ts` beside it; read the tests first to see what the code promises.
 
-### Planned: structured events from CLI hooks
+### Structured events from CLI hooks
 
-Screen reading is the weakest link. The plan is to layer **structured events from the CLIs' own hooks** on top, starting
-with permission cards for Claude Code (the CLI tells Lepons "I am asking permission for X" instead of Lepons inferring
-it from pixels). Screen reading stays as the fallback for CLIs and versions without hooks, and for anything a hook does
-not cover. This is a plan, not code that exists yet; if you want to work on it, open an issue first.
+Screen reading is the weakest link, so Claude Code's permission and question cards come from **its own hooks**
+(`cockpit/src/agent/claude-hooks.ts`): the CLI tells Lepons "I am asking permission for X" instead of Lepons inferring it
+from the screen. Screen reading stays as the fallback for CLIs and versions without hooks, and for anything a hook does
+not cover.
 
 ## Other things worth knowing
 
