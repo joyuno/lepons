@@ -11,7 +11,7 @@ import { NodeSession } from "../ssh/session.ts";
 import { LocalSession, sanitizedRunEnv } from "../session/local.ts";
 import { localMachine, machineFor, type Changed, type Machine } from "../machine/machine.ts";
 import { localResources, parseResources, resourceScript, type CpuSample } from "../machine/resources.ts";
-import { execInPty, execStatus, probeCapabilities, probeTimeoutMs, type CapabilityResult, readTmuxVersion, runRemote, runRemoteStatus, tmuxVersions } from "../ssh/capabilities.ts";
+import { execInPty, execStatus, probeCapabilities, probeTimeoutMs, type CapabilityResult, readDarwin, readTmuxVersion, runRemote, runRemoteStatus, tmuxVersions } from "../ssh/capabilities.ts";
 import { agents, agentSpec, answerTrust, delegateAgents, envPrefix, isAgentKind, isConversationId, botCompactFlag, botDenyFlag, launchFlags, launchResume, mcpCommandAgents, mcpFileAgents, mcpFileWith, mcpRegisterScript, mcpUnregisterScript, parseMcpList, registrationAgrees, resumeLine, startQuestion, toolsBridgeAgents, typeWhenSettled, usageLimitAgents, withUpdate, type Executor, type Resume } from "../agent/agents.ts";
 import { ExecutorCheckError, localLaunch, localProbe, runReadOnly } from "../agent/delegate.ts";
 import { answerFeed, approveInDialog, defaultChiefInput, leaderRename, importMemoryNote, botAllowsKey, botLaunchBypass, botReport, driveNotes, noteRun, readMemory, removeBot, resolveAccount, resolveLlm, retiredDone, retiredKillCommand, saveMemory, settleApprovalWaits, saveBot, saveBotJob, scheduledAllow, schedulesInstead, settingNotes, type BotDeps, type BotInput } from "./bots.ts";
@@ -21,12 +21,12 @@ import { owns, ownsScript, type BotNames } from "../workflow/owner.ts";
 import { listRoutines } from "../agent/routines.ts";
 import { parseAutomationRows, parseCloudList, type CodexCloudTask } from "../agent/codex-automations.ts";
 import { controlOsJob, describeLines, editOsJob, listOsJobs, osJobName, parseDescribed, type DescribeItem, type OsJob, type OsJobApprove } from "../agent/os-jobs.ts";
-import { describeWhen, installSchedule, NO_SESSION, parseWhen, readSchedule, removeSchedule, runLog, runLogs, runScheduleNow, scheduleTextProblem, setPaused, type ScheduleInfo, type When } from "../agent/schedule.ts";
+import { describeWhen, installSchedule, macLaunchersRefresh, NO_SESSION, parseWhen, readSchedule, removeSchedule, runLog, runLogs, runScheduleNow, scheduleTextProblem, setPaused, type ScheduleInfo, type When } from "../agent/schedule.ts";
 import { pushTitle } from "../phone/push.ts";
 import { agentBinDirs, agentPath, freshWindowsPath, installBlock, installLine, loginReply, loginWatch, outputTail, regValue, sudoAsks, tmuxInstallLine } from "../agent/install.ts";
 import { suggestShares, type Manifests } from "../repo/suggest.ts";
 import { agentSettled as settledIn, recordLook, confirmGone, spacedLooks, type AgentProbe } from "../session/agent-life.ts";
-import { parseTmuxScroll, tmuxCommand, tmuxKillCommand, tmuxLoginCommand, tmuxScope, tmuxScrollCommand, tmuxSessionName } from "../session/tmux.ts";
+import { onEachServer, parseTmuxScroll, tmuxCommand, tmuxHasCommand, tmuxKillCommand, tmuxLoginCommand, tmuxPaneQuit, tmuxScope, tmuxScrollCommand, tmuxSessionName } from "../session/tmux.ts";
 import type { Session, SessionState } from "../session/state.ts";
 import type { BrowseResult } from "../browse/types.ts";
 import { openForwardTunnel, openReverseTunnel, type Tunnel } from "../ssh/tunnel.ts";
@@ -82,7 +82,7 @@ import { readRelay } from "../mcp/read-relay.ts";
 import { reachableSessions } from "../mcp/sessions.ts";
 import { callerSession, SESSION_HEADER, SESSION_VARIABLE, sessionHeaderValue } from "../mcp/caller.ts";
 import { CODEX_START_CMD, CODEX_START_SH, codexStartFlag, codexStartScript, newTalkRead, recordAfter, recordedId, recordFits, type SessionRecord } from "../agent/session-start.ts";
-import { atStartToMove, carriedFlags, commandWords, endGently, PROCESS_TABLE_WINDOWS, processTable, seenFromAgents, shellUnder, startedFrom, TAB_QUIET_MS, WATCH_GRACE_MS, tabFollowUp, tabResume, tabToMove, terminalTabOf, type SeenClaude } from "../agent/outside-claude.ts";
+import { atStartToMove, carriedFlags, CLOSING_MS, commandWords, cutOffTalk, endGently, folderTab, othersIn, PROCESS_TABLE_WINDOWS, processTable, seenFromAgents, shellUnder, startedFrom, TAB_QUIET_MS, WATCH_GRACE_MS, tabFollowUp, tabResume, tabToMove, terminalTabOf, together, type SeenClaude } from "../agent/outside-claude.ts";
 import { hookHolds } from "./hook-holds.ts";
 import { placeFor, registerClaudeConfig } from "./claude-config-io.ts";
 import { hookCardOf, hookReply, RELEASE } from "../agent/claude-hooks.ts";
@@ -170,6 +170,7 @@ import {
   type HookAnswer,
 } from "../shared/ipc.ts";
 import { heldPictures, parseTranscript, projectSlug, rewoundRecord, transcriptDir, transcriptId } from "../workflow/transcript.ts";
+import { slugsOf } from "../read/sessions.ts";
 import { startLlmHost, type LlmHost, type LlmLaunch } from "./llm-host.ts";
 import { bareButInstalledIsUnknown, LoginCache } from "./subscription-login.ts";
 import { readLidAwake, setLidAwake } from "./lid-awake.ts";
@@ -195,7 +196,7 @@ import { mergeTokenStats, remoteTokenStats, remoteUsageCommand } from "../agent/
 import { codexWatchList, TranscriptWatchers, watchRemoteRecord, type TranscriptTarget, type WatchHandle } from "./transcript-watch.ts";
 import { chatImagePath, localPath } from "../shared/image-path.ts";
 import { sessionCommands, sessionSkills } from "../phone/suggest.ts";
-import { posixQuote } from "../session/state.ts";
+import { posixQuote, quitOnExit } from "../session/state.ts";
 import type { ProbedRead } from "../workflow/probe.ts";
 import { ProbePool } from "../ssh/pool.ts";
 import type { DelegationHub } from "../mcp/server.ts";
@@ -453,14 +454,25 @@ const updatedThisRun = new Set<string>();
 /**
  * Each PC's tmux version, asked again over its login shell and saved when it changed: a tmux upgraded since (or a PC
  * added before Lepons asked) gets the start line for what it is now. An rc that hangs costs the timeout once a run.
+ * Whether it is a Mac is read and saved with it (NodeConfig.darwin), for a PC added before Lepons kept that.
  */
+/** PCs whose schedules' Mac launchers were brought up to date this run (tmuxVersionOf). */
+const launchersRefreshed = new Set<string>();
 const tmuxVersionOf = tmuxVersions(
   async (id) => {
     const node = nodes.list().find((one) => one.id === id);
     if (node?.kind !== "ssh") return undefined;
-    const reply = await machineOf(node).run("tmux -V", { login: true, timeoutMs: probeTimeoutMs });
+    const reply = await machineOf(node).run('tmux -V; echo "os:$(uname -s)"', { login: true, timeoutMs: probeTimeoutMs });
     const current = nodes.list().find((one) => one.id === id);
-    return current?.kind === "ssh" && current.destination === node.destination ? readTmuxVersion(reply?.output ?? "") : undefined;
+    if (current?.kind !== "ssh" || current.destination !== node.destination) return undefined;
+    const darwin = readDarwin(reply?.output ?? "");
+    if (darwin !== undefined && darwin !== current.darwin) nodes.save({ ...current, darwin });
+    // A Mac's schedules installed before keep up with how sessions hold tmux there (macLaunchersRefresh): once a run.
+    if (darwin && !launchersRefreshed.has(id)) {
+      launchersRefreshed.add(id);
+      void machineOf(current).run(macLaunchersRefresh()).catch(() => undefined);
+    }
+    return readTmuxVersion(reply?.output ?? "");
   },
   (id, version) => {
     const saved = nodes.list().find((one) => one.id === id);
@@ -934,8 +946,8 @@ async function retarget(node: Extract<NodeConfig, { kind: "ssh" }>, next: string
     return resolved.ok ? connectHint(probe.reason, probe.detail, resolved.identity.host, resolved.identity.port) : probe.detail;
   }
   // And another tmux, for the start line.
-  const { tmuxVersion } = probe.capabilities;
-  nodes.save({ ...moved, ...(tmuxVersion !== undefined ? { tmuxVersion } : {}) });
+  const { tmuxVersion, darwin } = probe.capabilities;
+  nodes.save({ ...moved, ...(tmuxVersion !== undefined ? { tmuxVersion } : {}), ...(darwin !== undefined ? { darwin } : {}) });
   // Another address may answer with another key: ask about it afresh.
   refusedHostKeys.dropPrefix(`${node.id} `);
   // And may be another machine: its delegated tasks are asked about again too.
@@ -1107,9 +1119,11 @@ function launchLine(
   // colours though the cockpit's terminal takes 24-bit (tmux rounds them back
   // down for a client it does not know to be RGB: tmuxCommand).
   const withEnv = (command: string): string => envPrefix({ COLORTERM: "truecolor", ...sessionEnvFor(node, scope), ...(bot ? botEnvOf(node.agent, scope) : undefined), ...llm?.env }) + shareTokenRead(node) + command;
+  // An AI the person quits (exit 0) ends its shell too, and the session closes as the stop button closes it. Not a bot's.
+  const quit = (line: string | undefined, shell: "posix" | "cmd"): string | undefined => line === undefined || bot ? line : quitOnExit(line, shell);
   if (node.kind === "local") {
     const shell = process.platform === "win32" ? "cmd" : "posix";
-    return launch(clear(agentLine((command) => command, shell), shell), shell);
+    return quit(launch(clear(agentLine((command) => command, shell), shell), shell), shell);
   }
   // The key is read from its file into this line's own subshell, and the file removed: it is never on the line, nor left in the login shell.
   const keyFile = llm?.keyFile;
@@ -1123,8 +1137,12 @@ function launchLine(
   const reattached = keyFile === undefined ? undefined : `rm -f ${posixQuote(keyFile)}`;
   // PATH again inside: a tmux server already running gives a new session its own environment, not this login's.
   const inTmux = keyed(clear(agentLine(withEnv, "posix"), "posix"));
-  if (node.useTmux) return launch(tmuxCommand(tmuxSessionName(tmuxScope(scope, plain ? "shell" : node.agent)), cwd, inTmux && `${agentPath} && ${inTmux}`, { selection, version: node.tmuxVersion, nested: t("tmux.nested"), reattached }), "posix");
-  return launch(keyed(clear(agentLine(withEnv, "posix"), "posix")), "posix");
+  const pane = inTmux && `${agentPath} && ${inTmux}`;
+  if (node.useTmux) {
+    const name = tmuxSessionName(tmuxScope(scope, plain ? "shell" : node.agent));
+    return launch(tmuxCommand(name, cwd, pane && !bot ? tmuxPaneQuit(pane, name) : pane, { selection, version: node.tmuxVersion, nested: t("tmux.nested"), reattached, darwin: node.darwin }), "posix");
+  }
+  return quit(launch(keyed(clear(agentLine(withEnv, "posix"), "posix")), "posix"), "posix");
 }
 
 function buildSession(
@@ -1164,7 +1182,7 @@ function buildSession(
       session: new NodeSession({
         ...sshOptions(node),
         term,
-        ptyCommand: tmuxLoginCommand(command!),
+        ptyCommand: tmuxLoginCommand(command!, tmuxSessionName(tmuxScope(scope, plain ? "shell" : node.agent))),
       }),
       survives: true,
     };
@@ -3883,7 +3901,7 @@ app.whenReady().then(() => {
     const claude = keys.filter((key) => sessions.get(key)?.state.kind === "ready" && sessionExecutor.get(key) === "claude");
     if (claude.length === 0 || !node.useTmux) return claude;
     const names = claude.map((key) => tmuxSessionName(tmuxScope(key, "claude")));
-    const listing = await machineOf(node).run(`tmux list-sessions -F '#{session_name} #{session_created}' 2>/dev/null; echo "@now $(date +%s)"`, { login: true });
+    const listing = await machineOf(node).run(`${onEachServer((tmux) => `${tmux} list-sessions -F '#{session_name} #{session_created}' 2>/dev/null`, node.darwin)}; echo "@now $(date +%s)"`, { login: true });
     if (listing === undefined) return [];
     const older = new Set(olderThanTunnel(listing.output, names, (Date.now() - backAt) / 1000));
     return claude.filter((_key, index) => older.has(names[index]!));
@@ -4874,6 +4892,7 @@ app.whenReady().then(() => {
   });
   /** Once, when Lepons starts: two looks 5 s apart; a terminal's Claude idle at both and unwritten for a minute moves in. */
   let startLooking = false;
+  const manySaid = new Set<string>();
   const lookAtStart = async () => {
     if (startLooking || !adoptOn() || window.isDestroyed()) return;
     startLooking = true;
@@ -4897,7 +4916,16 @@ app.whenReady().then(() => {
     const table = processTable((await localMachine.run(process.platform === "win32" ? PROCESS_TABLE_WINDOWS : "ps -A -o pid=,ppid=,comm=", { timeoutMs: 10_000 }))?.output ?? "");
     if (table.size === 0) console.log("outside claude: process table came back empty; nothing moved");
     const roots = new Set([process.pid, ...[...sessions.values()].flatMap((session) => session instanceof LocalSession && session.pid !== undefined ? [session.pid] : [])]);
+    // Those a person runs in terminals: an IDE's or a script's beside it takes no place from the one that moves.
+    const typed = seen.filter((row) => startedFrom(row.pid, table, roots) === "terminal");
     for (const one of maybe) {
+      const count = together(one, typed);
+      if (count > 1 && typed.includes(one) && !window.isDestroyed()) {
+        const folder = folderPath(one.cwd);
+        if (!manySaid.has(folder)) window.webContents.send(channels.outsideMoved, localNodeId, folder, null, nodes.list(), "outsideMany", undefined, count);
+        manySaid.add(folder);
+      }
+      if (count > 1) continue;
       // A shell under it (a background dev server, a long test) would end with it: not this time.
       if (startedFrom(one.pid, table, roots) !== "terminal" || shellUnder(one.pid, table) || !adoptOn() || window.isDestroyed()) continue;
       await moveOutside(one);
@@ -4908,11 +4936,24 @@ app.whenReady().then(() => {
   // when it was last told); with none, no `claude agents` runs at all.
   const watchedTabs = new Map<string, number>();
   const tabSettled = new Set<string>();
+  /** Tabs whose claude stays because the folder's own tab has another talk: looked at again only once that changes (stillTaken). */
+  const tabTaken = new Map<string, { pid: number; sessionId: string; folder: string }>();
+  const takenSaid = new Set<number>();
+  /** Read cheaply, one small file and no process: the same claude, on the same talk, and the folder's tab still open. */
+  const stillTaken = async (key: string): Promise<boolean> => {
+    const taken = tabTaken.get(key);
+    if (!taken) return false;
+    const now = await readFile(join(claudeDir(), "sessions", `${taken.pid}.json`), "utf8").then((text) => (JSON.parse(text) as { sessionId?: unknown }).sessionId).catch(() => undefined);
+    if (pidAlive(taken.pid) && now === taken.sessionId && (sessions.get(taken.folder)?.state.kind ?? "closed") !== "closed") return true;
+    tabTaken.delete(key);
+    return false;
+  };
   /** The conversations idle at the previous tab look. */
   let tabIdle = new Set<string>();
   let tabLooking = false;
   /** A trigger came while a look ran: one more look after it, not one per trigger. */
   let tabAgain = false;
+  const readTable = async () => processTable((await localMachine.run(process.platform === "win32" ? PROCESS_TABLE_WINDOWS : "ps -A -o pid=,ppid=,comm=", { timeoutMs: 10_000 }))?.output ?? "");
   /** `followUp`: this look is the one a "wait" asked for; it asks for no further one. */
   const lookTabs = async (followUp = false) => {
     if (watchedTabs.size === 0 || !adoptOn() || window.isDestroyed()) return;
@@ -4925,8 +4966,8 @@ app.whenReady().then(() => {
       const tabs = new Map<number, string>();
       for (const key of watchedTabs.keys()) {
         const session = sessions.get(key);
-        if (session instanceof LocalSession && session.pid !== undefined && session.state.kind !== "closed") tabs.set(session.pid, key);
-        else watchedTabs.delete(key);
+        if (!(session instanceof LocalSession) || session.pid === undefined || session.state.kind === "closed") { watchedTabs.delete(key); tabTaken.delete(key); }
+        else if (!(await stillTaken(key))) tabs.set(session.pid, key);
       }
       if (tabs.size === 0) return;
       const seen = await lookOutside((row) => !tabSettled.has(String(row.pid))).catch((error) => { console.log("terminal-tab claude: look failed:", String(error)); return undefined; });
@@ -4934,7 +4975,7 @@ app.whenReady().then(() => {
       const idleBefore = tabIdle;
       tabIdle = new Set(seen.filter((row) => row.status === "idle").map((row) => row.sessionId));
       const live = seen.filter((row) => !tabSettled.has(String(row.pid)));
-      const table = live.length > 0 ? processTable((await localMachine.run(process.platform === "win32" ? PROCESS_TABLE_WINDOWS : "ps -A -o pid=,ppid=,comm=", { timeoutMs: 10_000 }))?.output ?? "") : new Map();
+      const table = live.length > 0 ? await readTable() : new Map();
       if (live.length > 0 && table.size === 0) console.log("terminal-tab claude: process table came back empty; nothing moved");
       const found = new Set<string>();
       for (const one of live) {
@@ -4948,25 +4989,65 @@ app.whenReady().then(() => {
           setTimeout(() => void lookTabs(true).catch((error) => console.log("terminal-tab look failed:", String(error))), TAB_QUIET_MS + 500).unref();
         }
         if (verdict === "wait" || shellUnder(one.pid, table) || !adoptOn() || window.isDestroyed()) continue;
-        // One AI per folder tab: that folder's own Claude Code tab is taken, so this one stays and is said so once.
+        // One AI per folder tab: what that folder's own tab holds says what becomes of this one (folderTab).
         const target = localNode().repos.find((repo) => within(repo.path, one.cwd) && within(one.cwd, repo.path));
         const typedAt = lastInputAt.get(tabKey);
-        if (target && (sessions.get(sessionKey(localNodeId, target.id))?.state.kind ?? "closed") !== "closed") {
-          tabSettled.add(String(one.pid));
-          watchedTabs.delete(tabKey);
-          window.webContents.send(channels.outsideMoved, localNodeId, target.id, null, nodes.list(), "tabBusy", tabKey);
+        const shell = [...tabs].find(([, key]) => key === tabKey)![0];
+        const folder = target && sessionKey(localNodeId, target.id);
+        // Typed in the folder's own tab (터미널만 열기): it starts again as Claude Code, never over something else running there.
+        if (folder === tabKey && othersIn(shell, table, one.pid)) continue;
+        const held = folder !== undefined && folder !== tabKey ? sessions.get(folder) : undefined;
+        const heldTyped = folder === undefined ? undefined : lastInputAt.get(folder);
+        const pid = held instanceof LocalSession ? held.pid : undefined;
+        let main: Parameters<typeof folderTab>[2];
+        if (held && held.state.kind !== "closed") {
+          const claude = pid === undefined ? undefined : seen.find((row) => terminalTabOf(row.pid, table, new Map([[pid, folder!]])) !== undefined);
+          const bare = pid !== undefined && table.has(pid) && !othersIn(pid, table);
+          const quiet = claude
+            ? tabToMove({ ...claude, entrypoint: "cli" }, { lastInputAt: heldTyped, lastEnterAt: lastEnterAt.get(folder!) }, { idleBefore, now: Date.now() }) === "now" && !shellUnder(claude.pid, table) && !othersIn(pid!, table, claude.pid)
+            : (heldTyped ?? 0) <= (lastEnterAt.get(folder!) ?? 0) && Date.now() - (heldTyped ?? 0) >= TAB_QUIET_MS;
+          main = { bare, quiet, ...(claude ? { claude } : {}) };
+          // Its AI is only just starting (nothing under its shell yet): not a bare shell.
+          if (bare && sessionExecutor.get(folder!) !== "shell" && (held.state.kind !== "ready" || Date.now() - (sessionOpenedAt.get(folder!)?.at ?? 0) < 15_000)) continue;
+        }
+        const does = folderTab(one, typedAt === undefined || typedAt <= one.startedAt, main);
+        if (does === "taken") {
+          tabTaken.set(tabKey, { pid: one.pid, sessionId: one.sessionId, folder: folder! });
+          if (!takenSaid.has(one.pid)) window.webContents.send(channels.outsideMoved, localNodeId, target!.id, null, nodes.list(), "tabBusy");
+          takenSaid.add(one.pid);
           continue;
         }
-        const carry = await carriedOf(one.pid);
-        const ended = await endClaude(one, () => lastInputAt.get(tabKey) === typedAt);
+        if (does === "wait") {
+          if (!followScheduled) {
+            followScheduled = true;
+            setTimeout(() => void lookTabs(true).catch((error) => console.log("terminal-tab look failed:", String(error))), TAB_QUIET_MS + 500).unref();
+          }
+          continue;
+        }
+        const carry = does === "show" ? undefined : await carriedOf(one.pid);
+        // Neither tab was typed in, and the folder's still holds what was judged above.
+        const same = () => lastInputAt.get(tabKey) === typedAt && (folder === undefined || (lastInputAt.get(folder) === heldTyped && (folder === tabKey || sessions.get(folder) === held)));
+        const ended = await endClaude(one, same);
         if (ended === "busy") continue;
         tabSettled.add(String(one.pid));
         watchedTabs.delete(tabKey);
         if (ended === "stuck") { console.log(`terminal-tab claude ${one.pid} did not exit; left as it is`); continue; }
         // The folder the busy check looked at (its match is case-insensitive); addFolder's is exact and could register a twin.
         const { nodes: list, repoId } = target ? { nodes: nodes.list(), repoId: target.id } : addFolder(localNode(), one.cwd);
-        if (carry) carriedLaunches.set(sessionKey(localNodeId, repoId), { ...carry, at: Date.now() });
-        if (!window.isDestroyed()) window.webContents.send(channels.outsideMoved, localNodeId, repoId, tabResume(one) ?? null, list, "tab", tabKey);
+        const key = sessionKey(localNodeId, repoId);
+        if (carry) carriedLaunches.set(key, { ...carry, at: Date.now() });
+        // Seconds have passed: read again what ending a shell now would end (`claude; ./deploy.sh` goes on to the next command).
+        // The ended claude's row is put back, so a shell it was typed in inside the tab's own reads as before: not work by itself.
+        const after = await readTable();
+        const bareNow = (at: number) => after.has(at) && !othersIn(at, new Map([...after, [one.pid, table.get(one.pid)!]]), one.pid);
+        const there = main?.claude && (await lookOutside((row) => row.pid === main!.claude!.pid).catch(() => undefined))?.find((row) => row.pid === main!.claude!.pid);
+        const over = does !== "show" && same() && (key === tabKey ? bareNow(shell)
+          : does === "merge" ? there?.status === "idle" && there.sessionId === one.sessionId
+          : main !== undefined && bareNow(pid!));
+        // Its terminal goes with it (the next 터미널 열기 is a clean one), unless something else runs there or was typed.
+        const closed = key !== tabKey && bareNow(shell) && lastInputAt.get(tabKey) === typedAt;
+        if (closed) await stopSessionKey(localNodeId, tabKey).catch((error) => console.log("terminal-tab close failed:", String(error)));
+        if (!window.isDestroyed()) window.webContents.send(channels.outsideMoved, localNodeId, repoId, tabResume(one) ?? null, list, does === "show" || (does === "merge" && !over) ? "tabShow" : "tab", { key: tabKey, closed, over });
       }
       // Its grace runs from the claude line, or from an Enter up to 2 min after it: a first run's trust question, answered
       // late, starts the claude only then. Never later, or a watch whose claude never came would live on every Enter.
@@ -4983,7 +5064,8 @@ app.whenReady().then(() => {
   const lookTabsSoon = () => { for (const ms of [1500, 4000]) setTimeout(() => void lookTabs().catch((error) => console.log("terminal-tab look failed:", String(error))), ms).unref(); };
   // The window's note that a `claude` line was entered in a terminal tab (the only thing that starts watching one).
   ipcMain.on(channels.claudeLine, (_event, key: unknown) => {
-    if (typeof key !== "string" || !key.startsWith(`${localNodeId}::`) || !key.endsWith("::terminal")) return;
+    // A folder's terminal tab, or its own tab opened as a plain terminal (터미널만 열기).
+    if (typeof key !== "string" || !key.startsWith(`${localNodeId}::`) || sessionExecutor.get(key) !== "shell") return;
     watchedTabs.set(key, Date.now());
     lookTabsSoon();
   });
@@ -5113,6 +5195,7 @@ app.whenReady().then(() => {
         ...(probe.capabilities.tmuxVersion !== undefined ? { tmuxVersion: probe.capabilities.tmuxVersion } : {}),
         home: probe.capabilities.home || (existing?.home ?? ""),
         ...(probe.capabilities.windows ? { windows: true } : {}),
+        ...(probe.capabilities.darwin !== undefined ? { darwin: probe.capabilities.darwin } : {}),
         // Added again without extra addresses (an import): the ones it had stay.
         ...(alternates.length === 0 && existing?.kind === "ssh" && existing.alternates ? { alternates: existing.alternates } : {}),
         repos: existing?.repos ?? [],
@@ -5461,7 +5544,7 @@ app.whenReady().then(() => {
     const { node, repo, worktree, original } = found;
     for (const key of [sessionKey(node.id, repo.id), sessionKey(node.id, repo.id, true)]) {
       const agent = sessionExecutor.get(key);
-      if (node.kind === "ssh" && node.useTmux && agent !== undefined) await machineOf(node).run(tmuxKillCommand(key, agent), { login: true });
+      if (node.kind === "ssh" && node.useTmux && agent !== undefined) await machineOf(node).run(tmuxKillCommand(key, agent, node.darwin), { login: true });
       sessions.get(key)?.close();
       sessions.delete(key);
       sessionExecutor.delete(key);
@@ -5810,7 +5893,8 @@ app.whenReady().then(() => {
       launches.set(key, watch.notBefore);
     }
     if (!node) return [];
-    const gone = await machineOf(node).agentsGone(probes).catch(() => undefined);
+    // As saved now, not as when the watch began: whether it is a Mac may have been learned since.
+    const gone = await machineOf(nodes.list().find((one) => one.id === nodeId) ?? node).agentsGone(probes).catch(() => undefined);
     // By launch: one relaunched while this look was out is not the one it saw. Gone in any read, even
     // the first of confirmGone's two, is unsettled at once: nothing is typed in while that is checked.
     recordLook(agentSeenUp, launches, gone);
@@ -6099,7 +6183,8 @@ app.whenReady().then(() => {
     const ready = await machineOf(node).ready();
     if (!ready.ok) return { kind: "closed", reason: "auth_failed", detail: ready.reason };
     // The start line is built for the PC's tmux (tmuxCommand), asked again at every open: waited for only when none
-    // is known yet, else it is read meanwhile and the next open uses it.
+    // is known yet, else it is read meanwhile and the next open uses it. Whether it is a Mac is read with it, never
+    // waited for: unknown is the shared server, which a Mac's start line still finds a session on (tmuxCommand).
     if (node.kind === "ssh" && node.useTmux) {
       const ask = tmuxVersionOf.ask(nodeId);
       if (node.tmuxVersion === undefined && !tmuxVersionOf.unread(nodeId)) {
@@ -6169,17 +6254,20 @@ app.whenReady().then(() => {
     setAgentGone(key, false);
     // A pick replaces what the folder's tmux session still runs: reattaching would ignore it. Never a reattach (launchResume).
     if (replace && node.kind === "ssh" && node.useTmux) {
-      await machineOf(node).run(tmuxKillCommand(key, plain ? "shell" : node.agent), { login: true });
+      await machineOf(node).run(tmuxKillCommand(key, plain ? "shell" : node.agent, node.darwin), { login: true });
     }
+    // Whether this AI's tmux session is there, on its own server on a Mac (tmuxOf).
+    const agentTmux = tmuxSessionName(tmuxScope(key, node.agent));
+    const hasSession = tmuxHasCommand(agentTmux, node.kind === "ssh" && node.darwin);
     // A bot's preamble goes only to an AI started now: over tmux an open may reattach one already running.
     if (bot !== undefined && firstPrompt && !fresh && node.kind === "ssh" && node.useTmux) {
-      const there = await machineOf(node).run(`tmux has-session -t ${posixQuote(`=${tmuxSessionName(tmuxScope(key, node.agent))}`)}`, { login: true, timeoutMs: probeTimeoutMs }).catch(() => undefined);
+      const there = await machineOf(node).run(hasSession, { login: true, timeoutMs: probeTimeoutMs }).catch(() => undefined);
       if (!there || there.timedOut || there.code === 0) firstPrompt = undefined;
     }
     // An AI this open attaches to again (after an app restart, say) was already at work: its talk is this session's (openedStamp).
     // Asked only when this AI is new to the key: a reconnect keeps its stamp.
     const reattached = await (!plain && bot === undefined && !fresh && !replace && node.kind === "ssh" && node.useTmux && sessionOpenedAt.get(key)?.agent !== node.agent
-      ? machineOf(node).run(`tmux has-session -t ${posixQuote(`=${tmuxSessionName(tmuxScope(key, node.agent))}`)}`, { login: true, timeoutMs: probeTimeoutMs }).then((there) => there !== undefined && !there.timedOut && there.code === 0, () => false)
+      ? machineOf(node).run(hasSession, { login: true, timeoutMs: probeTimeoutMs }).then((there) => there !== undefined && !there.timedOut && there.code === 0, () => false)
       : Promise.resolve(false));
     const repo = repoId === null ? undefined : node.repos.find((r) => r.id === repoId);
     // The CLI is brought up to date by the first session each machine gets
@@ -6272,7 +6360,8 @@ app.whenReady().then(() => {
         outputQuiet.unref();
       }
       // A watched terminal tab going quiet for TAB_QUIET_MS is one more look (its claude may have finished a turn).
-      if (watchedTabs.has(key)) {
+      // So is its folder's own tab, when a claude in the terminal tab waits for that one.
+      if (watchedTabs.has(key) || watchedTabs.has(`${key}::terminal`)) {
         clearTimeout(tabQuiet);
         tabQuiet = setTimeout(() => void lookTabs().catch((error) => console.log("terminal-tab look failed:", String(error))), TAB_QUIET_MS);
         tabQuiet.unref();
@@ -6288,11 +6377,21 @@ app.whenReady().then(() => {
     session.on("state", (state: SessionState) => {
       // Its last screen goes with it -- unless a reopen already put a new one there.
       if (state.kind === "closed" && screens.get(key) === screen) screens.delete(key);
+      // The folder's own tab is free now: the claude left in its terminal tab may move in.
+      if (state.kind === "closed" && watchedTabs.has(`${key}::terminal`)) lookTabsSoon();
       if (!window.isDestroyed()) window.webContents.send(channels.state, key, state);
       if (watch && state.kind === "ready") watchFromNow(watch, update && node.kind === "ssh");
       if (state.kind === "closed" && watch && agentWatch.get(key) === watch) {
         agentWatch.delete(key);
         setAgentGone(key, false);
+      }
+      // Its AI quit (quitOnExit): forgotten as stopSessionKey forgets a stopped one; a tmux session ended with its pane.
+      if (state.kind === "closed" && state.reason === "agent_quit" && sessions.get(key) === session) {
+        sessions.delete(key);
+        sessionExecutor.delete(key);
+        sessionRecords.delete(key);
+        sessionOpenedAt.delete(key);
+        survivesDisconnect.delete(key);
       }
       onSessionState(nodeId, key, state, fresh, session);
     });
@@ -6426,7 +6525,7 @@ app.whenReady().then(() => {
     const move = typeof to === "number" && Number.isFinite(to) ? Math.max(0, Math.round(to)) : undefined;
     const search = typeof find?.text === "string" && find.text !== "" ? { text: find.text, up: find.up !== false } : undefined;
     // Over the pane's own connection: the chat leaves copy mode this way before each line it types (sendFromChat).
-    const command = tmuxScrollCommand(name, move, search, node.tmuxVersion);
+    const command = tmuxScrollCommand(name, move, search, node.tmuxVersion, node.darwin);
     return parseTmuxScroll((await openTerminal(node.id, key)?.exec(command)) ?? (await scrollPool.run(node.id, sshOptions(node), command)) ?? "");
   });
 
@@ -6822,8 +6921,11 @@ app.whenReady().then(() => {
   // read as a crash. Read once here, before this run writes over it.
   const layoutFile = join(userData, "layout.json");
   let lastLayout: { layout?: string; clean: boolean } = { clean: true };
+  /** When the last run's window closed properly (it writes this file then); a crash leaves none. */
+  let closedAt: number | undefined;
   try {
     lastLayout = JSON.parse(readFileSync(layoutFile, "utf8")) as typeof lastLayout;
+    if (lastLayout.clean) closedAt = statSync(layoutFile).mtimeMs;
   } catch {
     // First run, or nothing open last time.
   }
@@ -6833,6 +6935,35 @@ app.whenReady().then(() => {
     const last = lastLayout;
     lastLayout = { clean: true };
     return last;
+  });
+  // A Claude typed in a Lepons terminal ended with it. Read from what it wrote as it went, so the version that was
+  // closed need not have known of this (agent/outside-claude.ts cutOffTalk).
+  ipcMain.handle(channels.cutOffTalks, async (_event, keys: unknown): Promise<Record<string, string>> => {
+    const found: Record<string, string> = {};
+    if (closedAt === undefined || !adoptOn() || !Array.isArray(keys)) return found;
+    const dir = claudeDir();
+    const live = new Set<string>();
+    for (const name of await readdir(join(dir, "sessions")).catch(() => [] as string[])) {
+      if (!/^\d+\.json$/.test(name) || !pidAlive(Number.parseInt(name, 10))) continue;
+      const id = await readFile(join(dir, "sessions", name), "utf8").then((text) => (JSON.parse(text) as { sessionId?: unknown }).sessionId).catch(() => undefined);
+      if (typeof id === "string") live.add(id);
+    }
+    for (const repo of localNode().repos) {
+      const key = sessionKey(localNodeId, repo.id);
+      if (!keys.includes(key)) continue;
+      const talks: Array<{ id: string; at: number; text: string }> = [];
+      for (const slug of slugsOf(repo.path)) {
+        const folder = join(dir, "projects", slug);
+        for (const name of await readdir(folder).catch(() => [] as string[])) {
+          const at = name.endsWith(".jsonl") ? (await stat(join(folder, name)).catch(() => undefined))?.mtimeMs ?? 0 : 0;
+          // Only those written as it closed are read.
+          if (at >= closedAt && at <= closedAt + CLOSING_MS) talks.push({ id: name.slice(0, -".jsonl".length), at, text: await readFile(join(folder, name), "utf8").catch(() => "") });
+        }
+      }
+      const id = cutOffTalk(repo.path, talks, closedAt, live);
+      if (id !== undefined) found[key] = id;
+    }
+    return found;
   });
   ipcMain.on(channels.saveLayout, (_event, layout: string) => {
     layoutNow = layout;
@@ -7139,7 +7270,7 @@ app.whenReady().then(() => {
       // A node that cannot be reached cannot be told to stop. Say so rather
       // than tearing down this side and reporting success: the agent is
       // still running there, and the operator needs to know that.
-      const result = ready.ok ? await machine.run(tmuxKillCommand(key, agent), { login: true }).catch((error: unknown) => {
+      const result = ready.ok ? await machine.run(tmuxKillCommand(key, agent, node.darwin), { login: true }).catch((error: unknown) => {
         if (anyway) return undefined;
         throw error;
       }) : undefined;

@@ -169,6 +169,34 @@ export function restorable(
   };
 }
 
+/** Whether a saved session ran a plain terminal. */
+const isShell = (saved: SavedLayout, key: string): boolean => key.endsWith("::terminal") || saved.executors[key] === "shell";
+const allKeys = (saved: SavedLayout): string[] => [...tabKeys(saved.tree), ...(saved.background ?? [])];
+
+/** The folders (their keys) saved with a terminal and no AI, a bot's included: where a Claude typed in one may have been cut off. */
+export function terminalFolders(saved: SavedLayout): string[] {
+  const keys = allKeys(saved);
+  const withAi = new Set(keys.filter((key) => !isShell(saved, key)).map(projectOf));
+  return [...new Set(keys.filter((key) => key.includes("::")).map(projectOf))].filter((key) => !withAi.has(key));
+}
+
+/** The layout with those folders' terminal as their Claude Code tab: the folder's own tab when one was on screen, else its terminal tab's place. */
+export function asClaude(saved: SavedLayout, folders: readonly string[]): SavedLayout {
+  const had = new Set(tabKeys(saved.tree));
+  const swap = (key: string) => {
+    const folder = folders.find((each) => key === `${each}::terminal`);
+    return folder !== undefined && !had.has(folder) ? folder : key;
+  };
+  const turn = (pane: SavedPane): SavedPane => pane.kind === "split" ? { ...pane, children: pane.children.map(turn) }
+    : { ...pane, tabs: pane.tabs.map((tab) => (tab.kind === "session" ? { ...tab, key: swap(tab.key) } : tab)) };
+  return {
+    ...saved,
+    tree: turn(saved.tree),
+    executors: { ...saved.executors, ...Object.fromEntries(folders.map((key) => [key, "claude"])) },
+    ...(saved.background ? { background: [...new Set(saved.background.map(swap))] } : {}),
+  };
+}
+
 /** The largest `pane-N` in use, so new panes never take a restored one's id. */
 export function highestPaneId(tree: SavedPane): number {
   const own = Number(/^pane-(\d+)$/.exec(tree.id)?.[1] ?? 0);

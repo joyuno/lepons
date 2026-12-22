@@ -2,7 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 
-import { atStartToMove, carriedFlags, commandWords, endGently, PROCESS_TABLE_WINDOWS, processTable, seenFromAgents, START_QUIET_MS, shellUnder, startedFrom, tabFollowUp, tabResume, tabToMove, terminalTabOf, underLepons, type SeenClaude } from "./outside-claude.ts";
+import { atStartToMove, carriedFlags, commandWords, cutOffTalk, endGently, folderTab, othersIn, PROCESS_TABLE_WINDOWS, processTable, seenFromAgents, START_QUIET_MS, shellUnder, startedFrom, tabFollowUp, tabResume, tabToMove, terminalTabOf, together, underLepons, type SeenClaude } from "./outside-claude.ts";
 import { mentionsClaude } from "../shared/claude-line.ts";
 
 const ID = "0f0e0d0c-0b0a-4909-8807-060504030201";
@@ -47,6 +47,28 @@ test("at start: Lepons' own, its open folders (and under them, any case on Windo
   assert.deepEqual(atStartToMove([seen()], ctx({ openFolders: ["c:/users/ME/work"] })), []);
   assert.deepEqual(atStartToMove([seen({ cwd: "C:\\Users\\me\\work\\sub" })], ctx({ openFolders: ["C:/Users/me/work"] })), []);
   assert.deepEqual(atStartToMove([seen({ cwd: "/home/me/workshop" })], ctx({ openFolders: ["/home/me/work"] })).length, 1);
+});
+
+test("several claudes in one folder are counted, its subfolders' and others' not", () => {
+  const all = [seen(), seen({ pid: 43, sessionId: OTHER, status: "busy", cwd: "c:/users/ME/work" }), seen({ pid: 44, cwd: "C:\\Users\\me\\work\\sub" }), seen({ pid: 45, cwd: "C:\\Users\\me" })];
+  assert.equal(together(all[0]!, all), 2);
+  assert.equal(together(all[2]!, all), 1);
+});
+
+test("the talk Lepons' closing cut off: written just after it closed, by no claude still running, and only one", () => {
+  const none = new Set<string>();
+  const talk = (id: string, at: number, cwd = "C:\\Users\\me\\회계", entrypoint = "cli") => ({ id, at, text: `{"type":"mode"}\n${JSON.stringify({ type: "user", cwd, entrypoint })}\n{"type":"cost-state"}\n` });
+  const cut = (talks: Parameters<typeof cutOffTalk>[1], live: ReadonlySet<string> = none) => cutOffTalk("C:/Users/me/회계", talks, NOW, live);
+  assert.equal(cut([talk(ID, NOW + 52), talk(OTHER, NOW - 5_000)]), ID);
+  assert.equal(cut([talk(ID, NOW - 1)]), undefined, "ended before");
+  assert.equal(cut([talk(ID, NOW + 60_000)]), undefined, "used since, elsewhere");
+  assert.equal(cut([talk(ID, NOW + 52)], new Set([ID])), undefined, "another terminal's, still up");
+  assert.equal(cut([talk(ID, NOW + 52), talk(OTHER, NOW + 60)]), undefined);
+  assert.equal(cut([talk("agent-1", NOW + 52)]), undefined);
+  assert.equal(cut([talk(ID, NOW + 52, "C:\\Users\\me\\인사")]), undefined, "another folder of the same slug");
+  assert.equal(cut([talk(ID, NOW + 52, "C:\\Users\\me\\인사"), talk(OTHER, NOW + 60)]), OTHER);
+  assert.equal(cut([talk(ID, NOW + 52, undefined, "sdk-cli")]), undefined, "claude -p");
+  assert.equal(cut([{ id: ID, at: NOW + 52, text: "" }]), undefined);
 });
 
 test("a line that runs claude: the word as a command, also after a separator, npx, .cmd or .exe; not part of another word", () => {
@@ -139,6 +161,36 @@ test("a follow-up look is due only for an idle claude with no line half-typed", 
   assert.equal(tabFollowUp(seen(), { lastInputAt: NOW - 1000, lastEnterAt: NOW - 1000 }), true);
   assert.equal(tabFollowUp(seen(), { lastInputAt: NOW - 1000, lastEnterAt: NOW - 5000 }), false);
   assert.equal(tabFollowUp(seen({ status: "busy" }), { lastInputAt: 1, lastEnterAt: 1 }), false);
+});
+
+test("what else runs in a tab's shell: not the claude, what it runs under, or a console host", () => {
+  const procs = processTable(["10 1 cmd.exe", "11 10 conhost.exe", "20 10 cmd.exe", "30 20 claude.exe", "31 30 node.exe"].join("\n"));
+  assert.equal(othersIn(10, procs, 30), false);
+  assert.equal(othersIn(10, procs), true);
+  assert.equal(othersIn(20, procs, 30), false);
+  assert.equal(othersIn(10, new Map([...procs, [40, { ppid: 10, name: "node.exe" }]]), 30), true);
+  assert.equal(othersIn(10, new Map([...procs, [41, { ppid: 20, name: "node.exe" }]]), 30), true, "a dev server in a shell opened inside the tab's");
+  const ended = new Map([...procs].filter(([pid]) => pid !== 30 && pid !== 31));
+  assert.equal(othersIn(10, new Map([...ended, [30, procs.get(30)!]]), 30), false, "ended, its row put back: the shell it was typed in is idle");
+  assert.equal(othersIn(10, new Map([...ended, [30, procs.get(30)!], [50, { ppid: 20, name: "deploy.exe" }]]), 30), true, "claude; deploy: the next command");
+  assert.equal(othersIn(99, procs), false);
+  const two = processTable(["5 1 Lepons.exe", "10 5 cmd.exe", "30 10 claude.exe", "60 5 cmd.exe"].join("\n"));
+  assert.equal(othersIn(60, two, 30), false, "another tab's idle shell, the claude not in it");
+});
+
+test("a tab's claude and its folder's own tab: closed or a bare shell is taken over, one conversation is not run twice, two talks both stay", () => {
+  const other = seen({ pid: 77, sessionId: OTHER });
+  const fresh = seen({ lastWrite: undefined });
+  assert.equal(folderTab(seen(), false), "move");
+  assert.equal(folderTab(seen(), false, { bare: true, quiet: true }), "move");
+  assert.equal(folderTab(seen(), false, { bare: true, quiet: false }), "wait", "a line half-typed there");
+  assert.equal(folderTab(seen(), false, { bare: false, quiet: true }), "taken", "a Codex");
+  assert.equal(folderTab(fresh, true, { bare: false, quiet: true }), "taken", "a Codex, for a fresh one too");
+  assert.equal(folderTab(seen(), false, { bare: false, claude: seen({ pid: 77 }), quiet: true }), "merge");
+  assert.equal(folderTab(seen(), false, { bare: false, claude: seen({ pid: 77 }), quiet: false }), "wait");
+  assert.equal(folderTab(fresh, true, { bare: false, claude: other, quiet: false }), "show");
+  assert.equal(folderTab(fresh, false, { bare: false, claude: other, quiet: true }), "taken", "typed in already");
+  assert.equal(folderTab(seen(), true, { bare: false, claude: other, quiet: true }), "taken", "claude --resume of another talk");
 });
 
 test("a tab's claude resumes its conversation only once one is written", () => {

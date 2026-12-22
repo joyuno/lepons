@@ -7,6 +7,7 @@ import { execOn } from "./pool.ts";
 import { forwardKeepalive } from "./tunnel.ts";
 import {
   defaultTerm,
+  endedReason,
   startupLine,
   startupScript,
   TYPED_LINE_MAX,
@@ -105,8 +106,11 @@ export class NodeSession extends EventEmitter implements Session {
           this.#channel = channel;
           channel.on("data", (chunk: Buffer) => this.emit("data", chunk));
           channel.stderr?.on("data", (chunk: Buffer) => this.emit("data", chunk));
+          // The shell's exit status comes before the close: AGENT_QUIT_STATUS when its AI was quit.
+          let status: number | null | undefined;
+          channel.on("exit", (code: number | null) => { status = code; });
           channel.on("close", () => {
-            this.#close("node_ended");
+            this.#close(endedReason(status));
             client.end();
           });
           // One line so the shell lands in the repository before the command

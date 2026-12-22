@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { spawn, type IPty } from "node-pty";
 
-import { defaultTerm, posixQuote, startupScript, TYPED_LINE_MAX, type Session, type SessionCloseReason, type SessionState } from "./state.ts";
+import { defaultTerm, endedReason, posixQuote, startupScript, TYPED_LINE_MAX, type Session, type SessionCloseReason, type SessionState } from "./state.ts";
 import { NO_SESSION_KEY, SESSION_VARIABLE } from "../mcp/caller.ts";
 
 export interface LocalSessionOptions {
@@ -145,7 +145,7 @@ export class LocalSession extends EventEmitter implements Session {
       });
       this.#pty = child;
       child.onData((chunk: string) => this.emit("data", Buffer.from(chunk, "utf8")));
-      child.onExit(() => this.#close("node_ended"));
+      child.onExit(({ exitCode }) => this.#close(endedReason(exitCode)));
       if (options.command) {
         child.write(typedCommand(options.command, options.shell === undefined) + "\r\n");
       }

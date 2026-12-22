@@ -16,6 +16,8 @@ export interface NodeCapabilities {
   agentVersions: Partial<Record<AgentKind, string>>;
   /** A Windows PC whose SSH login shell is Git Bash (see windows.ts). */
   windows: boolean;
+  /** A Mac (`uname -s` Darwin), whose sessions each get a tmux server of their own (tmuxOf). Undefined when unread. */
+  darwin?: boolean;
 }
 
 export type CapabilityResult =
@@ -186,6 +188,12 @@ export function readTmuxVersion(output: string): string | undefined {
   return /^(?:tmuxv:)?tmux (\S+)\s*$/m.exec(output)?.[1];
 }
 
+/** Whether the probe's `os:` line (`uname -s`) says a Mac; undefined when there is none. */
+export function readDarwin(output: string): boolean | undefined {
+  const os = /^os:(\S+)/m.exec(output)?.[1];
+  return os === undefined ? undefined : os === "Darwin";
+}
+
 /**
  * Asks of each PC's tmux version (`read`), one at a time per PC: panes opening together share one. `changed` hears
  * each version read, to keep; `unread` is a PC whose last ask gave none, not to be waited on again.
@@ -223,6 +231,7 @@ export const probeTimeoutMs = 20_000;
  */
 export function readProbe(output: string): { capabilities: NodeCapabilities; shellRead: boolean } {
   const tmuxVersion = readTmuxVersion(output);
+  const darwin = readDarwin(output);
   return {
     capabilities: {
       tmux: /tmux:yes/.test(output),
@@ -230,6 +239,7 @@ export function readProbe(output: string): { capabilities: NodeCapabilities; she
       home: /home:(.+)/.exec(output)?.[1]?.trim() ?? "",
       agentVersions: readVersions(output),
       windows: isWindowsUname(/os:(.*)/.exec(output)?.[1] ?? ""),
+      ...(darwin !== undefined ? { darwin } : {}),
     },
     shellRead: /^os:\S/m.test(output) && Object.values(agents).every((agent) => new RegExp(`^${agent.kind}:`, "m").test(output)),
   };

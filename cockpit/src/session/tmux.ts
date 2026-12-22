@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 
 import { tmuxAtLeast } from "../shared/ipc.ts";
-import { posixQuote } from "./state.ts";
+import { AGENT_QUIT_STATUS, macSockets, posixQuote } from "./state.ts";
 
 /**
  * A tmux session name that is stable for one (node, repository) pair.
@@ -25,9 +25,42 @@ export function tmuxScope(key: string, agent: string): string {
   return `${key}::${agent}`;
 }
 
-/** Ends that session on the node. Nothing else closes a tmux-wrapped agent. */
-export function tmuxKillCommand(key: string, agent: string): string {
-  return `tmux kill-session -t ${posixQuote(tmuxSessionName(tmuxScope(key, agent)))}`;
+/**
+ * Ends that session on the node. Nothing else closes a tmux-wrapped agent. On a Mac its own server ends with it (tmux
+ * leaves no server without a session); one by its name on the shared server (onEachServer) goes too.
+ */
+export function tmuxKillCommand(key: string, agent: string, darwin?: boolean): string {
+  const name = tmuxSessionName(tmuxScope(key, agent));
+  const kill = `tmux kill-session -t ${posixQuote(name)}`;
+  return darwin ? `${tmuxOf(name, true)} kill-session -t ${posixQuote(name)} 2>/dev/null; ${kill}` : kill;
+}
+
+/**
+ * tmux for session `name` on a PC. On a Mac (NodeConfig.darwin) the session's own server, `-L` the session's name:
+ * macOS privacy (TCC) holds a tmux server's children to the SSH login that started it, and a server that outlived its
+ * login lost ~/Downloads for every session in it (12/21). Its own server ends with the session, so stopping and opening
+ * it again starts one under the current login. Elsewhere the one shared server, as before.
+ */
+export function tmuxOf(name: string, darwin?: boolean): string {
+  return darwin ? `tmux -L ${posixQuote(name)}` : "tmux";
+}
+
+/**
+ * Whether session `name` is there (exit 0). On a Mac, on its own server or on the shared one: a session made there
+ * before the PC was known to be a Mac is still used (tmuxCommand), until a stop and an open move it to its own.
+ */
+export function tmuxHasCommand(name: string, darwin?: boolean): string {
+  const has = `has-session -t ${posixQuote(`=${name}`)}`;
+  return darwin ? `${tmuxOf(name, true)} ${has} 2>/dev/null || tmux ${has}` : `tmux ${has}`;
+}
+
+/**
+ * `run` once per tmux server Lepons' sessions may be on, given that server's tmux: the shared one, and on a Mac each
+ * session's own after it. The shared one stays on a Mac for sessions made there before it was known to be one.
+ * `$(ls ...)` rather than a glob: zsh stops at a glob that matches nothing.
+ */
+export function onEachServer(run: (tmux: string) => string, darwin?: boolean): string {
+  return darwin ? `for L in default ${macSockets}; do ${run('tmux -L "$L"')}; done` : run("tmux");
 }
 
 export function tmuxSessionName(scope: string): string {
@@ -59,13 +92,12 @@ export function tmuxSessionName(scope: string): string {
  * once, right before the attach. It was two separate list-and-filter passes,
  * which doubled the line typed into every remote shell.
  */
-export function sessionSweep(currentSession: string, resumeWindowSeconds: number): string {
-  return (
-    "tmux ls -F '#{session_name} #{session_activity}' 2>/dev/null | " +
+export function sessionSweep(currentSession: string, resumeWindowSeconds: number, darwin?: boolean): string {
+  return onEachServer((tmux) =>
+    `${tmux} ls -F '#{session_name} #{session_activity}' 2>/dev/null | ` +
     `awk -v now="$(date +%s)" -v cur=${posixQuote(currentSession)} -v w=${resumeWindowSeconds} ` +
     "'$1 ~ /^lepons-/ && now - $2 > ($1 == cur ? w : 86400) {print $1}' | " +
-    'while read -r s; do tmux kill-session -t "$s"; done'
-  );
+    `while read -r s; do ${tmux} kill-session -t "$s"; done`, darwin);
 }
 
 /** 2h, matching the "operator stepped away" grace period used elsewhere. */
@@ -88,7 +120,7 @@ export function tmuxCommand(
   sessionName: string,
   cwd: string | undefined,
   command: string | undefined,
-  { selection = "#264f78", version, nested = "Lepons: this shell is inside another tmux; its own tmux session was not opened.", reattached }: { selection?: string; version?: string | undefined; nested?: string; reattached?: string } = {},
+  { selection = "#264f78", version, nested = "Lepons: this shell is inside another tmux; its own tmux session was not opened.", reattached, darwin }: { selection?: string; version?: string | undefined; nested?: string; reattached?: string; darwin?: boolean | undefined } = {},
 ): string {
   // Everything set here is Lepons' alone where tmux lets it be: a shared
   // server's other sessions keep their own mouse, prefix and status line.
@@ -137,8 +169,8 @@ export function tmuxCommand(
   const modern = tmuxAtLeast(version, 2, 1);
   const session = posixQuote(modern ? `=${sessionName}` : sessionName);
   const window = posixQuote(modern ? `=${sessionName}:` : `${sessionName}:`);
-  const create = [
-    "COLORTERM=truecolor tmux -u start-server",
+  const create = (tmux: string) => [
+    `COLORTERM=truecolor ${tmux} -u start-server`,
     "set -g history-limit 20000",
     [
       "new-session -d -s", posixQuote(sessionName), '-x "${s#* }"', modern ? '-y "$((${s% *} > 1 ? ${s% *} - 1 : 1))"' : '-y "${s% *}"',
@@ -191,18 +223,24 @@ export function tmuxCommand(
     `set -wq -t ${window} mode-mouse on`,
     `set -wq -t ${window} mode-bg ${posixQuote(selection)}`,
   ];
+  // `tmux`: the server the session is on (tmuxOf).
+  const attach = (tmux: string) => [
+    // `reattached`: what runs instead of `command` when the session is already there (its key file removed, unread).
+    reattached ? `if ${tmux} has-session -t ${session} 2>/dev/null; then ${reattached}; else ${create(tmux)}; fi` : `${tmux} has-session -t ${session} 2>/dev/null || ${create(tmux)}`,
+    ...options.map((option) => `${tmux} ${option} 2>/dev/null`),
+    `COLORTERM=truecolor ${tmux} -u attach -t ${session}`,
+  ].join("; ");
   const line = [
     "( unset TMUX",
     // tmux 1.x has no session_activity: the sweep would read every session as idle since 1970.
-    ...(modern ? [sessionSweep(sessionName, RESUME_WINDOW_SECONDS)] : []),
+    ...(modern ? [sessionSweep(sessionName, RESUME_WINDOW_SECONDS, darwin)] : []),
     // tmux 1.x has no new-session -c: it starts where its client is.
     ...(cwd && !modern ? [`cd ${posixQuote(cwd)} 2>/dev/null`] : []),
     's=$(stty size 2>/dev/null)',
     's=${s:-24 80}',
-    // `reattached`: what runs instead of `command` when the session is already there (its key file removed, unread).
-    reattached ? `if tmux has-session -t ${session} 2>/dev/null; then ${reattached}; else ${create}; fi` : `tmux has-session -t ${session} 2>/dev/null || ${create}`,
-    ...options.map((option) => `tmux ${option} 2>/dev/null`),
-    `COLORTERM=truecolor tmux -u attach -t ${session} )`,
+    // On a Mac the session's own server (tmuxOf), so the server options are this session's alone there; one still on
+    // the shared server from before the PC was known to be a Mac stays there, its AI not started a second time.
+    `${darwin ? `if tmux has-session -t ${session} 2>/dev/null; then ${attach("tmux")}; else ${attach(tmuxOf(sessionName, true))}; fi` : attach("tmux")} )`,
   ].join("; ");
   // Never inside another tmux (one an rc started, TMUX not Lepons' guard): Lepons' client would stay in the operator's
   // session, under its prefix and mouse, and a later line typed there could land in whatever it shows.
@@ -222,8 +260,20 @@ export const TMUX_GUARD = ",lepons";
  * a session an rc's `tmux attach` took up. A login shell stays after it, as a typed line left one, for a relaunch.
  * shortcut: sshd's outer shell may read rc before this guard; keep every tmux start, including relaunch, on exec rather than stdin.
  */
-export function tmuxLoginCommand(line: string): string {
-  return `TMUX=${TMUX_GUARD} "$SHELL" -lic ${posixQuote(`${line}; exec "$SHELL" -l`)}`;
+export function tmuxLoginCommand(line: string, sessionName: string): string {
+  // A pane's AI quit (tmuxPaneQuit's mark, left by this attach alone): the login ends with AGENT_QUIT_STATUS instead.
+  const mark = quitMark(sessionName);
+  return `TMUX=${TMUX_GUARD} "$SHELL" -lic ${posixQuote(`rm -f ${mark}; ${line}; [ -e ${mark} ] && rm -f ${mark} && exit ${AGENT_QUIT_STATUS}; exec "$SHELL" -l`)}`;
+}
+
+const quitMark = (sessionName: string) => `"$HOME/.lepons/quit-${sessionName}"`;
+
+/**
+ * A tmux pane's AI line that leaves a mark when the AI exits 0: the pane's status dies with it, and `tmux attach`
+ * returns 0 however the session ended, so the login reads the mark (tmuxLoginCommand).
+ */
+export function tmuxPaneQuit(line: string, sessionName: string): string {
+  return `${line} && mkdir -p "$HOME/.lepons" && : > ${quitMark(sessionName)}`;
 }
 
 /**
@@ -236,9 +286,6 @@ export interface TmuxScroll {
   height: number;
   inMode: boolean;
 }
-
-// A non-login shell over SSH may not have tmux on its PATH (Homebrew's on a Mac): where it usually is, after the rest.
-const TMUX = "PATH=$PATH:/opt/homebrew/bin:/usr/local/bin tmux";
 
 /**
  * Text as a copy-mode search finds it literally: tmux 3.1+ searches by regular expression (ERE). `;` goes in brackets
@@ -257,7 +304,18 @@ export function tmuxSearchPattern(text: string): string {
  * `version` as tmuxCommand's. Before 2.4 there is no `send -X`: the view is read but not moved (the renderer draws no
  * bar there), and copy mode is left by its own `q`, sent only while the pane is in it -- else the agent would get it.
  */
-export function tmuxScrollCommand(name: string, to?: number, find?: { text: string; up: boolean }, version?: string): string {
+export function tmuxScrollCommand(name: string, to?: number, find?: { text: string; up: boolean }, version?: string, darwin?: boolean): string {
+  // A non-login shell over SSH may not have tmux on its PATH (Homebrew's on a Mac): where it usually is, after the rest.
+  const PATH = "PATH=$PATH:/opt/homebrew/bin:/usr/local/bin";
+  // On a Mac, the server tmuxCommand put the session on: the shared one when it is there, else its own.
+  if (darwin) {
+    const session = posixQuote(tmuxAtLeast(version, 2, 1) ? `=${name}` : name);
+    return `if ${PATH} tmux has-session -t ${session} 2>/dev/null; then ${scrollSteps(`${PATH} tmux`, name, to, find, version)}; else ${scrollSteps(`${PATH} ${tmuxOf(name, true)}`, name, to, find, version)}; fi`;
+  }
+  return scrollSteps(`${PATH} tmux`, name, to, find, version);
+}
+
+function scrollSteps(TMUX: string, name: string, to: number | undefined, find: { text: string; up: boolean } | undefined, version: string | undefined): string {
   // The session by exact name (2.1+), its current window's active pane.
   const target = posixQuote(tmuxAtLeast(version, 2, 1) ? `=${name}:` : `${name}:`);
   const sendX = tmuxAtLeast(version, 2, 4);

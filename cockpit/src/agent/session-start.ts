@@ -76,9 +76,10 @@ const quoted = (p: string) => (/\s/.test(p) ? `"${p}"` : p);
 /**
  * A home the flag cannot carry. Both: `'` ends the TOML literal. posix: the launch line's double quotes expand $ ` \ "
  * and Codex's own shell reads the path again, unquoted when it has no space, so plain characters only. cmd: % expands,
- * and & ^ | < > act where a spaced path sits between the escaped quotes (cmd does not read \" as one).
+ * and & ^ | < > act where a spaced path sits between the escaped quotes (cmd does not read \" as one); so do ( ), which
+ * end the group the launch line sits in (quitOnExit).
  */
-const unsafeHome = { posix: /[^\p{L}\p{M}\p{N} _./@+,:=-]/u, cmd: /['"%&^|<>\r\n]/ };
+const unsafeHome = { posix: /[^\p{L}\p{M}\p{N} _./@+,:=-]/u, cmd: /['"%&^|<>()\r\n]/ };
 
 /**
  * The `-c` flag that gives a Codex session the hook. It names a script rather than inlining curl: the launch shell

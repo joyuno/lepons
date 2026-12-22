@@ -1,5 +1,7 @@
 import { execFile } from "node:child_process";
 
+import { macSockets } from "./state.ts";
+
 /**
  * Whether a session's AI is still there, or only the terminal it ran in. A
  * session is "ready" as long as its shell or connection lives, however long ago
@@ -47,6 +49,14 @@ export async function shellsAlone(probes: AgentProbe[], run = runProcess, platfo
  * The AI is the pane's own command, so the pane ends with it.
  */
 export const tmuxPanesScript = `tmux list-panes -a -F '#{session_name} #{pane_dead}' 2>&1; echo "@tmux $?"`;
+
+/**
+ * On a Mac, each session's own server's panes too (tmuxOf), in front of the shared one's. A socket left by a server
+ * that ended says "no server running" (tmux 3.6a leaves the file): skipped. Any other failure (a tmux upgraded under a
+ * running server: protocol mismatch) is `@tmux 2` first (on a line of its own, past a login shell's title), which tmuxGone reads as "could not look", not "all gone".
+ */
+export const macPanesScript = `for L in ${macSockets}; do if o=$(tmux -L "$L" list-panes -a -F '#{session_name} #{pane_dead}' 2>&1); then printf '%s\\n' "$o"; ` +
+  `else case "$o" in *"no server running"*|*"(No such file or directory)"*|*"(Connection refused)"*) ;; *) echo; echo "@tmux 2" ;; esac; fi; done; ${tmuxPanesScript}`;
 
 /** The sessions with no living pane in `tmuxPanesScript`'s output. A failure it does not recognise says nothing (undefined). */
 export function tmuxGone(output: string, probes: AgentProbe[]): string[] | undefined {

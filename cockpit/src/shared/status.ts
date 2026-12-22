@@ -8,7 +8,7 @@ import type { SessionCloseReason, SessionState } from "../session/state.ts";
 /** A session's word: working (green, breathing), waiting (amber), done (green), failed (red), idle (grey), or shellOnly (a hollow grey ring): its terminal is up and its AI has gone. */
 export type SessionStatus = "working" | "waiting" | "done" | "failed" | "idle" | "shellOnly";
 
-const calm: SessionCloseReason[] = ["closed_by_user", "idle_closed"];
+const calm: SessionCloseReason[] = ["closed_by_user", "idle_closed", "agent_quit"];
 
 /**
  * How a quiet session's turn ended, read from its record (workflow/turn.ts):

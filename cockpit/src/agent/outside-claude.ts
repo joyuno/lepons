@@ -184,6 +184,39 @@ export function atStartToMove(seen: readonly SeenClaude[], ctx: { known: Readonl
 }
 
 /**
+ * How many Claudes run in `one`'s very folder, itself included. A folder has one AI tab, so of several only one could
+ * move and the others would just be ended: with more than one, all are left to the person who runs them so.
+ */
+export const together = (one: SeenClaude, seen: readonly SeenClaude[]): number =>
+  seen.filter((other) => within(other.cwd, one.cwd) && within(one.cwd, other.cwd)).length;
+
+/** How long after Lepons' window closed a claude it took down may still write its conversation's last line. */
+export const CLOSING_MS = 10_000;
+
+/** Whether a conversation's file is a person's own run (not `claude -p` or an SDK's) started in this very folder. */
+function typedIn(text: string, folder: string): boolean {
+  for (const line of text.split("\n")) {
+    if (!line.includes('"cwd":')) continue;
+    try {
+      const { cwd, entrypoint } = JSON.parse(line) as { cwd?: unknown; entrypoint?: unknown };
+      if (typeof cwd === "string") return entrypoint === "cli" && within(cwd, folder) && within(folder, cwd);
+    } catch { /* a line cut short */ }
+  }
+  return false;
+}
+
+/**
+ * The conversation Lepons' closing cut off in a terminal of this folder: its claude, ended with the terminal, writes its
+ * last line (cost-state) as it goes, moments after the window closed (`closedAt`: layout.json's last write). `talks`: the
+ * conversations in the folder's slug, which other folders may share (Korean names of one length), so each is judged by the
+ * folder it says it ran in; `live`: those a claude still runs, another terminal's. Of several none is said: whose is not known.
+ */
+export function cutOffTalk(folder: string, talks: ReadonlyArray<{ id: string; at: number; text: string }>, closedAt: number, live: ReadonlySet<string>): string | undefined {
+  const cut = talks.filter((talk) => talk.at >= closedAt && talk.at <= closedAt + CLOSING_MS && isConversationId(talk.id) && !live.has(talk.id) && typedIn(talk.text, folder));
+  return cut.length === 1 ? cut[0]!.id : undefined;
+}
+
+/**
  * The Lepons terminal tab a `claude` was typed in: the tab key of the first ancestor of `pid` that is a tab's shell
  * (`tabs`: shell pid -> tab session key). Undefined when none is (another terminal's), or the table does not hold it.
  * `pid` itself is never a tab: the claude is not the shell.
@@ -225,6 +258,36 @@ export const tabFollowUp = (one: SeenClaude, typed: { lastInputAt?: number; last
 
 /** A watch on a tab may end on a look that found no claude only once the claude had time to show (a cold start loads MCP servers and plugins). */
 export const WATCH_GRACE_MS = 10_000;
+
+/** Windows' own console host: every console program has one, and it is nobody's work. */
+const CONSOLE_HOSTS = new Set(["conhost", "openconsole"]);
+
+/**
+ * Whether anything runs in a tab's shell (`shell`: its pid) besides `except` and what it runs under: closing the tab
+ * would end it. A shell opened inside that shell counts by what else it runs, not for itself. Under `except`: shellUnder.
+ */
+export function othersIn(shell: number, table: Table, except?: number): boolean {
+  const own = new Set<number>();
+  let at = except;
+  for (; at !== undefined && at !== shell && !own.has(at); at = table.get(at)?.ppid) own.add(at);
+  if (at !== shell) own.clear(); // not in this shell at all: what it runs under is not either
+  return [...table].some(([pid, child]) => (child.ppid === shell || (own.has(child.ppid) && child.ppid !== except)) && !own.has(pid) && !CONSOLE_HOSTS.has(plainName(child.name)));
+}
+
+/**
+ * What a terminal tab's claude does about its folder's own tab, one AI per folder there. `main`: what that tab holds
+ * (absent: closed, or it is the tab the claude was typed in): `bare`, a shell with nothing running; `claude`, its live one; `quiet`,
+ * nobody is typing there and that claude may be started again now; neither, another AI. "move": it takes the tab. "merge": both are on one conversation
+ * (it was /resume'd here), so the tab goes on with it. "wait": either of these, once that tab is quiet. "show": nothing was said
+ * to this one yet and the folder has its Claude, so that is where the person goes. "taken": two talks, both stay.
+ */
+export function folderTab(one: SeenClaude, untouched: boolean, main?: { bare: boolean; claude?: SeenClaude; quiet: boolean }): "move" | "merge" | "wait" | "show" | "taken" {
+  if (!main) return "move";
+  if (main.bare) return main.quiet ? "move" : "wait";
+  if (!main.claude) return "taken";
+  if (main.claude.sessionId === one.sessionId) return main.quiet ? "merge" : "wait";
+  return untouched && one.lastWrite === undefined ? "show" : "taken";
+}
 
 /** What a tab's claude is resumed by: its conversation once one is written, else nothing (a fresh Claude Code tab). */
 export const tabResume = (one: SeenClaude): string | undefined => (one.lastWrite !== undefined ? one.sessionId : undefined);

@@ -1,6 +1,6 @@
 import type { Machine } from "../machine/machine.ts";
 import { formatDate, t } from "../i18n/i18n.ts";
-import { posixQuote } from "../session/state.ts";
+import { macSockets, posixQuote } from "../session/state.ts";
 import { agentBinDirs, agentPath } from "./install.ts";
 import { NO_SESSION_KEY, ownedRunValue, SESSION_VARIABLE } from "../mcp/caller.ts";
 
@@ -240,7 +240,9 @@ export const NO_SESSION = "no-session";
  * sign-in, and `claude -p` waits forever. A session that the tmux server Lepons
  * started over SSH makes can see it, so the run goes there -- and with no tmux
  * server (the Mac restarted, and Lepons has not connected since) it does not
- * start, and last.json says why.
+ * start, and last.json says why. Each Lepons session on a Mac has a server of its own (tmuxOf): the first that answers,
+ * the shared one last, starts the run's own server (run-shell, so it is a child of that server's SSH login too), and
+ * stopping that folder's session later leaves the run alone.
  * ponytail: needs a tmux server left from a Lepons connection; a LaunchAgent in the user's Aqua session would not, if one is ever made to reach the keychain.
  */
 export function macLauncher(id: string): string {
@@ -248,7 +250,9 @@ export function macLauncher(id: string): string {
   return `#!/bin/sh
 # Lepons schedule ${id} on macOS. cron starts this through the account's login shell, so tmux is on the PATH.
 dir="$HOME/.lepons/schedules/${id}"
-if ! tmux list-sessions >/dev/null 2>&1; then
+srv=
+for L in ${macSockets} default; do tmux -L "$L" list-sessions >/dev/null 2>&1 && srv=$L && break; done
+if [ -z "$srv" ]; then
   mkdir -p "$dir/runs"
   now=$(date -u +%Y-%m-%dT%H:%M:%SZ)
   log="$dir/runs/$(date -u +%Y%m%dT%H%M%SZ).log"
@@ -258,10 +262,21 @@ if ! tmux list-sessions >/dev/null 2>&1; then
   exit 0
 fi
 # A session by this name is a run under way: one at a time, as run.sh's lock.
-tmux has-session -t '=${session}' 2>/dev/null && exit 0
-# The session ends with run.sh, even where tmux is set to keep dead panes.
-tmux new-session -d -s '${session}' "sh '$dir/run.sh'" \\; set-option -w -t '=${session}' remain-on-exit off
+tmux -L '${session}' has-session -t '=${session}' 2>/dev/null && exit 0
+# The session ends with run.sh, even where tmux is set to keep dead panes. tmux by its path: run-shell's sh may lack Homebrew's.
+t=$(command -v tmux)
+tmux -L "$srv" run-shell -b "'$t' -L '${session}' new-session -d -s '${session}' \\"sh '$dir/run.sh'\\" \\; set-option -w -t '=${session}:' remain-on-exit off >/dev/null 2>&1"
 `;
+}
+
+/**
+ * Rewrites the launch.sh of every schedule already on a Mac with today's macLauncher, so one installed before keeps up:
+ * only a launcher there, only one that differs. One command, plain sh/zsh, nothing when there are no schedules.
+ */
+export function macLaunchersRefresh(): string {
+  return `cd "$HOME/.lepons/schedules" 2>/dev/null && for id in $(ls); do case "$id" in *[!A-Za-z0-9_-]*) continue ;; esac; ` +
+    `[ -f "$id/launch.sh" ] || continue; printf '%s' ${posixQuote(macLauncher("@ID@"))} | sed "s/@ID@/$id/g" > "$id/launch.sh.new" && ` +
+    `{ cmp -s "$id/launch.sh.new" "$id/launch.sh" && rm -f "$id/launch.sh.new" || mv "$id/launch.sh.new" "$id/launch.sh"; }; done`;
 }
 
 /** The POSIX runner, run.sh. */

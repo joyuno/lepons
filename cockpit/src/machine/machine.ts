@@ -154,7 +154,7 @@ import { readLocalFile, type LocalReadRequest } from "../read/local.ts";
 import { readRemoteFile as readSharedRemote } from "../read/remote.ts";
 import { protectCommand, protectLocally, parseProtectOutput, type ProtectResult } from "../repo/protect.ts";
 import { manifestFiles, manifestScript, parseManifestOutput, type Manifests } from "../repo/suggest.ts";
-import { shellsAlone, tmuxGone, tmuxPanesScript, type AgentProbe } from "../session/agent-life.ts";
+import { macPanesScript, shellsAlone, tmuxGone, tmuxPanesScript, type AgentProbe } from "../session/agent-life.ts";
 import { posixQuote } from "../session/state.ts";
 import { agentAccounts, remoteAgentAccounts, remoteLoginScript } from "../main/setup-info.ts";
 import type { AgentAccount, NodeConfig, PastConversation } from "../shared/ipc.ts";
@@ -683,7 +683,7 @@ export function sshMachine(node: SshNode, reach: MachineReach): Machine {
     agentsGone: async (probes) => {
       if (!(await ready())) return undefined;
       // Timed: one PC whose rc file never lets go would stop the looks at every PC.
-      const result = await reach.runRemoteStatus(options(), inLoginShell(tmuxPanesScript), probeTimeoutMs);
+      const result = await reach.runRemoteStatus(options(), inLoginShell(node.darwin ? macPanesScript : tmuxPanesScript), probeTimeoutMs);
       return result ? tmuxGone(result.output, probes) : undefined;
     },
 

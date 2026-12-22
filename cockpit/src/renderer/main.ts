@@ -62,7 +62,7 @@ import { chatKey, chatLine, chatStop, positionAt, thumbOf, type SendResult, type
 import { AUTO_WAIT_MS, draftGone, KEYS_QUIET_MS, keysQuiet, mayRestart, mayType, personTyping, phoneInput, phoneLine, phoneStep, promptWords, startsDraft, untilFree } from "./auto-type.ts";
 import { cutOff, livePins, looksOffline, pinKey, reattaches, savedPins } from "./pins.ts";
 import { statusFrom } from "../phone/status.ts";
-import { layoutOf, leaves, readLayout, restorable, type SavedLayout } from "./restore.ts";
+import { asClaude, layoutOf, leaves, readLayout, restorable, terminalFolders, type SavedLayout } from "./restore.ts";
 import { chatViewsNow, newAsks, decisionAction, decisionChatCard, decisionFailure, hookAction, hookChatCard, answeringHere, recheckIn, screenCardShown, screenInstead, terminalAnswered, type AskStep } from "./hook-cards.ts";
 import { bottomLine, chatAgent, closePanelStep, createChatView, dropChat, panelClose, PANEL_LOOK_MS, handoffStep, leaveTakenScreen, leaveTerminal, liveLine, promptBack, TAKEN_SETTLE_MS, readAfterSwitch, restoredLine, RESTORE_EVERY_MS, RESTORE_WAIT_MS, resumable, typeLine, type ChatView, type ChatViewDeps, type Switch } from "./chat-view.ts";
 import { answerCard, chatCard, leftOver, PC_KEYS, type ChatCard } from "./chat-ask.ts";
@@ -2740,7 +2740,7 @@ function typeInto(key: string, data: string): void {
   // Straight through, as before 1.10.12: leaving tmux's copy mode on any input pulled a pane scrolled up to read
   // back to the bottom on every focus and mouse report, while the agent printed.
   // A terminal tab's Enter: the line under the cursor, read before it goes (the shell clears it), says whether a claude starts.
-  const line = data === "\r" && key.endsWith("::terminal") ? cursorLine(key) : "";
+  const line = data === "\r" && (key.endsWith("::terminal") || sessionExecutors.get(key) === "shell") ? cursorLine(key) : "";
   cockpit.writeSession(key, data);
   if (mentionsClaude(line)) cockpit.claudeLine(key);
 }
@@ -10480,28 +10480,51 @@ cockpit.onPhoneForgot((key) => {
 // A Claude from a terminal, ended there by main once left alone: its folder's pane, going on with that conversation in
 // place. Not over anything this window opened meanwhile, and the view the person is on stays. "옮겼어요" only once it is
 // up under that conversation (its launch line falls back to an empty one); otherwise said plainly where the talk is.
-// `how` "tab": one typed in a Lepons terminal tab, its folder's Claude Code tab shown in front and taking the keys
-// (`sessionId` null: no conversation written yet, a fresh one); "tabBusy": that folder's tab already has an AI, only said.
-cockpit.onOutsideMoved(async (nodeId, repoId, sessionId, list, how, tabKey) => {
+// `how` "tab": one typed in a Lepons terminal tab (`tab`), its folder's Claude Code tab shown in front, taking the keys and
+// that tab's place (`sessionId` null: no conversation written yet, a fresh one); "tabShow": the folder's Claude, running
+// already, shown the same way; "tabBusy": that folder's tab already has an AI on another talk, only said.
+cockpit.onOutsideMoved(async (nodeId, repoId, sessionId, list, how, tab, count) => {
   nodes = list;
   const key = sessionKey(nodeId, repoId);
   const found = findByKey(key);
   const folder = found?.repo.label ?? repoId.split("/").pop() ?? repoId;
   renderRail();
+  if (how === "outsideMany") return showToast(t("outside.many", { folder, count: String(count) }), 10_000);
   if (how === "tabBusy") return showToast(t("outside.tabBusy", { folder }), 10_000);
-  if (!found || sessionRunning(key)) return showToast(t("outside.closed", { folder }), 10_000);
-  if (how === "tab") {
+  // Ended by main: its tab goes, whether or not the folder's could be shown.
+  const dropTab = () => {
+    if (!tab?.closed) return;
+    forgetSessions((candidate) => candidate === tab.key);
+    saveLayout();
+  };
+  // A tab that stays: its claude was ended without turning off what it had asked of the terminal, and the shell would get focus and mouse reports as typing.
+  // Windows only: elsewhere a claude ended by a signal turns them off itself, and by now the shell's own paste mode is on again.
+  if (tab && !tab.closed && navigator.platform.startsWith("Win")) await new Promise<void>((done) => { const kept = terminals.get(tab.key); if (kept) kept.term.write("\x1b[?1000l\x1b[?1002l\x1b[?1003l\x1b[?1004l\x1b[?2004l", done); else done(); });
+  if (!found || (how !== "tabShow" && !tab?.over && sessionRunning(key))) {
+    dropTab();
+    return showToast(t("outside.closed", { folder }), 10_000);
+  }
+  if (tab) {
     // In front, taking the keys, only when the person is on the terminal tab it came from; elsewhere it is placed quietly.
-    const front = activeKey === tabKey;
+    const front = activeKey === tab.key;
     if (front) showView("terminal");
     // placeTab says "no room" itself; a fresh one has no past chat to point to.
-    if (!placeTab(projectOf(key), { kind: "session", key })) return sessionId === null ? undefined : showToast(t("outside.closed", { folder }), 10_000);
+    if (!placeTab(projectOf(key), { kind: "session", key })) {
+      dropTab();
+      return sessionId === null ? undefined : showToast(t("outside.closed", { folder }), 10_000);
+    }
     if (front) {
       activeKey = key;
       activityOf(key).waiting = false;
     }
     terminalFor(key);
+    dropTab();
     renderPanes();
+    if (how === "tabShow") {
+      renderRail();
+      if (front) terminalFor(key).term.focus();
+      return showToast(t("outside.tabShown", { folder }), 10_000);
+    }
   } else {
     placeTab(projectOf(key), { kind: "session", key });
     terminalFor(key);
@@ -10656,6 +10679,12 @@ cockpit.onData((key, chunk) => {
 cockpit.onState((key, state) => {
   const was = states.get(key);
   states.set(key, state);
+  // Its AI quit (/exit and the like): gone as the stop button leaves it (stopSession), not failed nor reconnected.
+  if (state.kind === "closed" && state.reason === "agent_quit") {
+    forgetSessions((candidate) => candidate === key);
+    renderRail();
+    return;
+  }
   // Up: told its pane's size now. One opened while others were restored was sized when the pane was wide; the resizes as
   // the panes were laid out came while it was still connecting, with no channel to take them, and were lost -- it drew
   // at the old width until a zoom resized it again.
@@ -10748,7 +10777,8 @@ window.addEventListener("resize", () => {
  * what did not is named afterwards, its pane left in place to retry from.
  */
 async function offerRestore(saved: SavedLayout, clean: boolean): Promise<void> {
-  const plan = restorable(saved, (key) => findByKey(key) !== undefined, (id) => nodes.some((node) => node.id === id));
+  const planOf = () => restorable(saved, (key) => findByKey(key) !== undefined, (id) => nodes.some((node) => node.id === id));
+  let plan = planOf();
   if (plan.sessions.length === 0 && plan.files === 0) return;
   const dialog = el<HTMLDialogElement>("restoreDialog");
   const text = el<HTMLParagraphElement>("restoreText");
@@ -10782,6 +10812,13 @@ async function offerRestore(saved: SavedLayout, clean: boolean): Promise<void> {
   if (choice !== "restore") return;
   if (always.checked) localStorage.setItem("restoreAlways", "1");
 
+  // A Claude typed in a terminal ended with Lepons, and the terminal comes back empty: its talk goes on in the folder's Claude Code tab.
+  // Not where something came up meanwhile (another terminal's Claude moved in, the phone opened it): that one stays.
+  const talks = Object.fromEntries(Object.entries(await cockpit.cutOffTalks(terminalFolders(saved)).catch((): Record<string, string> => ({}))).filter(([key]) => !sessionRunning(key)));
+  if (Object.keys(talks).length > 0) {
+    saved = asClaude(saved, Object.keys(talks));
+    plan = planOf();
+  }
   workspace.restore(plan.tree as PaneNode);
   for (const key of plan.sessions) terminalFor(key);
   const executorOf = (key: string): Executor => {
@@ -10809,8 +10846,12 @@ async function offerRestore(saved: SavedLayout, clean: boolean): Promise<void> {
     saveLayout();
     renderRail();
     const view = terminalFor(key);
-    const opened = await cockpit.openSession(found.node.id, found.repo.id, view.term.cols, view.term.rows, executor, true,
-      found.bot !== undefined || localStorage.getItem("bypassPermissions") === "1", found.terminal, undefined, found.bot);
+    const bypass = found.bot !== undefined || localStorage.getItem("bypassPermissions") === "1";
+    const talk = talks[key];
+    const opened = talk !== undefined
+      ? await cockpit.restartSession(found.node.id, found.repo.id, view.term.cols, view.term.rows, executor, { own: talk }, bypass)
+      : await cockpit.openSession(found.node.id, found.repo.id, view.term.cols, view.term.rows, executor, true, bypass, found.terminal, undefined, found.bot);
+    if (talk !== undefined && opened.kind === "ready") showToast(t("outside.tabMoved", { folder: found.repo.label }), 10_000);
     states.set(key, opened);
     if (opened.kind === "ready" && !found.terminal) readBadge(found.node.id, found.repo.id);
     renderRail();

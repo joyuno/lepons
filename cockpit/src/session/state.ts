@@ -16,7 +16,9 @@ export type SessionCloseReason =
   /** The chosen agent is not installed on that machine: the window offers to install it. */
   | "agent_missing"
   /** Closed on purpose after sitting idle, so nothing stays open overnight. */
-  | "idle_closed";
+  | "idle_closed"
+  /** The person quit the AI Lepons started there (/exit and the like): ended as the stop button ends it. */
+  | "agent_quit";
 
 export type SessionState =
   | { kind: "connecting" }
@@ -38,6 +40,28 @@ export interface Session extends EventEmitter {
   /** The reason is recorded so the chip can distinguish idle from a failure. */
   close(reason?: SessionCloseReason): void;
 }
+
+/** What a session's shell exits with once the AI Lepons started in it exits 0 (quitOnExit): no shell or AI uses it. */
+export const AGENT_QUIT_STATUS = 75;
+
+/**
+ * An AI's launch line that ends its shell with AGENT_QUIT_STATUS when the AI exits 0; a failed one leaves the shell to
+ * read the error in. cmd's `||` takes the rest of the line (`a || b && c` never runs c after a), hence its parentheses.
+ */
+export function quitOnExit(line: string, shell: "posix" | "cmd"): string {
+  return `${shell === "cmd" ? `(${line})` : line} && exit ${AGENT_QUIT_STATUS}`;
+}
+
+/** Why a terminal whose shell ended is closed, from that shell's exit status. */
+export function endedReason(status: number | null | undefined): SessionCloseReason {
+  return status === AGENT_QUIT_STATUS ? "agent_quit" : "node_ended";
+}
+
+/**
+ * A Mac's session servers, by socket name: the `lepons-` sockets in tmux's own socket folder. Here, not in tmux.ts:
+ * the window bundles schedule.ts, which needs this, and tmux.ts imports node:crypto.
+ */
+export const macSockets = `$(ls "\${TMUX_TMPDIR:-/tmp}/tmux-$(id -u)" 2>/dev/null | grep '^lepons-')`;
 
 export const defaultTerm = { name: "xterm-256color", cols: 80, rows: 24 };
 

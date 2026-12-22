@@ -1,6 +1,8 @@
 import { after, before, describe, test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { spawnSync } from "node:child_process";
+import { createHash } from "node:crypto";
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
 import { findGitBash } from "../main/allow-ssh.ts";
@@ -8,7 +10,9 @@ import { scratchDir } from "../scratch-dir.ts";
 import { sessionKey, tmuxAtLeast } from "../shared/ipc.ts";
 import { execInPty, inLoginShell, probeCapabilities, readTmuxVersion, runRemoteStatus, tmuxVersions } from "../ssh/capabilities.ts";
 import { generateHostKey, startFakeNode, type FakeNode } from "../ssh/fake-node.ts";
-import { RESUME_WINDOW_SECONDS, sessionSweep, tmuxCommand, parseTmuxScroll, tmuxKillCommand, tmuxLoginCommand, tmuxScope, tmuxScrollCommand, tmuxSearchPattern, tmuxSessionName } from "./tmux.ts";
+import { NodeSession } from "../ssh/session.ts";
+import { AGENT_QUIT_STATUS } from "./state.ts";
+import { RESUME_WINDOW_SECONDS, sessionSweep, tmuxCommand, parseTmuxScroll, tmuxHasCommand, tmuxKillCommand, tmuxLoginCommand, tmuxOf, tmuxPaneQuit, tmuxScope, tmuxScrollCommand, tmuxSearchPattern, tmuxSessionName } from "./tmux.ts";
 
 // Turning a session off has to end the one on screen. The scope carries the
 // executor because a machine registered as Claude can be running Codex right
@@ -182,7 +186,13 @@ test("the line opens its session only outside any other tmux", () => {
 // The line is the login shell's command, never typed: an rc that took the login into a tmux of its own (its attach can
 // be a Lepons session's AI) has nothing typed into it. Its usual guard, an empty TMUX, is not met.
 test("a tmux session's terminal runs its line as the login shell's command, a login shell after it", () => {
-  assert.equal(tmuxLoginCommand("echo 'x'"), `TMUX=,lepons "$SHELL" -lic 'echo '\\''x'\\''; exec "$SHELL" -l'`);
+  assert.equal(tmuxLoginCommand("echo 'x'", "lepons-a"), `TMUX=,lepons "$SHELL" -lic 'rm -f "$HOME/.lepons/quit-lepons-a"; echo '\\''x'\\''; [ -e "$HOME/.lepons/quit-lepons-a" ] && rm -f "$HOME/.lepons/quit-lepons-a" && exit 75; exec "$SHELL" -l'`);
+});
+
+// The pane's AI is the pane's own command: its status dies with the pane and `tmux attach` returns 0 either way, so an
+// AI that exits 0 leaves a mark for the login above to read (tmuxLoginCommand).
+test("a tmux pane's AI line leaves a quit mark only when the AI exits 0", () => {
+  assert.equal(tmuxPaneQuit("claude", "lepons-a"), `claude && mkdir -p "$HOME/.lepons" && : > "$HOME/.lepons/quit-lepons-a"`);
 });
 
 test("a tmux version is compared by its number, an unknown one taken as new", () => {
@@ -331,7 +341,7 @@ describe("the start line on a PC's shell", { skip: shell === undefined }, () => 
   const log = () => readFileSync(join(home, "tmux.log"), "utf8").trim().split("\n").filter(Boolean);
   // As NodeSession runs it (ptyCommand); its input ended, so the login shell left after it ends too.
   const login = async (line: string) => {
-    const ran = (await execInPty(node.options, tmuxLoginCommand(line), false))!;
+    const ran = (await execInPty(node.options, tmuxLoginCommand(line, "lepons-api-0123abcd"), false))!;
     const closed = new Promise((done) => ran.channel.on("close", done));
     ran.channel.resume();
     ran.channel.end();
@@ -396,6 +406,22 @@ describe("the start line on a PC's shell", { skip: shell === undefined }, () => 
     }
   });
 
+  // The pane's line run where the stand-in tmux would run it: its mark ends the login with the quit status, which the
+  // terminal reads as agent_quit, and is gone after; a failed AI leaves no mark and the login shell after it.
+  test("a pane whose AI quit ends its terminal as agent_quit; one whose AI failed leaves the login shell", async () => {
+    fresh("3.4");
+    const name = "lepons-api-0123abcd";
+    const mark = join(home, ".lepons", `quit-${name}`);
+    const session = new NodeSession({ ...node.options, ptyCommand: tmuxLoginCommand(tmuxPaneQuit("true", name), name) });
+    await session.open();
+    await waitUntil(() => session.state.kind === "closed");
+    assert.equal(session.state.kind === "closed" && session.state.reason, "agent_quit");
+    assert.equal(existsSync(mark), false);
+    const failed = await runRemoteStatus(node.options, tmuxLoginCommand(tmuxPaneQuit("false", name), name), 20_000, "");
+    assert.ok(failed && failed.code !== AGENT_QUIT_STATUS, JSON.stringify(failed));
+    assert.equal(existsSync(mark), false);
+  });
+
   // A relaunch types the line into the login shell left after tmux: were that shell in another tmux, it opens nothing.
   test("inside another tmux the line opens nothing and says so", async () => {
     fresh("3.4");
@@ -405,8 +431,119 @@ describe("the start line on a PC's shell", { skip: shell === undefined }, () => 
   });
 });
 
+// On a Mac each session has a tmux server of its own (tmuxOf); a Linux PC keeps the one shared server.
+describe("a Mac session's own tmux server", () => {
+  const key = "n::/srv/api";
+  const name = tmuxSessionName(tmuxScope(key, "claude"));
+  const own = `tmux -L '${name}'`;
+  const linux = tmuxCommand(name, "/srv/api", "claude", { version: "3.6a", nested: "NESTED" });
+  const mac = tmuxCommand(name, "/srv/api", "claude", { version: "3.6a", nested: "NESTED", darwin: true });
+
+  test("a Linux PC's lines are byte for byte what they were before", () => {
+    // The start line as cab9940d made it, for this open.
+    assert.equal(createHash("sha256").update(tmuxCommand("lepons-api-0123abcd", "/srv/api", "claude", { version: "3.6a", nested: "NESTED" })).digest("hex"),
+      "3975f0e77143fc79694301c865dfdafd2395a15b00c8bed8914df225ea2845a4");
+    assert.equal(tmuxCommand(name, "/srv/api", "claude", { version: "3.6a", nested: "NESTED", darwin: false }), linux);
+    assert.equal(tmuxOf(name), "tmux");
+    assert.equal(tmuxHasCommand(name), `tmux has-session -t '=${name}'`);
+    assert.equal(tmuxKillCommand(key, "claude"), `tmux kill-session -t '${name}'`);
+    assert.equal(tmuxKillCommand(key, "claude", false), `tmux kill-session -t '${name}'`);
+    assert.equal(sessionSweep("lepons-api-0123abcd", 7200), "tmux ls -F '#{session_name} #{session_activity}' 2>/dev/null | " +
+      `awk -v now="$(date +%s)" -v cur='lepons-api-0123abcd' -v w=7200 '$1 ~ /^lepons-/ && now - $2 > ($1 == cur ? w : 86400) {print $1}' | ` +
+      'while read -r s; do tmux kill-session -t "$s"; done');
+    assert.equal(tmuxScrollCommand(name, undefined, undefined, "3.6a"),
+      `PATH=$PATH:/opt/homebrew/bin:/usr/local/bin tmux display -p -t '=${name}:' 'LPS #{history_size} #{scroll_position} #{pane_height} #{pane_in_mode}' 2>/dev/null`);
+  });
+
+  test("on a Mac the start line keeps a session the shared server has, else uses the session's own server", () => {
+    const sweep = sessionSweep(name, RESUME_WINDOW_SECONDS, true);
+    assert.ok(mac.includes(sweep));
+    // Linux's line from the size on, once on the shared server and once on its own, chosen by where the session is.
+    const tail = linux.slice(linux.indexOf("s=$(stty size"), linux.lastIndexOf(" )"));
+    const [sizes, body] = [tail.slice(0, tail.indexOf("tmux has-session")), tail.slice(tail.indexOf("tmux has-session"))];
+    assert.ok(mac.includes(`${sizes}if tmux has-session -t '=${name}' 2>/dev/null; then ${body}; else ${body.replaceAll("tmux ", `${own} `)}; fi )`));
+  });
+
+  // As the line runs, with a tmux that records what it was asked: the AI is never started a second time.
+  const runLine = (sharedHas: boolean, dir: string) => {
+    const fake = [
+      `tmux() { echo "$*" >> ${JSON.stringify(`${dir}/log`)}; sock=default; [ "$1" = -L ] && { sock=$2; shift 2; }; [ "$1" = -u ] && shift`,
+      `  case "$sock:$1" in default:has-session) ${sharedHas ? "return 0" : "return 1"} ;; *:has-session|*:ls) return 1 ;; esac; }`,
+    ].join("\n");
+    const ran = spawnSync(shell!, ["-c", `${fake}\n${mac}`], { env: { ...process.env, TMUX_TMPDIR: dir }, encoding: "utf8" });
+    assert.equal(ran.status, 0, ran.stderr);
+    return readFileSync(`${dir}/log`, "utf8").split("\n").filter((line) => !/^-L \S+ ls /.test(line) && line !== "");
+  };
+  test("on a Mac a session still on the shared server is attached there, not started again", { skip: shell === undefined }, () => {
+    const dir = scratchDir("tmux-shared-").replaceAll("\\", "/");
+    try {
+      const calls = runLine(true, dir);
+      assert.ok(calls.some((call) => call === `-u attach -t =${name}`), calls.join("\n"));
+      assert.ok(!calls.some((call) => /new-session|start-server/.test(call)), calls.join("\n"));
+      assert.ok(!calls.some((call) => call.startsWith(`-L ${name} `)), "the session's own server is not touched");
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+  test("on a Mac a session the shared server lacks is made and attached on its own server", { skip: shell === undefined }, () => {
+    const dir = scratchDir("tmux-own-").replaceAll("\\", "/");
+    try {
+      const calls = runLine(false, dir);
+      assert.ok(calls.some((call) => call.startsWith(`-L ${name} -u start-server ; set -g history-limit 20000 ; new-session -d -s ${name} `)), calls.join("\n"));
+      assert.ok(calls.some((call) => call === `-L ${name} -u attach -t =${name}`), calls.join("\n"));
+      assert.deepEqual(calls.filter((call) => !call.startsWith(`-L ${name} `)), [`has-session -t =${name}`], "the shared server only asked");
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("on a Mac has-session asks the session's own server, then the shared one", () => {
+    assert.equal(tmuxHasCommand(name, true), `${own} has-session -t '=${name}' 2>/dev/null || tmux has-session -t '=${name}'`);
+  });
+
+  test("on a Mac a stop ends the session on its own server, and one by its name on the shared one", () => {
+    assert.equal(tmuxKillCommand(key, "claude", true), `${own} kill-session -t '${name}' 2>/dev/null; tmux kill-session -t '${name}'`);
+    assert.doesNotMatch(tmuxKillCommand(key, "claude", true), /kill-server/);
+  });
+
+  test("on a Mac the scroll goes to the server the session is on: the shared one when it has it, else its own", () => {
+    const path = "PATH=$PATH:/opt/homebrew/bin:/usr/local/bin";
+    for (const [to, find] of [[undefined, undefined], [30, undefined], [0, undefined], [undefined, { text: "x", up: true }]] as const) {
+      const linuxScroll = tmuxScrollCommand(name, to, find, "3.6a");
+      assert.equal(tmuxScrollCommand(name, to, find, "3.6a", true),
+        `if ${path} tmux has-session -t '=${name}' 2>/dev/null; then ${linuxScroll}; else ${linuxScroll.replaceAll(" tmux ", ` ${own} `)}; fi`);
+    }
+  });
+
+  // Every lepons- socket in tmux's socket folder, and the shared server, each swept on its own server.
+  test("on a Mac the sweep goes over every server", { skip: shell === undefined }, () => {
+    const dir = scratchDir("tmux-sockets-").replaceAll("\\", "/");
+    try {
+      const fake = [
+        'tmux() { echo "$*" >> "$TMUX_TMPDIR/log"; sock=default; [ "$1" = -L ] && { sock=$2; shift 2; }',
+        '  case "$sock $1" in "default ls") printf "lepons-old 0\\nmine 0\\n" ;; *" ls") echo "$sock 0" ;; esac; }',
+        'mkdir -p "$TMUX_TMPDIR/tmux-$(id -u)" && touch "$TMUX_TMPDIR/tmux-$(id -u)/lepons-a" "$TMUX_TMPDIR/tmux-$(id -u)/lepons-b" "$TMUX_TMPDIR/tmux-$(id -u)/default" "$TMUX_TMPDIR/tmux-$(id -u)/other"',
+      ].join("\n");
+      const ran = spawnSync(shell!, ["-c", `${fake}\n${sessionSweep("lepons-a", RESUME_WINDOW_SECONDS, true)}`], { env: { ...process.env, TMUX_TMPDIR: dir }, encoding: "utf8" });
+      assert.equal(ran.status, 0, ran.stderr);
+      const kills = readFileSync(`${dir}/log`, "utf8").split("\n").filter((line) => line.includes("kill-session")).sort();
+      assert.deepEqual(kills, ["-L default kill-session -t lepons-old", "-L lepons-a kill-session -t lepons-a", "-L lepons-b kill-session -t lepons-b"]);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});
+
 // A bot's tmux session is not the folder's: same repo, different name.
 test("a bot's tmux session differs from the folder's", () => {
   const bot = tmuxSessionName(tmuxScope(sessionKey("n", "r", false, "라피드"), "claude"));
   assert.notEqual(bot, tmuxSessionName(tmuxScope(sessionKey("n", "r"), "claude")));
 });
+
+async function waitUntil(condition: () => boolean, timeoutMs = 8000): Promise<void> {
+  const deadline = Date.now() + timeoutMs;
+  while (!condition()) {
+    if (Date.now() > deadline) throw new Error("condition not met within " + timeoutMs + "ms");
+    await new Promise((resolve) => setTimeout(resolve, 20));
+  }
+}

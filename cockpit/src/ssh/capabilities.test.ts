@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 
 import type { Client } from "ssh2";
 
-import { execStatus, readProbe, readTmuxVersion, tmuxVersions } from "./capabilities.ts";
+import { execStatus, readDarwin, readProbe, readTmuxVersion, tmuxVersions } from "./capabilities.ts";
 import { remoteCheckCode } from "../agent/delegate.ts";
 
 test("the probe reads through rc noise around its markers", () => {
@@ -13,6 +13,15 @@ test("the probe reads through rc noise around its markers", () => {
   assert.equal(capabilities.tmux, true);
   assert.equal(capabilities.home, "/home/me");
   assert.deepEqual(capabilities.agentVersions, { claude: "2.1.0 (Claude Code)" });
+});
+
+// A Mac's sessions each get a tmux server of their own (tmuxOf); unread is not taken as either.
+test("the probe reads whether the PC is a Mac from its os line", () => {
+  assert.equal(readProbe("home:/Users/me\nos:Darwin\ntmux:yes\n").capabilities.darwin, true);
+  assert.equal(readProbe("home:/home/me\nos:Linux\ntmux:yes\n").capabilities.darwin, false);
+  assert.equal(readProbe("tmux:yes\n").capabilities.darwin, undefined);
+  assert.equal(readDarwin("Last login: x\ntmux 3.6a\nos:Darwin\r\n"), true);
+  assert.equal(readDarwin("tmux 3.4\n"), undefined);
 });
 
 // The start line is built for the PC's tmux (tmuxCommand): RHEL 7 has 1.8, RHEL 8 2.7, RHEL 9 3.2a.

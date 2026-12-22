@@ -10,8 +10,9 @@ import { ACCOUNT_TAG_ENV, API_KEY_ENV, clearEnvKeys, DEFAULT_LOGIN, isAccountAge
 import { validModel } from "../agent/local-llm.ts";
 import { botEnvOf, claudeAskHookSettings, claudeStatusLineSettings, CONTEXT_ID_ENV, contextIdOf } from "../agent/usage.ts";
 import { botKey } from "../shared/ipc.ts";
-import { readTmuxVersion, tmuxVersions } from "../ssh/capabilities.ts";
-import { posixQuote } from "../session/state.ts";
+import { readDarwin, readTmuxVersion, tmuxVersions } from "../ssh/capabilities.ts";
+import { posixQuote, quitOnExit } from "../session/state.ts";
+import { tmuxCommand, tmuxLoginCommand, tmuxPaneQuit, tmuxScope, tmuxSessionName } from "../session/tmux.ts";
 
 // Execute the real callbacks without starting Electron or its IPC handlers.
 const source = stripTypeScriptTypes(readFileSync(new URL("./index.ts", import.meta.url), "utf8").replace(/\r\n/g, "\n"));
@@ -103,7 +104,7 @@ test("an old destination's pending tmux reply cannot replace the new destination
   const begin = source.indexOf("const tmuxVersionOf = tmuxVersions(");
   const code = source.slice(begin, source.indexOf("\n);", begin) + 3);
   const versions = runInNewContext(`${code}\ntmuxVersionOf`, {
-    tmuxVersions, readTmuxVersion, probeTimeoutMs: 20_000,
+    tmuxVersions, readTmuxVersion, readDarwin, probeTimeoutMs: 20_000,
     nodes: { list: () => [saved], save: (next: typeof saved) => { saved = next; } },
     machineOf: () => ({ run: () => new Promise((resolve) => { reply = resolve; }) }),
   });
@@ -120,7 +121,7 @@ test("an old destination's pending tmux reply cannot replace the new destination
 
 test("every Codex launch line carries SessionStart only when it can run", () => {
   const launchLine = runInNewContext(`(${source.slice(source.indexOf("function launchLine("), source.indexOf("\nfunction buildSession("))})`, {
-    agentSpec, botDenyFlag, envPrefix, launchFlags, resumeLine, withUpdate, codexStartFlag, posixQuote,
+    agentSpec, botDenyFlag, envPrefix, launchFlags, resumeLine, withUpdate, codexStartFlag, posixQuote, quitOnExit,
     llmLaunches: new Map(), accountLaunches: new Map(), modelLaunches: new Map(), shares: new Map([["pc", {}]]),
     isAccountAgent: () => false, usageFlag: () => "", sessionEnvFor: () => ({}), shareTokenRead: () => "",
     agentPath: "PATH=x", LLM_KEY_ENV: "K", nativeTheme: { shouldUseDarkColors: false },
@@ -140,7 +141,7 @@ test("every Codex launch line carries SessionStart only when it can run", () => 
 test("a moved terminal claude's own options go on its folder's Claude line, quoted for the shell; never on a bot's or another AI's", () => {
   const flags = ["--permission-mode", "plan", "--add-dir", "C:\\My Work\\", "--allowedTools", "Bash(git *)", "--tools", ""];
   const sandbox = (platform: string) => runInNewContext(`(${source.slice(source.indexOf("function launchLine("), source.indexOf("\nfunction buildSession("))})`, {
-    agentSpec, botDenyFlag, envPrefix, launchFlags, resumeLine, withUpdate, codexStartFlag, posixQuote, botEnvOf, botCompactFlag,
+    agentSpec, botDenyFlag, envPrefix, launchFlags, resumeLine, withUpdate, codexStartFlag, posixQuote, quitOnExit, botEnvOf, botCompactFlag,
     llmLaunches: new Map(), accountLaunches: new Map(), modelLaunches: new Map(), shares: new Map(),
     isAccountAgent: () => false, usageFlag: () => "", sessionEnvFor: () => ({}), shareTokenRead: () => "",
     agentPath: "PATH=x", LLM_KEY_ENV: "K", nativeTheme: { shouldUseDarkColors: false },
@@ -165,7 +166,7 @@ const cut = (from: string, end: string): string => {
 // A bot's AI compacts early (botCompactEnv, botCompactFlag); a person's session is launched as before.
 test("a bot's launch compacts early on this PC and another, by variable or flag, beside Claude's one --settings", () => {
   const parts = runInNewContext(`${cut("function launchLine(", "\n}\n")}\n${cut("function buildSession(", "\n}\n")}\n({ launchLine, buildSession })`, {
-    agentSpec, botEnvOf, botCompactFlag, botDenyFlag, envPrefix, launchFlags, resumeLine, withUpdate, codexStartFlag, posixQuote,
+    agentSpec, botEnvOf, botCompactFlag, botDenyFlag, envPrefix, launchFlags, resumeLine, withUpdate, codexStartFlag, posixQuote, quitOnExit, tmuxPaneQuit,
     llmLaunches: new Map(), accountLaunches: new Map(), modelLaunches: new Map(), shares: new Map(),
     isAccountAgent: () => false, usageFlag: () => "--settings S", sessionEnvFor: () => ({ LEPONS_SESSION: "k" }), shareTokenRead: () => "",
     agentPath: "PATH=x", LLM_KEY_ENV: "K", nativeTheme: { shouldUseDarkColors: false }, t: (key: string) => key,
@@ -199,6 +200,58 @@ test("a bot's launch compacts early on this PC and another, by variable or flag,
   assert.deepEqual({ ...person.env }, { LEPONS_SESSION: "k" });
   const shell = parts.buildSession(local, "here::r::bot:a", "C:/w", 80, 24, false, false, true, false, undefined, true).session.options;
   assert.equal(shell.env.CLAUDE_CODE_AUTO_COMPACT_WINDOW, undefined, "a plain terminal runs no AI");
+});
+
+// An AI the person quits ends its session (quitOnExit, tmuxPaneQuit): launchLine and buildSession as index.ts has them,
+// with the real tmux lines.
+function quitParts(platform: string, llmLaunches = new Map()) {
+  return runInNewContext(`${cut("function launchLine(", "\n}\n")}\n${cut("function buildSession(", "\n}\n")}\n({ launchLine, buildSession })`, {
+    agentSpec, botEnvOf, botCompactFlag, botDenyFlag, envPrefix, launchFlags, resumeLine, withUpdate, codexStartFlag, posixQuote, quitOnExit,
+    tmuxCommand, tmuxLoginCommand, tmuxPaneQuit, tmuxScope, tmuxSessionName,
+    llmLaunches, accountLaunches: new Map(), modelLaunches: new Map(), shares: new Map(),
+    isAccountAgent: () => false, usageFlag: () => "", sessionEnvFor: () => ({}), shareTokenRead: () => "",
+    agentPath: "PATH=x", LLM_KEY_ENV: "K", nativeTheme: { shouldUseDarkColors: false }, t: (key: string) => key,
+    process: { platform }, homedir: () => "C:/u", API_KEY_ENV, clearEnvKeys, sshOptions: () => ({}),
+    LocalSession: class { options: unknown; constructor(options: unknown) { this.options = options; } },
+    NodeSession: class { options: unknown; constructor(options: unknown) { this.options = options; } },
+  });
+}
+
+test("a person's AI line ends its shell with the quit status, outside any group or key subshell; a bot's or a plain terminal's never", () => {
+  const local = { id: "here", kind: "local", agent: "claude" };
+  for (const resume of [false, true]) {
+    const cmd: string = quitParts("win32").launchLine(local, "here::r", "C:/w", resume, false, false, false, undefined);
+    assert.match(cmd, /^\(claude .*\) && exit 75$/, "cmd: `resume || new` grouped, the exit after it");
+    if (resume) assert.match(cmd, /\|\| claude .*\) && exit 75$/);
+    const posix: string = quitParts("linux").launchLine(local, "here::r", "/w", resume, false, false, false, undefined);
+    assert.ok(posix.startsWith("PATH=x && ") && posix.endsWith(resume ? "; } && exit 75" : " && exit 75"), posix);
+  }
+  // Over SSH without tmux, its key read in a subshell of its own: the exit is the login shell's, after that subshell.
+  const keyed = new Map([["pc::r", { flags: "", env: {}, keyFile: "/home/u/k.key", keyEnv: "K" }]]);
+  const ssh = { id: "pc", kind: "ssh", agent: "opencode", useTmux: false, home: "/home/u" };
+  const line: string = quitParts("win32", keyed).launchLine(ssh, "pc::r", "/w", false, false, false, false, undefined);
+  assert.ok(line.includes("( export K=") && line.endsWith(" ) && exit 75"), line);
+  assert.equal(line.match(/exit 75/g)?.length, 1, line);
+  for (const [node, plain, bot] of [[local, false, true], [local, true, false], [{ ...ssh, agent: "claude" }, false, true], [{ ...ssh, agent: "claude" }, true, false]] as const) {
+    for (const platform of ["win32", "linux"]) {
+      assert.doesNotMatch(quitParts(platform).launchLine(node, "k::r", "/w", false, false, plain, false, undefined, bot) ?? "", /exit 75/);
+    }
+  }
+});
+
+test("over tmux a person's pane marks its AI's quit under the very name its login reads; a bot's pane does not", () => {
+  for (const darwin of [undefined, true]) {
+    const ssh = { id: "pc", kind: "ssh", agent: "codex", useTmux: true, home: "/home/u", darwin };
+    const name = tmuxSessionName(tmuxScope("pc::r", "codex"));
+    const login: string = quitParts("win32").buildSession(ssh, "pc::r", "/w", 80, 24, false, false, false, false, undefined, false).session.options.ptyCommand;
+    assert.ok(login.includes(`: > "$HOME/.lepons/quit-${name}"`), "the pane writes the mark");
+    assert.ok(login.includes(`[ -e "$HOME/.lepons/quit-${name}" ] && rm -f "$HOME/.lepons/quit-${name}" && exit 75`), "the login reads the same mark");
+    assert.deepEqual([...new Set(login.match(/quit-[\w-]+/g))], [`quit-${name}`], "one name, the session's own");
+    const botName = tmuxSessionName(tmuxScope("pc::r::bot:a", "codex"));
+    const bot: string = quitParts("win32").buildSession(ssh, "pc::r::bot:a", "/w", 80, 24, false, false, false, false, undefined, true).session.options.ptyCommand;
+    assert.ok(!bot.includes(": > "), bot);
+    assert.ok(bot.includes(`quit-${botName}`), "its login still clears and reads its own mark, which nothing writes");
+  }
 });
 
 const keyParts = `${cut("function usageFlag(", "\n}\n")}\n${cut("function launchLine(", "\n}\n")}\n${cut("  const accountLaunch = async", "\n  };\n")}\n({ usageFlag, launchLine, accountLaunch })`;

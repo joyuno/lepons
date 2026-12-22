@@ -53,7 +53,7 @@ test("a home the quoting cannot carry gets no flag; a spaced one does", () => {
   assert.notEqual(codexStartFlag("C:/Users/Jane Doe", "cmd"), "");
   assert.notEqual(codexStartFlag("/home/홍길동", "posix"), "");
   for (const home of ["/home/o'neil", "/home/a$b", "/home/a`b", "/home/a\\b", '/home/a"b', "/home/a;b"]) assert.equal(codexStartFlag(home, "posix"), "", home);
-  for (const home of ["C:/Users/O'Brien", "C:/Users/a%b", "C:/Users/a&b", "C:/Users/a^b", "C:/Users/a|b"]) assert.equal(codexStartFlag(home, "cmd"), "", home);
+  for (const home of ["C:/Users/O'Brien", "C:/Users/a%b", "C:/Users/a&b", "C:/Users/a^b", "C:/Users/a|b", "C:/Users/Jane Doe (Work)", "C:/Users/a)b"]) assert.equal(codexStartFlag(home, "cmd"), "", home);
 });
 
 test("a reported record is used only by the AI that keeps that kind", () => {

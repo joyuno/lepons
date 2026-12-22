@@ -949,6 +949,7 @@ test("the replaced AI's tmux session is closed by its own name, only on an SSH P
   assert.equal(retiredKillCommand(bot, ssh), tmuxKillCommand(botKey(bot), "codex"));
   assert.match(retiredKillCommand(bot, ssh)!, /^tmux kill-session -t 'lepons-[^' ]+'$/, "one named session, never the server");
   assert.notEqual(retiredKillCommand(bot, ssh), tmuxKillCommand(botKey(bot), "claude"), "not the new AI's session");
+  assert.equal(retiredKillCommand(bot, { ...ssh, darwin: true }), tmuxKillCommand(botKey(bot), "codex", true), "on a Mac, on its own server");
   assert.equal(retiredKillCommand(bot, { kind: "local" }), undefined);
   assert.equal(retiredKillCommand(bot, { kind: "ssh" }), undefined);
   assert.equal(retiredKillCommand({ ...bot, retired: undefined }, ssh), undefined);

@@ -2,7 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 
 import { sessionKey } from "../shared/ipc.ts";
-import { highestPaneId, layoutOf, leaves, readLayout, restorable, type SavedPane } from "./restore.ts";
+import { asClaude, highestPaneId, layoutOf, leaves, readLayout, restorable, terminalFolders, type SavedPane } from "./restore.ts";
 
 const readme = { nodeId: "srv", path: "/x/readme.md", name: "readme.md" };
 const tree: SavedPane = {
@@ -220,4 +220,30 @@ test("a saved file address, or a web tab's file that is not a path, is dropped o
     { kind: "web", web: { nodeId: "pc", url: "about:blank", file: "/home/u/a.pdf" } },
   ] } });
   assert.deepEqual(leaves(readLayout(text, fileProject)!.tree)[0]!.tabs, [{ kind: "web", web: { nodeId: "pc", url: "about:blank", file: "/home/u/a.pdf" } }]);
+});
+
+test("folders with only a terminal are where a Claude may have been cut off; one with an AI or a bot is not", () => {
+  const pane = (tabs: string[]): SavedPane => ({ kind: "leaf", id: "pane-root", project: "pc::a", active: 0, tabs: tabs.map((key) => ({ kind: "session", key })) });
+  const saved = layoutOf(pane(["pc::a::terminal", "pc::b", "pc::c", "pc::c::terminal", "pc::d::terminal", "pc::d::bot:x", "pc"]), { "pc::b": "shell", "pc::c": "codex", "pc::d::bot:x": "claude" }, ["pc::e::terminal"]);
+  assert.deepEqual(terminalFolders(saved), ["pc::a", "pc::b", "pc::e"]);
+  const turned = asClaude(saved, ["pc::a", "pc::b", "pc::e"]);
+  assert.deepEqual(leaves(turned.tree)[0]!.tabs.map((tab) => tab.kind === "session" && tab.key), ["pc::a", "pc::b", "pc::c", "pc::c::terminal", "pc::d::terminal", "pc::d::bot:x", "pc"]);
+  assert.deepEqual(turned.background, ["pc::e"]);
+  assert.deepEqual([turned.executors["pc::a"], turned.executors["pc::b"], turned.executors["pc::c"]], ["claude", "claude", "codex"]);
+});
+
+test("a folder's own plain tab becomes the Claude Code tab, its terminal tab beside it stays one", () => {
+  const saved = layoutOf({ kind: "leaf", id: "pane-root", project: "pc::a", active: 1, tabs: [{ kind: "session", key: "pc::a" }, { kind: "session", key: "pc::a::terminal" }] }, { "pc::a": "shell" });
+  const turned = asClaude(saved, ["pc::a"]);
+  assert.deepEqual(turned.tree, saved.tree);
+  assert.equal(turned.executors["pc::a"], "claude");
+});
+
+test("a folder's own plain session running without a tab: its terminal tab on screen is the one that becomes Claude Code", () => {
+  const saved = layoutOf({ kind: "leaf", id: "pane-root", project: "pc::a", active: 0, tabs: [{ kind: "session", key: "pc::a::terminal" }] }, { "pc::a": "shell" }, ["pc::a"]);
+  const back = restorable(asClaude(saved, ["pc::a"]), () => true, () => true);
+  assert.deepEqual(back.sessions, ["pc::a"]);
+  assert.deepEqual(leaves(back.tree)[0]!.tabs, [{ kind: "session", key: "pc::a" }]);
+  const hidden = layoutOf({ kind: "leaf", id: "pane-root", project: null, active: 0, tabs: [] }, { "pc::a": "shell" }, ["pc::a", "pc::a::terminal"]);
+  assert.deepEqual(asClaude(hidden, ["pc::a"]).background, ["pc::a"]);
 });

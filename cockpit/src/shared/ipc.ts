@@ -83,6 +83,8 @@ export type NodeConfig =
       tmuxVersion?: string;
       /** Detected too: a Windows PC whose SSH shell is Git Bash; paths there read C:/Users/... */
       windows?: boolean;
+      /** Detected too: a Mac, where each session's tmux is a server of its own (tmuxOf). Absent: not asked yet, the shared server. */
+      darwin?: boolean;
     } & NodeCommon);
 
 /**
@@ -228,6 +230,15 @@ export type HookCard = { id: string; session: string } & (
   | { kind: "permission"; tool: string; target: string; /** The tool call's own description. */ why?: string; /** What 항상 허용 adds; absent: no suggestions. */ always?: string }
   | { kind: "ask"; questions: PhoneAskForm["questions"] });
 export type HookAnswer = { do: "allow" } | { do: "always" } | { do: "deny" } | { do: "answers"; answers: Record<string, string> };
+
+/**
+ * How a Claude typed in a terminal came to its folder's Claude Code tab: "outside", another terminal's; "tab", a Lepons
+ * terminal tab's; "tabShow", that one was empty and the folder has its Claude, shown instead; "tabBusy", it stays;
+ * "outsideMany", another terminal's, one of `count` in its folder: they stay.
+ */
+export type OutsideHow = "outside" | "tab" | "tabShow" | "tabBusy" | "outsideMany";
+/** The terminal tab it came from. `closed`: ended by main, its tab goes too. `over`: what the folder's tab holds is replaced (a bare shell, or the same conversation). */
+export interface OutsideTab { key: string; closed: boolean; over: boolean }
 
 /**
  * Identifies one terminal: a node, optionally scoped to a repository. A
@@ -831,6 +842,8 @@ export interface CockpitApi {
   saveLayout(layout: string): void;
   /** The layout the last run left, and whether that run closed properly. */
   lastLayout(): Promise<{ layout?: string; clean: boolean }>;
+  /** Of these folders of this PC (their keys), the conversation a Claude in a terminal there was on when Lepons closed. */
+  cutOffTalks(keys: string[]): Promise<Record<string, string>>;
   /** Moves the window to where a drag has taken it: dx, dy from where it started. */
   moveWindow(dx: number, dy: number, start: boolean): void;
   listNodes(): Promise<NodeConfig[]>;
@@ -1360,7 +1373,7 @@ export interface CockpitApi {
   onPhoneReconnect(handler: (nodeId: string) => void): void;
   /** A phone opened the terminal tab of a folder whose plain terminal is not open. */
   /** A Claude from a terminal was ended there and its folder added: open it in a pane, going on with that conversation. */
-  onOutsideMoved(handler: (nodeId: string, repoId: string, sessionId: string | null, nodes: NodeConfig[], how: "outside" | "tab" | "tabBusy", tabKey?: string) => void): void;
+  onOutsideMoved(handler: (nodeId: string, repoId: string, sessionId: string | null, nodes: NodeConfig[], how: OutsideHow, tab?: OutsideTab, count?: number) => void): void;
   /** Whether a Claude under that conversation id runs on this PC now, asked for up to a minute. */
   outsideResumed(sessionId: string): Promise<boolean>;
   /** The phone asked for a closed folder's AI to be opened (POST /api/open). */
@@ -1498,6 +1511,7 @@ export const channels = {
   closeForward: "link:close-forward",
   saveLayout: "layout:save",
   lastLayout: "layout:last",
+  cutOffTalks: "layout:cutOffTalks",
   moveWindow: "window:move",
   listNodes: "nodes:list",
   addLocalFolder: "nodes:add-local",

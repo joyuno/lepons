@@ -1,16 +1,19 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 import {
   cronLine, describeWhen, installSchedule, scheduleInfo, parseLastRun, parseWhen, posixRunner, presetCron, presetOf, powershellLine, readSchedule, removeSchedule, runLog, runLogs, scheduleFiles,
-  launchdPlist, macLauncher, MAX_SCHEDULE_TEXT, NO_SESSION, runSession, runScheduleNow, scheduleTextProblem, setPaused, TASK_DENIED, windowsPause, windowsPrecheck, windowsRegister, windowsRunner, windowsUnregister, withCronLine, withCronPaused, withoutCronLine,
+  launchdPlist, macLauncher, macLaunchersRefresh, MAX_SCHEDULE_TEXT, NO_SESSION, runSession, runScheduleNow, scheduleTextProblem, setPaused, TASK_DENIED, windowsPause, windowsPrecheck, windowsRegister, windowsRunner, windowsUnregister, withCronLine, withCronPaused, withoutCronLine,
   type ScheduleMachine, type ScheduleSpec,
 } from "./schedule.ts";
 import { agentPath } from "./install.ts";
+import { macSockets } from "../session/state.ts";
+import { findGitBash } from "../main/allow-ssh.ts";
+import { scratchDir } from "../scratch-dir.ts";
 import { currentLocale, setLocale } from "../i18n/i18n.ts";
 
 const cron = (when: string) => {
@@ -160,15 +163,77 @@ test("a Mac's crontab line starts the launcher, a Linux box's the runner", () =>
 test("the Mac launcher runs the schedule in a tmux session, or records why it could not", () => {
   const script = macLauncher("s-1");
   assert.match(script, /^#!\/bin\/sh\n/);
-  assert.match(script, /if ! tmux list-sessions >\/dev\/null 2>&1; then\n/);
+  // A Mac session's own tmux server first (tmuxOf), the shared one last.
+  assert.ok(script.includes(`for L in ${macSockets} default; do tmux -L "$L" list-sessions >/dev/null 2>&1 && srv=$L && break; done\nif [ -z "$srv" ]; then\n`));
   assert.match(script, /"skipped":true,"reason":"no-session"\}\\n' "\$now" "\$now" >"\$dir\/last\.json\.tmp" && mv/);
   assert.match(script, /echo "lepons: not run -- no tmux server/);
   // The no-server branch ends before any session is made.
   assert.ok(script.indexOf("exit 0\nfi") < script.indexOf("new-session"));
-  assert.match(script, /tmux has-session -t '=lepons-run-s-1' 2>\/dev\/null && exit 0\n/);
-  assert.match(script, /tmux new-session -d -s 'lepons-run-s-1' "sh '\$dir\/run\.sh'" \\; set-option -w -t '=lepons-run-s-1' remain-on-exit off\n/);
   assert.equal(runSession("s-1"), "lepons-run-s-1");
   assert.equal(NO_SESSION, "no-session");
+});
+
+// As launch.sh runs, with a tmux that records what it was asked; run-shell runs its command as the server would.
+const gitShell = process.platform === "win32" ? findGitBash() : "sh";
+const launchWith = (home: string, answering: string[], running = false) => {
+  const fake = [
+    `tmux() { echo "$*" >> "$HOME/log"; sock=default; [ "$1" = -L ] && { sock=$2; shift 2; }`,
+    `  case "$sock:$1" in ${answering.map((one) => `${one}:list-sessions`).join("|") || "none"}) return 0 ;; lepons-run-s-1:has-session) ${running ? "return 0" : "return 1"} ;; *:run-shell) eval "$3" ;; *:list-sessions|*:has-session) return 1 ;; esac; }`,
+    'mkdir -p "$TMUX_TMPDIR/tmux-$(id -u)" && touch "$TMUX_TMPDIR/tmux-$(id -u)/lepons-a" "$TMUX_TMPDIR/tmux-$(id -u)/lepons-b"',
+  ].join("\n");
+  const ran = spawnSync(gitShell!, ["-c", `${fake}\n${macLauncher("s-1")}`], { env: { ...process.env, HOME: home, TMUX_TMPDIR: home }, encoding: "utf8" });
+  assert.equal(ran.status, 0, ran.stderr);
+  return existsSync(`${home}/log`) ? readFileSync(`${home}/log`, "utf8").trim().split("\n") : [];
+};
+
+test("the Mac launcher starts the run on a server of its own, through the first session server that answers", { skip: gitShell === undefined }, () => {
+  const home = scratchDir("mac-launch-").replaceAll("\\", "/");
+  try {
+    const calls = launchWith(home, ["lepons-b", "default"]);
+    const shell = calls.filter((call) => call.includes("run-shell"));
+    assert.equal(shell.length, 1, calls.join("\n"));
+    assert.ok(shell[0]!.startsWith("-L lepons-b run-shell -b "), "the first session server that answers, not the shared one");
+    // HOME as the shell spells it (Git Bash turns C:/... into /tmp/...).
+    assert.ok(calls.some((call) => /^-L lepons-run-s-1 new-session -d -s lepons-run-s-1 sh '\S+\/\.lepons\/schedules\/s-1\/run\.sh' ; set-option -w -t =lepons-run-s-1: remain-on-exit off$/.test(call)), calls.join("\n"));
+    assert.equal(existsSync(`${home}/.lepons/schedules/s-1/last.json`), false);
+  } finally {
+    rmSync(home, { recursive: true, force: true });
+  }
+});
+
+test("the Mac launcher leaves a run under way on its own server, and says why when no server answers", { skip: gitShell === undefined }, () => {
+  const home = scratchDir("mac-launch-").replaceAll("\\", "/");
+  try {
+    assert.ok(!launchWith(home, ["lepons-a"], true).some((call) => /run-shell|new-session/.test(call)), "one run at a time");
+    rmSync(`${home}/log`);
+    assert.ok(!launchWith(home, []).some((call) => /run-shell|new-session/.test(call)));
+    assert.match(readFileSync(`${home}/.lepons/schedules/s-1/last.json`, "utf8"), /"skipped":true,"reason":"no-session"/);
+  } finally {
+    rmSync(home, { recursive: true, force: true });
+  }
+});
+
+test("a Mac's launchers installed before are rewritten to today's, only where there is one, only when it differs", { skip: gitShell === undefined }, () => {
+  const home = scratchDir("mac-refresh-").replaceAll("\\", "/");
+  try {
+    const dir = `${home}/.lepons/schedules`;
+    for (const id of ["s-1", "s-2", "s-3"]) mkdirSync(`${dir}/${id}`, { recursive: true });
+    writeFileSync(`${dir}/s-1/launch.sh`, "#!/bin/sh\ntmux new-session -d -s 'lepons-run-s-1' old\n");
+    writeFileSync(`${dir}/s-2/launch.sh`, macLauncher("s-2"));
+    writeFileSync(`${dir}/s-3/run.sh`, "true\n");
+    const before = statSync(`${dir}/s-2/launch.sh`).mtimeMs;
+    for (let i = 0; i < 2; i++) {
+      const ran = spawnSync(gitShell!, ["-c", macLaunchersRefresh()], { env: { ...process.env, HOME: home }, encoding: "utf8" });
+      assert.equal(ran.status, 0, ran.stderr);
+    }
+    assert.equal(readFileSync(`${dir}/s-1/launch.sh`, "utf8"), macLauncher("s-1"));
+    assert.equal(readFileSync(`${dir}/s-2/launch.sh`, "utf8"), macLauncher("s-2"));
+    assert.equal(statSync(`${dir}/s-2/launch.sh`).mtimeMs, before, "one already current is left as it is");
+    assert.equal(existsSync(`${dir}/s-3/launch.sh`), false, "no launcher where there was none");
+    assert.deepEqual(readdirSync(`${dir}/s-1`), ["launch.sh"], "nothing left beside it");
+  } finally {
+    rmSync(home, { recursive: true, force: true });
+  }
 });
 
 test("a Mac install writes the launcher and a LaunchAgent, never touching the user's crontab; Linux keeps cron", async () => {

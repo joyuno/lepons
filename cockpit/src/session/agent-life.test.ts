@@ -1,7 +1,11 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import { spawnSync } from "node:child_process";
+import { readFileSync, rmSync } from "node:fs";
 
-import { agentSettled, confirmGone, recordLook, shellsAlone, spacedLooks, tmuxGone } from "./agent-life.ts";
+import { agentSettled, confirmGone, macPanesScript, recordLook, shellsAlone, spacedLooks, tmuxGone, tmuxPanesScript } from "./agent-life.ts";
+import { findGitBash } from "../main/allow-ssh.ts";
+import { scratchDir } from "../scratch-dir.ts";
 
 const shells = [{ key: "a", pid: 10 }, { key: "b", pid: 20 }];
 
@@ -72,6 +76,39 @@ test("a failure that is not tmux saying so tells nothing", () => {
   assert.deepEqual(tmuxGone("lepons-api-claude-bfbe0f34 0\n", tmuxProbes), undefined, "cut off before the marker");
   assert.deepEqual(tmuxGone("tmux: error while loading shared libraries: libevent-2.1.so.7: cannot open shared object file: No such file or directory\n@tmux 127\n", tmuxProbes), undefined, "a tmux that cannot start, with its server still up");
   assert.deepEqual(tmuxGone("bash: /opt/bin/tmux: No such file or directory\n@tmux 127\n", tmuxProbes), undefined, "a tmux that moved");
+});
+
+// A Mac's sessions each have a tmux server of their own (tmuxOf): their panes are read off each, the shared one's last.
+const shell = process.platform === "win32" ? findGitBash() : "bash";
+test("on a Mac the panes of every session's own server are read, the shared server's answer last", { skip: shell === undefined }, () => {
+  assert.ok(macPanesScript.endsWith(`; ${tmuxPanesScript}`), "the shared server as on Linux, its answer the marker's");
+  const dir = scratchDir("tmux-panes-").replaceAll("\\", "/");
+  try {
+    // lepons-gone: a socket file left by a server that ended, as tmux 3.6a words it (measured on a Mac, 12/21).
+    const run = (shared: string, broken = "", title = "", at = "lepons-new") => {
+      const fake = [
+        'tmux() { echo "$*" >> "$TMUX_TMPDIR/log"; sock=default; [ "$1" = -L ] && { sock=$2; shift 2; }',
+        `  case "$sock" in default) ${shared} ;; lepons-gone) echo "no server running on /private/tmp/tmux-501/$sock" >&2; return 1 ;; ${at}) ${broken || 'echo "$sock 0"'} ;; *) echo "$sock 0" ;; esac; }`,
+        'mkdir -p "$TMUX_TMPDIR/tmux-$(id -u)" && touch "$TMUX_TMPDIR/tmux-$(id -u)/lepons-api" "$TMUX_TMPDIR/tmux-$(id -u)/lepons-gone" "$TMUX_TMPDIR/tmux-$(id -u)/lepons-new" "$TMUX_TMPDIR/tmux-$(id -u)/other"',
+      ].join("\n");
+      const ran = spawnSync(shell!, ["-c", `${fake}\nprintf '%s' '${title}'\n${macPanesScript}`], { env: { ...process.env, TMUX_TMPDIR: dir }, encoding: "utf8" });
+      return ran.stdout;
+    };
+    const probes = [{ key: "api", tmux: "lepons-api" }, { key: "gone", tmux: "lepons-gone" }, { key: "old", tmux: "lepons-old" }, { key: "web", tmux: "lepons-web" }];
+    // A session made on the shared server before the PC was known to be a Mac is still seen there.
+    assert.deepEqual(tmuxGone(run('echo "lepons-old 0"'), probes), ["gone", "web"]);
+    assert.deepEqual(tmuxGone(run('echo "no server running on /tmp/tmux-501/default" >&2; return 1'), probes), ["gone", "old", "web"]);
+    assert.deepEqual(tmuxGone(run('echo "tmux: command not found" >&2; return 127'), probes), undefined);
+    // A session's server that answers but not as asked (a tmux upgraded under it) is no answer, not every session gone.
+    const mismatch = 'echo "protocol version mismatch (client 8, server 7)" >&2; return 1';
+    assert.deepEqual(tmuxGone(run('echo "lepons-old 0"', mismatch), probes), undefined);
+    assert.deepEqual(tmuxGone(run('echo "no server running on /tmp/tmux-501/default" >&2; return 1', mismatch), probes), undefined);
+    // A login shell's rc title with no newline, then the first socket failing: its marker is still on a line of its own.
+    assert.deepEqual(tmuxGone(run('echo "no server running on /tmp/tmux-501/default" >&2; return 1', mismatch, "\x1b]0;box\x07", "lepons-api"), probes), undefined);
+    assert.ok(!readFileSync(`${dir}/log`, "utf8").includes("-L other"), "only lepons- sockets");
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 });
 
 test("an rc file's title with no newline does not hide the first pane", () => {

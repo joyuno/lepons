@@ -86,7 +86,7 @@ export interface Listing {
 type Only = { claude: string } | { codex: string };
 
 /** The folder's slugs: a Mac keeps a Korean name decomposed, which slugs to more dashes than the composed one. */
-const slugsOf = (folder: string): string[] => [...new Set([projectSlug(folder.normalize("NFC")), projectSlug(folder.normalize("NFD"))])];
+export const slugsOf = (folder: string): string[] => [...new Set([projectSlug(folder.normalize("NFC")), projectSlug(folder.normalize("NFD"))])];
 const candidate = (name: string, slugs: readonly string[]) => slugs.some((slug) => name === slug || name.startsWith(`${slug}-`));
 
 /**

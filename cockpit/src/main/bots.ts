@@ -476,8 +476,8 @@ export function retiredDone(store: BotStore, id: string, retired: AgentKind): vo
  * The command that closes the tmux session an edit's replaced AI (`retired`) left under the bot's name on an SSH PC; a
  * new AI's restart leaves it running. That one named session only, never the tmux server. Undefined: nothing to close.
  */
-export function retiredKillCommand(bot: Pick<Bot, "nodeId" | "repoId" | "slug" | "retired">, node: { kind: string; useTmux?: boolean }): string | undefined {
-  return bot.retired && node.kind === "ssh" && node.useTmux ? tmuxKillCommand(botKey(bot), bot.retired) : undefined;
+export function retiredKillCommand(bot: Pick<Bot, "nodeId" | "repoId" | "slug" | "retired">, node: { kind: string; useTmux?: boolean; darwin?: boolean }): string | undefined {
+  return bot.retired && node.kind === "ssh" && node.useTmux ? tmuxKillCommand(botKey(bot), bot.retired, node.darwin) : undefined;
 }
 
 /**

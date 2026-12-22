@@ -18,6 +18,8 @@ import type {
   EditedText,
   KeepAwake,
   NodeConfig,
+  OutsideHow,
+  OutsideTab,
   OpenWith,
   PassphraseRequest,
   PhoneAnswer,
@@ -71,6 +73,7 @@ const api: CockpitApi = {
   closeForward: (nodeId: string, port: number) => ipcRenderer.send(channels.closeForward, nodeId, port),
   saveLayout: (layout: string) => ipcRenderer.send(channels.saveLayout, layout),
   lastLayout: () => ipcRenderer.invoke(channels.lastLayout),
+  cutOffTalks: (keys: string[]) => ipcRenderer.invoke(channels.cutOffTalks, keys),
   moveWindow: (dx: number, dy: number, start: boolean) => ipcRenderer.send(channels.moveWindow, dx, dy, start),
   listNodes: () => ipcRenderer.invoke(channels.listNodes),
   addLocalFolder: () => ipcRenderer.invoke(channels.addLocalFolder),
@@ -419,7 +422,7 @@ const api: CockpitApi = {
   },
   outsideResumed: (sessionId: string): Promise<boolean> => ipcRenderer.invoke(channels.outsideResumed, sessionId),
   onOutsideMoved: (handler) => {
-    ipcRenderer.on(channels.outsideMoved, (_event, nodeId: string, repoId: string, sessionId: string | null, nodes: NodeConfig[], how: "outside" | "tab" | "tabBusy", tabKey?: string) => handler(nodeId, repoId, sessionId, nodes, how, tabKey));
+    ipcRenderer.on(channels.outsideMoved, (_event, nodeId: string, repoId: string, sessionId: string | null, nodes: NodeConfig[], how: OutsideHow, tab?: OutsideTab, count?: number) => handler(nodeId, repoId, sessionId, nodes, how, tab, count));
   },
   onPhoneOpen: (handler) => {
     ipcRenderer.on(channels.phoneOpen, (_event, nodeId: string, repoId: string) => handler(nodeId, repoId));
