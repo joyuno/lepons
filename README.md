@@ -46,7 +46,7 @@
 ### 2. 모든 PC의 AI 에이전트를 한 화면에서
 
 - 폴더를 누르고 **Claude Code, Codex, Grok, Antigravity, Cursor, OpenCode**, 터미널 중 하나를 고르면 그 폴더에서 바로 열립니다. 이 PC든, SSH로 닿는 VM·서버든 같습니다.
-- **터미널에서 친 `claude`도 Lepons로**: Lepons 터미널 탭에서 `claude`를 실행하면 그 폴더의 Claude Code 탭으로 옮겨집니다. 이 PC의 다른 터미널에서 연 Claude는 Lepons를 켤 때나 폰 앱을 열 때 확인해, 1분 넘게 쉬고 있으면 옮겨 와 같은 대화를 이어 갑니다. 같은 폴더에 여러 개를 켜 두었으면 그대로 둡니다. **⚙ 설정**의 **터미널에서 연 Claude도 Lepons로 가져오기**로 켜고 끕니다.
+- **터미널에서 쓰던 Claude 이어 하기**: 터미널에서 `claude`를 실행해 나누던 대화를 Lepons의 Claude Code 탭으로 가져와 이어 갑니다. Lepons 안의 터미널에서 실행하면 바로 옮겨지고, 다른 터미널 창에서 쓰던 대화는 Lepons를 켤 때 가져옵니다. 답변 중이거나 같은 폴더에서 Claude를 여러 개 쓰고 있으면 옮기지 않습니다. 원하지 않으면 **⚙ 설정**에서 **터미널에서 연 Claude도 Lepons로 가져오기**를 끄세요.
 - **끄고 다시 켜기**: Lepons를 다시 켜면 지난번 화면을 복원할 수 있습니다. Windows에서는 터미널 탭에서 쓰던 Claude 대화도 Claude Code 탭으로 이어집니다. `/exit`나 `/quit`으로 AI를 끝내면 그 세션도 함께 꺼집니다.
 - **로컬 LLM과 API 키 모델**: Ollama·LM Studio·vLLM으로 띄운 내 서버의 모델이나 OpenRouter·OpenAI·Anthropic·Google Gemini·DeepSeek·Groq의 API 키 모델을 OpenCode로 씁니다. 세션을 열 때 **내 LLM**에서 고르고, API 키는 **⚙ 설정 → 내 API 키**에 이 PC에만 암호화해 둡니다. 키 원본은 인증 앱 코드로 꺼내 봅니다.
 - 제목 줄의 **칸 배치**에서 가로·세로 모양을 고르면 최대 열두 칸(한 줄에 여섯 칸까지)으로 고르게 나눕니다. 새 세션을 열면 칸이 한 단계씩 늘어납니다. 한 패널에는 한 프로젝트(PC와 폴더)의 AI 세션·터미널·파일이 탭으로 모이고, 탭을 패널 가장자리로 끌면 새 패널로 나뉩니다.
