@@ -9,6 +9,7 @@ import { codexStartFlag } from "../agent/session-start.ts";
 import { ACCOUNT_TAG_ENV, API_KEY_ENV, clearEnvKeys, DEFAULT_LOGIN, isAccountAgent, isLoginAccount, LOGIN_AGENTS, pinnedStart, startAccount, TOKEN_ENV, withApiKeyHelper } from "../agent/claude-accounts.ts";
 import { validModel } from "../agent/local-llm.ts";
 import { botEnvOf, claudeAskHookSettings, claudeStatusLineSettings, CONTEXT_ID_ENV, contextIdOf } from "../agent/usage.ts";
+import { SESSION_VARIABLE, sessionHeaderValue } from "../mcp/caller.ts";
 import { botKey } from "../shared/ipc.ts";
 import { readDarwin, readTmuxVersion, tmuxVersions } from "../ssh/capabilities.ts";
 import { posixQuote, quitOnExit } from "../session/state.ts";
@@ -162,6 +163,26 @@ const cut = (from: string, end: string): string => {
   const at = source.indexOf(from);
   return source.slice(at, source.indexOf(end, at) + end.length);
 };
+
+// Claude Code 2.1.354 cuts a wide code block at the pane's edge, where a drag cannot copy it, unless this says to wrap.
+test("every Claude session is told to wrap wide code, on this PC and another, in tmux or not, and no other AI is", () => {
+  const parts = runInNewContext(`${cut("function sessionEnvFor(", "\n}\n")}\n${cut("function launchLine(", "\n}\n")}\n({ launchLine, sessionEnvFor })`, {
+    agentSpec, botEnvOf, botCompactFlag, botDenyFlag, envPrefix, launchFlags, resumeLine, withUpdate, codexStartFlag, posixQuote, quitOnExit, tmuxPaneQuit,
+    llmLaunches: new Map(), accountLaunches: new Map(), modelLaunches: new Map(), shares: new Map(), SESSION_VARIABLE, sessionHeaderValue,
+    isAccountAgent: () => false, usageFlag: () => "", shareTokenRead: () => "",
+    agentPath: "PATH=x", LLM_KEY_ENV: "K", nativeTheme: { shouldUseDarkColors: false }, t: (key: string) => key,
+    tmuxCommand: (_name: string, _cwd: string, command: string) => `tmux new ${command}`, tmuxSessionName: (s: string) => s, tmuxScope: (s: string) => s,
+    process: { platform: "win32" }, homedir: () => "C:/u",
+  });
+  const wrap = `CLAUDE_CODE_HORIZONTAL_SCROLL=${posixQuote("0")} `;
+  for (const useTmux of [false, true]) {
+    const ssh = { id: "pc", kind: "ssh", agent: "claude", useTmux, home: "/home/u" };
+    assert.equal(parts.launchLine(ssh, "pc::r", "/w", false, false, false, false, undefined).split(wrap).length, 2);
+    assert.equal(parts.launchLine(ssh, "pc::r", "/w", true, false, false, false, undefined).split(wrap).length, 3, "the resume and its fallback");
+    assert.ok(!parts.launchLine({ ...ssh, agent: "codex" }, "pc::r", "/w", false, false, false, false, undefined).includes("HORIZONTAL"));
+  }
+  assert.equal(parts.sessionEnvFor({ id: "pc", kind: "local", agent: "claude" }, "pc::r").CLAUDE_CODE_HORIZONTAL_SCROLL, "0");
+});
 
 // A bot's AI compacts early (botCompactEnv, botCompactFlag); a person's session is launched as before.
 test("a bot's launch compacts early on this PC and another, by variable or flag, beside Claude's one --settings", () => {

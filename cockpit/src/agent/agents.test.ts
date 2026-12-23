@@ -56,6 +56,7 @@ test("Claude takes the token in the header, and registers for the whole machine"
   assert.match(command, /--transport http/);
   assert.match(command, /'Authorization: Bearer tok-123'/);
   assert.deepEqual(agents.claude.sessionEnv("tok-123"), {});
+  assert.deepEqual(agents.claude.env, { CLAUDE_CODE_HORIZONTAL_SCROLL: "0" });
 });
 
 // Codex's mcp add takes the NAME of an environment variable, not the token, so

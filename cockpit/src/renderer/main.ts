@@ -2668,16 +2668,10 @@ const MCP_HEAL_GIVE_UP_MS = 30 * 60_000;
  * arrival joining it. Taken off when the person opens the session again: main asks afresh once it is back.
  */
 const healing = new Map<string, object>();
-/** The one line saying Lepons restarted the session itself, with 닫기. */
-function noteHealed(key: string): void {
-  const note: { text: string; actions: NoteAction[] } = { text: t("mcp.restarted"), actions: [] };
-  note.actions.push([t("common.close"), () => dropHeld(key, note)]);
-  sessionNotes.set(key, note);
-  renderPanes();
-}
 /**
  * A Claude main found cut off from lepons, started again with its conversation once it is idle and nobody is at it
- * (auto-type.ts mayRestart). Nothing is typed into it. Ends once restarted, its button pressed or the session restarted
+ * (auto-type.ts mayRestart). Nothing is typed into it, and no note says so: a line over the pane, and its closing,
+ * each resize the terminal, and Claude redraws. Ends once restarted, its button pressed or the session restarted
  * by the person (mcpRestart gone), opened again by the person (healing gone), the session gone or no longer Claude's,
  * or past MCP_HEAL_GIVE_UP_MS, leaving the button. Never a bot's pane: a bot restarts with an empty conversation, so
  * it keeps the button only.
@@ -2708,10 +2702,7 @@ function restartWhenIdle(key: string): void {
     mcpRestart.delete(key);
     // resume: true is the conversation it was in: main continues the session's own record by its id (launchResume's
     // `recorded`), the folder's newest only where none is known. A string would fork it (resumeIdCommand).
-    void restartPaneSession(found.node.id, found.repo.id, { executor: "claude", resume: true, background: true }).then(() => {
-      // Here, not on its ready: SSH's ready comes before the restart's reply, and afterOpen takes notes off.
-      if (states.get(key)?.kind === "ready") noteHealed(key);
-    });
+    void restartPaneSession(found.node.id, found.repo.id, { executor: "claude", resume: true, background: true });
   };
   look();
 }

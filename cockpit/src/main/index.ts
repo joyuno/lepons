@@ -755,13 +755,13 @@ const machineOf = (node: NodeConfig): Machine =>
  *
  * Codex registers an MCP server by naming a variable rather than carrying the
  * token, so the token has to be here or the server is registered but unusable.
- * Claude needs nothing, and gets nothing. Every session also gets its own key,
+ * Claude needs no token there. Every session also gets its own key,
  * which its MCP registration sends back as a header (the key holds no secret).
  */
 function sessionEnvFor(node: NodeConfig, scope?: string): Record<string, string> {
   // On another PC a sign-in page would open in a browser there, not the
   // operator's; remoteEnv makes the agent print the address instead.
-  const remote = { ...(node.kind === "ssh" ? agentSpec(node.agent).remoteEnv : undefined), ...(scope !== undefined ? { [SESSION_VARIABLE]: sessionHeaderValue(scope) } : {}) };
+  const remote = { ...agentSpec(node.agent).env, ...(node.kind === "ssh" ? agentSpec(node.agent).remoteEnv : undefined), ...(scope !== undefined ? { [SESSION_VARIABLE]: sessionHeaderValue(scope) } : {}) };
   const share = shares.get(node.id);
   // Another PC's line shows in its process list: the token goes there by a file of this account's only (shareTokenRead).
   if (!share || node.kind === "ssh") return remote;

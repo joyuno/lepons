@@ -1102,7 +1102,6 @@ const ko: Dictionary = {
   "mcp.apply": "lepons 적용",
   "mcp.applyHint": "이 PC로 공유된 폴더가 새로 생겼어요. 이미 실행 중인 에이전트는 시작할 때만 읽을 곳을 확인해서 아직 그 폴더를 못 읽어요. 누르면 지금 대화를 이어서 세션을 다시 열어요. 작업 중이면 끝난 뒤에 누르세요.",
   "mcp.healHint": "이 세션은 lepons 연결이 끊긴 뒤 다시 연결되지 않았어요. Claude가 쉬고 있으면 Lepons가 대화 그대로 다시 시작해요. 지금 바로 하려면 누르세요.",
-  "mcp.restarted": "lepons에 다시 연결하려고 Claude를 대화 그대로 다시 시작했습니다.",
   "copy.hint": "클릭하면 복사됩니다",
 
   "state.connecting": "연결 중",
@@ -3264,7 +3263,6 @@ const en: Dictionary = {
   "mcp.apply": "Apply lepons",
   "mcp.applyHint": "A folder was just shared to this machine. A running agent checks what it can read only when it starts, so it cannot read that folder yet. Pressing this reopens the session and continues the current conversation. If it is busy, press it once it is done.",
   "mcp.healHint": "This session lost lepons and did not reconnect. Once Claude is idle, Lepons restarts it with the same conversation. Press this to do it now.",
-  "mcp.restarted": "Restarted Claude with the same conversation to reconnect it to lepons.",
   "copy.hint": "Click to copy",
 
   "state.connecting": "Connecting",
@@ -5426,7 +5424,6 @@ const zh: Dictionary = {
   "mcp.apply": "应用 lepons",
   "mcp.applyHint": "刚有文件夹共享到此机器。正在运行的代理只在启动时确认能读取什么，所以现在还读不到那个文件夹。点击后会重新打开会话并继续当前对话。代理正在工作时，请等它完成后再点。",
   "mcp.healHint": "此会话的 lepons 连接断开后未能重新连接。Claude 空闲时，Lepons 会保留对话重新启动它。想立即执行请点击。",
-  "mcp.restarted": "为重新连接 lepons，已保留对话并重新启动 Claude。",
   "copy.hint": "点击复制",
 
   "state.connecting": "连接中",

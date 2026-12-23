@@ -128,6 +128,8 @@ export interface AgentSpec {
    * sign-in page in a browser there, which is not the operator's.
    */
   remoteEnv?: Record<string, string>;
+  /** Set in every session's environment, on this PC and another. */
+  env?: Record<string, string>;
   /** Runs this agent as an MCP server, exposing its own tools over stdio. */
   mcpServeCommand: string[];
   /** Set in the session environment before the agent runs, when needed. */
@@ -210,6 +212,9 @@ export const agents: Record<AgentKind, AgentSpec> = {
     },
     loginCommand: "claude auth login",
     loginStatusCommand: "claude auth status",
+    // From 2.1.354 its fullscreen view cuts a wide code block or table at the edge, to be scrolled sideways: what is cut
+    // is not on the screen, so a drag cannot copy it. Wrapped instead, as before. A person's own settings.json env wins.
+    env: { CLAUDE_CODE_HORIZONTAL_SCROLL: "0" },
     mcpServeCommand: ["claude", "mcp", "serve"],
     sessionEnv: () => ({}),
     can: {
