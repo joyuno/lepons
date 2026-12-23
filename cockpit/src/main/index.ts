@@ -1108,7 +1108,7 @@ function launchLine(
   // A plain terminal runs no command: the shell it lands in is the point.
   const agentLine = (wrap: (command: string) => string, shell: "posix" | "cmd"): string | undefined =>
     plain ? undefined
-      : resume !== false ? resumeLine(spec, wrap, shell, launchFlags(spec, shell, bypass, name, extra(shell)), typeof resume === "object" ? resume.own : typeof resume === "string" ? resume : undefined, typeof resume === "object")
+      : resume !== false ? resumeLine(spec, wrap, shell, launchFlags(spec, shell, bypass, name, extra(shell)), typeof resume === "object" ? resume.own : typeof resume === "string" ? resume : undefined, typeof resume === "object", node.kind === "ssh")
       : wrap(spec.sessionCommand + launchFlags(spec, shell, bypass, name, extra(shell)));
   // On POSIX, where the agents' installers put them is added to PATH (agentPath), as the installed-check has it.
   const launch = (line: string | undefined, shell: "posix" | "cmd"): string | undefined => {

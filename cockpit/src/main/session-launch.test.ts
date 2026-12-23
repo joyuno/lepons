@@ -201,7 +201,7 @@ test("a bot's launch compacts early on this PC and another, by variable or flag,
     for (const resume of [false, true]) {
       const line: string = parts.launchLine(ssh, "pc::r::bot:a", "/w", resume, false, false, true, undefined, true);
       assert.ok(line.includes(window) && line.includes(`${CONTEXT_ID_ENV}=${posixQuote(contextIdOf("pc::r::bot:a"))}`), line);
-      assert.equal(line.match(/--settings/g)?.length, resume ? 2 : 1, "one --settings on each launch, resume and its fallback");
+      assert.equal(line.match(/--settings/g)?.length, resume ? 3 : 1, "one --settings on each launch: resume, again after its background job, and its fallback");
       assert.ok(!parts.launchLine(ssh, "pc::r", "/w", resume, false, false, true, undefined, false).includes("COMPACT"), "a person's session is as before");
     }
     const codex: string = parts.launchLine({ ...ssh, agent: "codex" }, "pc::r::bot:a", "/w", false, false, false, true, undefined, true);

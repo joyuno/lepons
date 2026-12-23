@@ -125,9 +125,12 @@ export interface AgentSpec {
   loginStatusCommand?: string;
   /**
    * Set in the session environment on another PC only: Cursor would open its
-   * sign-in page in a browser there, which is not the operator's.
+   * sign-in page in a browser there, which is not the operator's; Claude would
+   * leave the SSH login for a background job (see claude's).
    */
   remoteEnv?: Record<string, string>;
+  /** Followed by the first 8 of a conversation's id, ends the background job it is in, which keeps it from being resumed on another PC (remoteEnv). Fails when it is in none. */
+  endBackgroundCommand?: string;
   /** Set in every session's environment, on this PC and another. */
   env?: Record<string, string>;
   /** Runs this agent as an MCP server, exposing its own tools over stdio. */
@@ -215,6 +218,12 @@ export const agents: Record<AgentKind, AgentSpec> = {
     // From 2.1.354 its fullscreen view cuts a wide code block or table at the edge, to be scrolled sideways: what is cut
     // is not on the screen, so a drag cannot copy it. Wrapped instead, as before. A person's own settings.json env wins.
     env: { CLAUDE_CODE_HORIZONTAL_SCROLL: "0" },
+    // No /bg, and no ← on an empty prompt: they move the talk to a job of Claude's own daemon, out of the session Lepons
+    // holds, so stopping the session leaves it running. On a Mac it also loses the SSH login's folder access: every read
+    // of ~/Downloads was refused there, through each reopening, as the resume only attached to the job again (12/23).
+    remoteEnv: { CLAUDE_CODE_DISABLE_AGENT_VIEW: "1" },
+    // Refused while that variable is set.
+    endBackgroundCommand: "env -u CLAUDE_CODE_DISABLE_AGENT_VIEW claude stop",
     mcpServeCommand: ["claude", "mcp", "serve"],
     sessionEnv: () => ({}),
     can: {
@@ -714,14 +723,26 @@ export function launchFlags(spec: AgentSpec, shell: "posix" | "cmd", bypass: boo
  * the fallback too. Grouped on POSIX for withUpdate's `cd <repo> && ...`
  * reason. An agent with no resume starts a new conversation. `id` continues
  * that conversation instead of the last one: as a pick (resumeIdCommand), or `own`, as resumeCommand would
- * (continueIdCommand).
+ * (continueIdCommand). `remote`: on another PC, a conversation left in the background exits instead of resuming; its job
+ * is ended and it is tried once more, or the fallback would open an empty one in its place. With no id, the CLI's refusal,
+ * asked for again off the terminal (where it has no prompt to run), names the one it would have continued.
  */
-export function resumeLine(spec: AgentSpec, wrap: (command: string) => string, shell: "posix" | "cmd", flags = "", id?: string, own = false): string {
+export function resumeLine(spec: AgentSpec, wrap: (command: string) => string, shell: "posix" | "cmd", flags = "", id?: string, own = false, remote = false): string {
   const byId = (own && spec.continueIdCommand) || spec.resumeIdCommand;
   const resume = id !== undefined && byId ? byId(id) : spec.resumeCommand;
   if (resume === undefined) return wrap(spec.sessionCommand + flags);
   if (!spec.resumeExitsWhenEmpty) return wrap(resume + flags);
-  const either = `${wrap(resume + flags)} || ${wrap(spec.sessionCommand + flags)}`;
+  let either = wrap(resume + flags);
+  // ponytail: not with settings on the line itself (usageFlag, their file not written): a third copy of them passes the
+  // 16 KB tmux takes in one command, and nothing would open.
+  if (remote && shell === "posix" && spec.endBackgroundCommand && (own || id === undefined) && flags.length < 2000) {
+    const job = id?.slice(0, 8) ?? "$(again </dev/null 2>&1 | grep -oE 'background [(]session [0-9a-f]{8}' | head -n 1 | cut -c21-)";
+    // In sh, whatever the login shell is: fish has neither the function nor the assignment, and reads a \' within single
+    // quotes (posixQuote's of what is quoted already) as a quote.
+    const quoteAnyShell = (text: string): string => `'${text.replace(/['\\]/g, (c) => (c === "'" ? `'"'"'` : `'\\\\'`))}'`;
+    either += ` || sh -c ${quoteAnyShell(`again() { ${wrap(resume + flags)}; }; J=${job}; [ -n "$J" ] && ${wrap(`${spec.endBackgroundCommand} "$J"`)} >/dev/null 2>&1 && again`)}`;
+  }
+  either += ` || ${wrap(spec.sessionCommand + flags)}`;
   return shell === "cmd" ? either : `{ ${either}; }`;
 }
 

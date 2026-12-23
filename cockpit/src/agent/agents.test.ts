@@ -3,10 +3,12 @@ import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
 import { EventEmitter } from "node:events";
 
-import { readFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 
 import { agentKinds, agents, agentSpec, answerTrust, asksAtStart, trustKey, codexTokenVariable, programOf, delegateAgents, envPrefix, isAgentKind, isConversationId, botDenyFlag, launchFlags, launchResume, mcpCommandAgents, mcpFileAgents, mcpFileWith, mcpRegisterScript, mcpUnregisterScript, resumeLine, signedInFrom, startQuestion, toolsBridgeAgents, typeWhenSettled, usageLimitAgents, withUpdate, type AgentCapabilities, type AgentKind } from "./agents.ts";
-import { startupLine, type Session } from "../session/state.ts";
+import { posixQuote, startupLine, type Session } from "../session/state.ts";
 
 /** The command that registers the endpoint with an agent that has one. */
 function mcpAdd(kind: AgentKind, url: string, token: string): string {
@@ -135,7 +137,36 @@ test("Cursor's lines are the ones its docs name", () => {
   assert.deepEqual(agents.agent.sessionEnv("tok"), {});
   assert.deepEqual(agents.agent.can.mcp, { file: ".cursor/mcp.json", urlKey: "url", session: "${env:LEPONS_SESSION}" });
   assert.deepEqual(agents.agent.remoteEnv, { NO_OPEN_BROWSER: "1" });
-  assert.equal(agents.claude.remoteEnv, undefined);
+  assert.deepEqual(agents.claude.remoteEnv, { CLAUDE_CODE_DISABLE_AGENT_VIEW: "1" });
+});
+
+test("a Claude conversation left in the background on another PC has its job ended and is tried again, before a new one", () => {
+  const id = "0f0e0d0c-0b0a-4909-8807-060504030201";
+  const dir = mkdtempSync(join(tmpdir(), "lepons-claude-"));
+  const run = (claude: string, line: string): string => {
+    rmSync(join(dir, "ended"), { force: true });
+    writeFileSync(join(dir, "claude"), `#!/bin/sh\ncd "$(dirname "$0")"\n${claude}\n`, { mode: 0o755 });
+    writeFileSync(join(dir, "line"), `PATH="$(cd "$(dirname "$0")" && pwd):$PATH"; ${line}\n`);
+    return execFileSync("bash", [`${dir.replaceAll("\\", "/")}/line`], { encoding: "utf8", input: "" });
+  };
+  const line = (remote: boolean, pick?: string, own = true) => resumeLine(agents.claude, (c) => `K=1 ${c}`, "posix", " --x", pick, own, remote);
+  // Refuses to resume until its job is ended, by the account the line is for (K).
+  const refuses = `case "$*" in stop*) [ "$K" = 1 ] && [ "$2" = 0f0e0d0c ] && touch ended;; *--resume*|*--continue*) [ -e ended ] && echo RESUMED || { echo "running in the background (session ${id}). Use"; exit 1; };; *) echo NEW;; esac`;
+  assert.match(run(refuses, line(true, id)), /RESUMED\n$/);
+  assert.match(run(refuses, line(true)), /RESUMED\n$/, "no id known, as after Lepons restarts");
+  assert.match(run(refuses, line(false, id)), /NEW\n$/, "this PC is as before");
+  // What is quoted already, a name or settings, reaches claude as it was; fish reads the line the same way with no \\' in it.
+  const name = `Bob's "a" \\ $HOME\nb\\`;
+  const named = resumeLine(agents.claude, (c) => c, "posix", ` --name ${posixQuote(name)}`, id, true, true);
+  const says = `case "$*" in stop*) touch ended;; *) [ -e ended ] && printf '%s' "$6" || exit 1;; esac`;
+  assert.equal(run(says, named), name);
+  assert.doesNotMatch(named.slice(named.indexOf("sh -c"), named.lastIndexOf(" || ")), /\\'(?!')[^']*\\'/);
+  const empty = `case "$*" in stop*) echo STOPPED;; *--resume*|*--continue*) echo "No conversation found"; exit 1;; *) echo NEW;; esac`;
+  assert.doesNotMatch(run(empty, line(true)), /STOPPED/);
+  assert.match(run(empty, line(true)), /NEW\n$/, "a folder with no talk yet");
+  assert.doesNotMatch(resumeLine(agents.claude, (c) => c, "posix", ` ${"x".repeat(3000)}`, id, true, true), /claude stop/, "tmux takes 16 KB in one command");
+  assert.doesNotMatch(line(true, id, false), /claude stop/, "a picked one is copied, its job left alone");
+  rmSync(dir, { recursive: true, force: true });
 });
 
 test("an agent without a resume starts a new session instead", () => {
