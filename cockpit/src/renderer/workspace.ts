@@ -103,6 +103,8 @@ export class Workspace {
   focused = "pane-root";
   /** The pane shown alone over the whole area, the rest kept behind it; null for the layout. */
   zoomed: string | null = null;
+  /** The pane enlarged by its timelapse being opened, until another tab is in front there. */
+  private lapseZoom: string | null = null;
   private lastId = 0;
 
   private nextId(): string {
@@ -196,7 +198,22 @@ export class Workspace {
   }
   toggleZoom(paneId: string): void {
     this.zoomed = this.zoomed === paneId ? null : paneId;
+    this.lapseZoom = null;
     this.settleZoom();
+  }
+  /** A timelapse its person opened gets the whole area: a map and code beside it are cramped in a cell. */
+  zoomLapse(paneId: string): void {
+    if (this.zoomed === paneId) return;
+    this.zoomed = this.lapseZoom = paneId;
+    this.settleZoom();
+  }
+  /** Asked before every draw: with another tab in front there now, the panes are as they were. A zoom made by hand stays. */
+  settleLapseZoom(): void {
+    if (this.lapseZoom === null) return;
+    const leaf = this.leaf(this.lapseZoom);
+    if (this.zoomed === this.lapseZoom && leaf?.tabs[leaf.active]?.kind === "lapse") return;
+    if (this.zoomed === this.lapseZoom) this.zoomed = null;
+    this.lapseZoom = null;
   }
   /** Zoom needs a second pane to hide, and its own pane still there. */
   private settleZoom(): void {

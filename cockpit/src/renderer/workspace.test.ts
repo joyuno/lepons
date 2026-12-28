@@ -50,6 +50,50 @@ test("an empty pane chosen for the tab lets go of the zoom too", () => {
   assert.equal(ws.focused, empty.id);
 });
 
+test("a timelapse opened enlarges its pane until another tab is in front, and leaves a zoom made by hand alone", () => {
+  const lapse = () => ({ kind: "lapse" as const, lapse: { nodeId: "n", repoId: "a" } });
+  const open = () => {
+    const made = sideBySide("a", "b");
+    assert.ok(made.ws.placeTab("a", lapse(), canSplit));
+    return { ...made, leaf: made.ws.leaf(made.ids[0]!)! };
+  };
+  const { ws, ids, leaf } = open();
+  ws.zoomLapse(ids[0]!);
+  ws.settleLapseZoom();
+  assert.equal(ws.zoomed, ids[0]);
+  ws.showTab(leaf, 0);
+  ws.settleLapseZoom();
+  assert.equal(ws.zoomed, null, "back at the session: every pane again");
+
+  // Made small by hand while it is read: it stays small.
+  ws.showTab(leaf, 1);
+  ws.zoomLapse(ids[0]!);
+  ws.toggleZoom(ids[0]!);
+  ws.settleLapseZoom();
+  assert.equal(ws.zoomed, null);
+
+  // Enlarged by hand before: still enlarged after.
+  ws.showTab(leaf, 0);
+  ws.toggleZoom(ids[0]!);
+  ws.showTab(leaf, 1);
+  ws.zoomLapse(ids[0]!);
+  ws.showTab(leaf, 0);
+  ws.settleLapseZoom();
+  assert.equal(ws.zoomed, ids[0]);
+
+  // Another pane taken up meanwhile, then the timelapse left: nothing there is touched.
+  const other = open();
+  other.ws.zoomLapse(other.ids[0]!);
+  other.ws.focus(other.ids[1]!);
+  other.ws.toggleZoom(other.ids[1]!);
+  other.ws.settleLapseZoom();
+  assert.equal(other.ws.zoomed, other.ids[1]);
+
+  const single = new Workspace();
+  single.zoomLapse(single.focused);
+  assert.equal(single.zoomed, null, "one pane: nothing to enlarge over");
+});
+
 test("a tab landing in the zoomed pane keeps the zoom", () => {
   const { ws, ids } = sideBySide("a", "b");
   ws.toggleZoom(ids[0]!);

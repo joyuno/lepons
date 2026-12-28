@@ -127,9 +127,13 @@
       }
       * { box-sizing: border-box; }
       html, body { height: 100%; }
+      html { overflow: hidden; }
       body {
         margin: 0; display: flex; background: var(--ground); color: var(--text);
-        font: 13px/1.55 var(--sans); overflow: hidden; flex-direction: column;
+        /* clip, not hidden: hidden still scrolls when code asks (CodeMirror's scrollIntoView, a focus()), and the
+           whole window stayed shifted over a back tab's overlay reaching below it. html's own overflow keeps this
+           one on the body. */
+        font: 13px/1.55 var(--sans); overflow: clip; flex-direction: column;
       }
       #appRow { flex: 1; display: flex; min-height: 0; }
       /* Across the whole window, under the rail and the panes: plan usage at its left, the status items at its right. */

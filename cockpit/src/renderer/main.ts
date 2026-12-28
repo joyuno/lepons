@@ -3435,6 +3435,7 @@ function renderPanes(): void {
   if (dragging) return void (renderPending = true);
   // Read first: a render in the middle of a move goes on from where the panes are.
   const was = panesBefore();
+  workspace.settleLapseZoom();
   const carried = settlePanes?.(false);
   // Taken out and put back, the field being typed in loses focus to the body: keys went nowhere until a click.
   const typing = document.activeElement instanceof HTMLElement && terminalPanel.contains(document.activeElement) ? document.activeElement : null;
@@ -4203,7 +4204,10 @@ function tabButton(leaf: PaneLeaf, tab: PaneTab, index: number): HTMLButtonEleme
 
 /** Brings a tab to the front of its pane, and the pane into focus. */
 function showTab(leaf: PaneLeaf, index: number): void {
+  // Pressed again where it is in front already, it may have been made small on purpose.
+  const came = leaf.active !== index;
   workspace.showTab(leaf, index);
+  if (came && leaf.tabs[index]?.kind === "lapse") workspace.zoomLapse(leaf.id);
   const key = shownKey(leaf);
   if (key) activityOf(key).waiting = false;
   focusPane(leaf.id, true);
@@ -7322,6 +7326,7 @@ function openLapse(nodeId: string, repoId: string): void {
   showView("terminal");
   const lapse: PaneLapse = { nodeId, repoId };
   if (!placeTab(sessionKey(nodeId, repoId), { kind: "lapse", lapse })) return;
+  workspace.zoomLapse(workspace.focused);
   // An already open tab was shown instead: this one went nowhere.
   if (workspace.lapses().includes(lapse)) {
     mountLapseTab(lapse);
