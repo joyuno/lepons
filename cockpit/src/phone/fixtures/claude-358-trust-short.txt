@@ -1,0 +1,11 @@
+─────────────────────────────────────────────
+ Trust this repository and your home folder?
+ C:/work/shop
+ Opened from C:\Us… [+49 chars] …pp\wd
+ Files here can run code without asking.
+ Learn more
+ ❯ No, exit
+   Yes, I trust this repository and my home
+   folder
+ enter to confirm · esc to cancel
+ Trusting: C:/work/shop

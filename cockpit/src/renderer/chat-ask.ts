@@ -1,7 +1,7 @@
 import type { PhoneAsk, PhoneAskForm } from "../shared/ipc.ts";
 import { questionOf, typedLine } from "../phone/answer.ts";
 import { keys } from "../phone/input.ts";
-import { menuHidden, menuTabs, withoutSidebar } from "../phone/menu.ts";
+import { menuHidden, menuTabs, trustBar, unwrapRows, withoutSidebar } from "../phone/menu.ts";
 
 /*
  * The chat's question card, read off the terminal's screen (phone/menu.ts is the phone's reading, and stays as the
@@ -78,6 +78,16 @@ const GOES_ON_TAIL = /(?:^|\s)(?:[❯›>]\s*)?(?:Submit|Next)$/;
 const CURSOR = /^[❯›>]\s+(\S.*)$/;
 /** A key hint that asks for a choice: "Enter to confirm · Esc to cancel", "↑↓ select", "Press enter to continue". Not "esc to interrupt". */
 const PROMPT_FOOTER = /\b(?:enter|return)\s+(?:to\s+)?(?:select|confirm|continue|submit|toggle|choose)\b|\besc(?:ape)?\s+(?:to\s+)?(?:cancel|skip|dismiss|exit|go back)\b|↑\s*\/?\s*↓/i;
+/** A CLI's first run waiting on a sign-in or a key, with no hint PROMPT_FOOTER knows (Grok's device code, Cursor's "Press any key to log in..."). */
+const WAITS = /\bpress any key\b|\bwaiting for (?:approval|authorization|authentication|sign[- ]?in|login)\b/i;
+/** A CLI's prompt line: with one on screen it waits on no sign-in, whatever its answer over it says. */
+const PROMPT_ROW = /^[❯›>→](?:\s|$)/;
+/** The mark on the choice in use, in a picker ("✔ Auto (match terminal)"). */
+const IN_USE = /^✔\s+/;
+/** A short pane's count of a picker's rows past its window. */
+const MORE = /^[↑↓] \d+ more$/;
+/** Only a pointer to the documentation: nothing the person needs in order to answer. */
+const LINK_ONLY = /^(?:learn more\b.*|security guide|https?:\/\/\S+)$/i;
 const YES_NO = /^(.*?\S\s*[([](?:y\/n|yes\/no)[)\]])\s*:?\s*(\S{0,3})$/i;
 const OPENCODE_TABS = /^(\S.*?\s{2,}\S.*?)\s{2,}Confirm$/;
 const squash = (text: string) => text.replace(/\s+/g, "");
@@ -112,6 +122,42 @@ function cardQuestion(rows: ReadonlyArray<{ text: string }>, start: number, said
 }
 
 /**
+ * What a dialog of Claude's says over its unnumbered rows (folder trust, bypass mode's warning, a new MCP server): its
+ * paragraphs from the rule it opens with, the title first. The card asks the one with a question in it, else the
+ * title, and shows the rest under it: which folder, which server. With no rule on the screen a short pane has it
+ * scrolled off, and all over the rows is the dialog's. Undefined: the rule is too far up to be its own.
+ */
+function dialogWords(rows: ReadonlyArray<{ text: string }>, start: number): { question: string; lines: string[] } | undefined {
+  let top = start - 1;
+  while (top >= Math.max(0, start - 24) && !solid(rows[top]!.text)) top -= 1;
+  if (top >= 0 && !solid(rows[top]!.text)) return undefined;
+  const inside = rows.slice(top + 1, start);
+  // A short pane has no blank lines between them, and cuts a long path short instead of wrapping it.
+  const compact = !inside.some(({ text }) => text === "");
+  // The dialog keeps a margin inside its rule.
+  const width = compact || top < 0 ? Infinity : rows[top]!.text.length - 6;
+  const paragraphs: string[][] = [[]];
+  let before = "";
+  for (const { text } of inside) {
+    const lines = paragraphs.at(-1)!;
+    if (text === "") paragraphs.push([]);
+    // A line its next word had no room on was wrapped there by the dialog: one line again.
+    // A path has no space to break at: cut where the row ended, or after a slash.
+    else if (lines.length > 0 && before.length + 1 + text.split(" ")[0]!.length > width) lines.push(`${lines.pop()!}${/[\\/]$/.test(before) || (/[\\/]\S*$/.test(before) && before.length > width) ? "" : " "}${text}`);
+    else lines.push(text);
+    before = text;
+  }
+  const said = compact ? paragraphs[0]!.map((line) => [line]) : paragraphs.filter((lines) => lines.length > 0);
+  if (said.length === 0) return undefined;
+  const asks = said.findIndex((lines) => lines.join(" ").includes("?"));
+  // The title may have its explanation right under it, with no blank line between.
+  const [title, ...under] = asks >= 0 ? [flat(said[asks]!.join(" "))] : said[0]!;
+  const rest = [...under, ...said.filter((_, i) => i !== Math.max(0, asks)).flat()]
+    .map((line) => line.replace(/\s*Learn more(?:: \S+)?$/i, "")).filter((line) => line !== "" && !LINK_ONLY.test(line));
+  return { question: title!.slice(0, 300), lines: rest.map((line) => line.slice(0, 300)).slice(0, 12) };
+}
+
+/**
  * The phone's menu as a card: what goes on in a multi-select taken out of its options, and where the cursor is. A
  * short pane's window (`hidden` options past it) gets the rest from `form`, the question set main read for the phone:
  * a single-select's options and its free-text row, so every one shows and its digit picks it (Claude 2.1.346 takes
@@ -120,7 +166,9 @@ function cardQuestion(rows: ReadonlyArray<{ text: string }>, start: number, said
 function menuCard(rows: ReadonlyArray<{ text: string; indent: number }>, ask: PhoneAsk, hidden: number, form: PhoneAskForm | undefined): ChatCard {
   const first = ask.options[0];
   const start = first?.keys || first?.key
-    ? rows.findLastIndex(({ text }) => flat(text.replace(/^[❯›>]\s+/, "")).startsWith(first.label.slice(0, 40)))
+    ? rows.findLastIndex(({ text }) => flat(text.replace(/^[❯›>]\s+/, "")).startsWith(first.label.slice(0, 40))
+      // Wrapped in a narrow pane: the row holds the label's first words only.
+      || (/^[❯›>]?\s*\S+\s\S/.test(text) && first.label.startsWith(flat(text.replace(/^[❯›>]\s+/, "")))))
     : rows.findLastIndex(({ text }) => FIRST.test(text));
   let cursor: number | undefined;
   let goesOn: { marked: boolean; after?: number } | undefined;
@@ -163,7 +211,8 @@ function menuCard(rows: ReadonlyArray<{ text: string; indent: number }>, ask: Ph
   }
   const onSubmit = multi?.submit === "row" && (multi.row !== undefined ? cursor === multi.row : goesOn?.marked === true);
   // The set's own words: the same whichever part of the window shows.
-  const question = whole ? whole.question : cardQuestion(rows, Math.max(0, start), ask.question);
+  const dialog = !whole && first?.keys && start > 0 ? dialogWords(rows, start) : undefined;
+  const question = whole ? whole.question : dialog?.question ?? cardQuestion(rows, Math.max(0, start), ask.question);
   // Its words may wrap under it (a narrow pane) and read as a description: the editor's hint tells the field.
   const editing = rows.slice(lastWords(rows) - 1).some(({ text }) => /\bctrl\+g to edit\b/i.test(text));
   const field = editing && cursor === options.filter((option) => !option.chat).at(-1)?.n ? cursor : undefined;
@@ -171,6 +220,7 @@ function menuCard(rows: ReadonlyArray<{ text: string; indent: number }>, ask: Ph
     id: JSON.stringify(["menu", ask.id, cursor, onSubmit, ...(whole ? [form!.id] : [])]),
     kind: "menu",
     ...(question === undefined ? {} : { question }),
+    ...(dialog && dialog.lines.length > 0 ? { lines: dialog.lines } : {}),
     options,
     ...(multi ? { multi } : {}),
     ...(ask.tabs ? { tabs: ask.tabs, back: rows.some(({ text }) => /⇆\s*tab/.test(text)) ? "backtab" as const : "left" as const } : {}),
@@ -255,25 +305,36 @@ function picker(rows: ReadonlyArray<{ text: string; indent: number }>): ChatCard
   let hints = 0;
   while (end > 0) {
     const { text } = rows[end - 1]!;
-    if (text === "" || solid(text)) end -= 1;
+    // The theme picker's hint wraps in a narrow pane: "… ctrl+t to disable" / "highlighting".
+    if (text === "" || solid(text) || trustBar.test(text) || text === "highlighting") end -= 1;
     else if (PROMPT_FOOTER.test(text) && hints < 2) {
       hints += 1;
       end -= 1;
     } else break;
   }
   if (hints === 0) return undefined;
+  // Claude's theme picker shows a sample between dashed rules under its rows: they are over it.
+  if (end > 0 && rows[end]?.text.startsWith("╌")) {
+    const sample = rows.findLastIndex(({ text }, i) => i < end && text.startsWith("╌") && solid(text));
+    if (sample > 0 && end - sample < 20) end = sample;
+    while (end > 0 && rows[end - 1]!.text === "") end -= 1;
+  }
   let start = end;
   while (start > 0 && end - start < 40 && rows[start - 1]!.text !== "" && !solid(rows[start - 1]!.text)) start -= 1;
-  const block = rows.slice(start, end);
+  // A short pane shows a window of the rows: "↓ 4 more" says so, and is none to pick.
+  const more = rows.slice(start, end).filter(({ text }) => MORE.test(text)).map(({ text }) => text);
+  const block = unwrapRows(rows.slice(start, end).filter(({ text }) => !MORE.test(text)), rows, start);
+  if (!block) return undefined;
   const marked = block.filter(({ text }) => CURSOR.test(text));
   if (marked.length !== 1 || block.some(({ text }) => NUMBERED.test(text))) return undefined;
   const cursorRow = marked[0]!;
-  const column = cursorRow.indent + cursorRow.text.length - CURSOR.exec(cursorRow.text)![1]!.length;
+  const labelOf = (text: string) => (CURSOR.exec(text)?.[1] ?? text).replace(IN_USE, "");
+  const column = cursorRow.indent + cursorRow.text.length - labelOf(cursorRow.text).length;
   const options: Array<{ label: string; detail?: string }> = [];
   let cursor = -1;
   const asked: string[] = [];
   for (const row of block) {
-    const label = CURSOR.exec(row.text)?.[1] ?? row.text;
+    const label = labelOf(row.text);
     const at = row.indent + row.text.length - label.length;
     if (at === column) {
       if (row === cursorRow) cursor = options.length;
@@ -300,7 +361,7 @@ function picker(rows: ReadonlyArray<{ text: string; indent: number }>): ChatCard
     ...(detail ? { detail } : {}),
     keys: [...Array<string>(Math.abs(i - cursor)).fill(i > cursor ? "down" : "up"), "enter"],
   }));
-  return { id: JSON.stringify(["pick", question, card]), kind: "more", ...(question ? { question } : {}), options: card };
+  return { id: JSON.stringify(["pick", question, card]), kind: "more", ...(question ? { question } : {}), ...(more.length > 0 ? { lines: more } : {}), options: card };
 }
 
 /**
@@ -311,12 +372,14 @@ function raw(rows: ReadonlyArray<{ text: string }>): ChatCard | undefined {
   const last = lastWords(rows);
   if (last < 0) return undefined;
   const tail = rows.slice(0, last + 1).filter(({ text }) => text !== "" && !solid(text)).slice(-3);
-  if (!tail.some(({ text }) => PROMPT_FOOTER.test(text))) return undefined;
+  const waits = tail.some(({ text }) => WAITS.test(text)) && !tail.some(({ text }) => PROMPT_ROW.test(text));
+  if (!waits && !tail.some(({ text }) => PROMPT_FOOTER.test(text))) return undefined;
   const lines: string[] = [];
   for (let i = last; i >= 0 && lines.length < 12; i--) {
     const { text } = rows[i]!;
     if (text === "") {
-      if (lines.length >= 2) break;
+      // A sign-in screen sets its code and what to do with it apart: all of it is read.
+      if (lines.length >= 2 && !waits) break;
       continue;
     }
     if (!solid(text)) lines.unshift(text.slice(0, 300));

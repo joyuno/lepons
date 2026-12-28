@@ -42,5 +42,5 @@ test("lid row: what is remembered shows at once; only a PC never read spins, and
   assert.equal(lidRow("on", true), "on", "a remembered laptop shows its switch while the quiet read runs");
   assert.equal(lidRow("off", false), "off");
   assert.equal(lidRow(undefined, true), "loading");
-  assert.equal(lidRow(undefined, false), "hidden", "a failed first read: no row, asked again next time");
+  assert.equal(lidRow(undefined, false), "failed", "a failed first read says so: hidden, a laptop looked as if it had no lid setting");
 });

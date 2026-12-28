@@ -194,6 +194,11 @@ export function mountFooter(right: HTMLElement, deps: FooterDeps): { tick(): voi
       line.setAttribute("role", "status");
       line.append(node("span", "footName", t("footer.lidChecking")), spinner);
       pop.append(node("div", "footSep"), line);
+    } else if (lid === "failed") {
+      const line = row();
+      line.append(node("span", "footName", t("footer.lidUnread")), node("span", "footAct", t("footer.lidAgain")));
+      line.onclick = () => { readLid(); fill(); };
+      pop.append(node("div", "footSep"), line);
     } else if (lid !== "hidden") {
       const line = row();
       line.setAttribute("role", "switch");

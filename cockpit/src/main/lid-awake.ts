@@ -52,10 +52,12 @@ export interface LidMemory { get(): [number, number] | undefined; set(values: [n
  * Windows' own "is there a lid" flag: SYSTEM_POWER_CAPABILITIES.LidPresent, the BOOLEAN at byte 2
  * (PowerButtonPresent, SleepButtonPresent, LidPresent, ...; 76 bytes in all), read with
  * CallNtPowerInformation(SystemPowerCapabilities = 4). Prints "<NTSTATUS> <LidPresent>".
- * Constrained Language Mode (locked-down work PCs) blocks Add-Type: there it prints "clm <battery count>".
+ * Constrained Language Mode (locked-down work PCs) blocks Add-Type, and so do some virus scanners: there it prints "clm <battery count>".
  */
 export const windowsLidScript = `if ($ExecutionContext.SessionState.LanguageMode -ne 'FullLanguage') { "clm $((Get-CimInstance Win32_Battery | Measure-Object).Count)"; exit }
 $ProgressPreference = 'SilentlyContinue'
+$ErrorActionPreference = 'Stop'
+trap { "clm $((Get-CimInstance Win32_Battery | Measure-Object).Count)"; exit }
 $t = Add-Type -Name Caps -Namespace LeponsLid -PassThru -MemberDefinition '[DllImport("powrprof.dll")] public static extern uint CallNtPowerInformation(int level, System.IntPtr input, uint inputLength, byte[] output, uint outputLength);'
 $b = New-Object byte[] 76
 "$($t::CallNtPowerInformation(4, [IntPtr]::Zero, 0, $b, 76)) $($b[2])"`;
@@ -84,7 +86,15 @@ const lidPresent = (): Promise<boolean> => {
   return hasLid.catch((error: unknown) => { hasLid = undefined; throw error; });
 };
 
-const readWindows = async () => windowsLidValues((await run("powercfg.exe", ["/q", "SCHEME_CURRENT", "SUB_BUTTONS", "LIDACTION"])).out);
+// /qh: some PCs come with the lid's action marked hidden, and /q then prints nothing of it (seen on a hidden setting of
+// the same group), so the item never showed there. /q after it, for a powercfg with no /qh.
+const readWindows = async () => {
+  for (const query of ["/qh", "/q"]) {
+    const values = windowsLidValues((await run("powercfg.exe", [query, "SCHEME_CURRENT", "SUB_BUTTONS", "LIDACTION"])).out);
+    if (values) return values;
+  }
+  return undefined;
+};
 
 /** Throws when the OS could not be read, so a failed read is never taken for "no lid". */
 export async function readLidAwake(): Promise<boolean | undefined> {

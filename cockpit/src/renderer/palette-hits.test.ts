@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 
-import { paletteHits, type PaletteItem } from "./palette-hits.ts";
+import { marked, paletteHits, withWords, type PaletteItem } from "./palette-hits.ts";
 
 const past = { agent: "claude", id: "p1", title: "demo setup", at: 1 } as const;
 const items: PaletteItem[] = [
@@ -46,4 +46,27 @@ test("a dotted folder name keeps its folder first, the address row last", () => 
   const hits = paletteHits("my.app", dotted);
   assert.equal(hits[0]!.kind, "project");
   assert.equal(hits.at(-1)!.kind, "address");
+});
+
+const said = (id: string): Extract<PaletteItem, { kind: "said" }> => ({ kind: "said", nodeId: "n", repoId: "r", past: { ...past, id }, title: "t", sub: "", snippet: "a demo" });
+
+test("the row that looks through what was said is the last, from 2 characters on, and not for an address", () => {
+  const kinds = (query: string) => withWords(query, paletteHits(query, items)).map((item) => item.kind);
+  assert.equal(kinds("demo").at(-1), "words");
+  assert.deepEqual(kinds("없는 말"), ["words"]);
+  assert.deepEqual(kinds("말 "), []);
+  assert.ok(!kinds("").includes("words"));
+  assert.ok(!kinds("localhost:3000").includes("words"));
+});
+
+test("once looked, what was found takes that row's place, a talk listed by its title left out", () => {
+  const hits = paletteHits("demo", items);
+  assert.deepEqual(withWords("demo", hits, []), hits);
+  assert.deepEqual(withWords("demo", hits, [said("p1"), said("p2")]).slice(hits.length), [said("p2")]);
+});
+
+test("a match is marked whatever its case or characters; none is no mark", () => {
+  assert.deepEqual(marked("…see F(A) here", "f(a)"), ["…see ", "F(A)", " here"]);
+  assert.deepEqual(marked("배포 끝", "배포"), ["", "배포", " 끝"]);
+  assert.deepEqual(marked("a b", "a  b"), ["a b", "", ""]);
 });

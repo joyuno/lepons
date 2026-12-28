@@ -126,7 +126,10 @@ const api: CockpitApi = {
   sessionTurn: (nodeId: string, repoId: string, workedMs: number, bot?: string) =>
     ipcRenderer.invoke(channels.sessionTurn, nodeId, repoId, workedMs, bot),
   restartAgent: (nodeId: string, repoId: string) => ipcRenderer.invoke(channels.restartAgent, nodeId, repoId),
+  turnCut: (nodeId: string, repoId: string) => ipcRenderer.invoke(channels.turnCut, nodeId, repoId),
   pastConversations: (nodeId: string, repoId: string) => ipcRenderer.invoke(channels.pastConversations, nodeId, repoId),
+  searchPast: (nodeId: string, repoId: string, query: string, run: number) => ipcRenderer.invoke(channels.searchPast, nodeId, repoId, query, run),
+  searchPastStop: () => ipcRenderer.send(channels.searchPastStop),
   listDelegations: () => ipcRenderer.invoke(channels.listDelegations),
   downloadFile: (nodeId: string, path: string) => ipcRenderer.invoke(channels.downloadFile, nodeId, path),
   popupMenu: (items: ReadonlyArray<{ id: string; label: string } | "-">) => ipcRenderer.invoke(channels.popupMenu, items),
@@ -315,6 +318,12 @@ const api: CockpitApi = {
   claudeSettingsEdit: (nodeId: string, repoId: string, edit: SettingsEdit) => ipcRenderer.invoke(channels.claudeSettingsEdit, nodeId, repoId, edit),
   claudeAgents: (nodeId: string, repoId: string) => ipcRenderer.invoke(channels.claudeAgents, nodeId, repoId),
   rewindConversation: (nodeId: string, repoId: string, recordPath: string, userUuid: string) => ipcRenderer.invoke(channels.rewindConversation, nodeId, repoId, recordPath, userUuid),
+  undoFiles: (nodeId: string, repoId: string, recordPath: string, userUuid: string) => ipcRenderer.invoke(channels.undoFiles, nodeId, repoId, recordPath, userUuid),
+  lastUndo: (nodeId: string, repoId: string) => ipcRenderer.invoke(channels.lastUndo, nodeId, repoId),
+  redoFiles: (nodeId: string, repoId: string, id: string) => ipcRenderer.invoke(channels.redoFiles, nodeId, repoId, id),
+  timelapse: (nodeId: string, repoId: string, work: { since?: number; working: boolean }) => ipcRenderer.invoke(channels.timelapse, nodeId, repoId, work),
+  timelapseDiff: (nodeId: string, repoId: string, path: string) => ipcRenderer.invoke(channels.timelapseDiff, nodeId, repoId, path),
+  timelapseShot: (nodeId: string, repoId: string, id: string) => ipcRenderer.invoke(channels.timelapseShot, nodeId, repoId, id),
   makeFolder: (nodeId: string, parent: string, name: string) =>
     ipcRenderer.invoke(channels.makeFolder, nodeId, parent, name),
   makeFile: (nodeId: string, directory: string, name: string, contents: string) =>

@@ -1,3 +1,4 @@
+import type { LapseDiff, TimelapseResult } from "./timelapse.ts";
 import type { EntryAction } from "../browse/entry-ops.ts";
 import { t } from "../i18n/i18n.ts";
 import type { SessionState } from "../session/state.ts";
@@ -175,7 +176,7 @@ export interface ShareStatus {
 }
 
 /** What a folder row's settings menu can ask the page to do; installGit comes from main's "no git" dialog instead. */
-export type RepoAction = "rename" | "remove" | "terminal" | "pin" | "worktree" | "compare" | "changes" | "installGit";
+export type RepoAction = "rename" | "remove" | "terminal" | "pin" | "worktree" | "compare" | "changes" | "lapse" | "installGit";
 
 /** What a worktree changed from where it started: files with lines added and taken out; `fresh` for a new file not yet added. */
 export interface WorktreeDiff { files: Array<{ path: string; add: number; del: number; fresh?: true }> }
@@ -335,6 +336,16 @@ export interface Handoff {
   text?: string;
   resume?: string;
 }
+
+/** A past conversation the words of which hold what was searched for, and those words with a little around them. */
+export interface PastFound { past: PastConversation; snippet: string }
+
+/** Why a file was left as it is by undoFiles or redoFiles. */
+export type FileLeftWhy = "person" | "outside" | "unknown" | "failed";
+/** Paths are the folder's own, forward slashes; `id` names what was kept from just before, to take this back. */
+export type FileUndoResult =
+  | { ok: true; id?: string; done: string[]; left: Array<{ path: string; why: FileLeftWhy }> }
+  | { ok: false; reason: "no_backup" | "unreachable" | "failed" };
 
 /** A past conversation the session dialog offers to continue (spec C-5); `at` is its last write, in ms. */
 export interface PastConversation {
@@ -957,10 +968,19 @@ export interface CockpitApi {
   /** How a quiet session's turn ended, from its record's tail; never rejects. `workedMs`: how long it had been busy. */
   /** `bot`: a bot's own session, read by its own AI. */
   sessionTurn(nodeId: string, repoId: string, workedMs: number, bot?: string): Promise<TurnEnd>;
+  /** Whether that folder's own AI was cut off in the middle of a turn (turn.ts turnCut); undefined when its record does not say. */
+  turnCut(nodeId: string, repoId: string): Promise<boolean | undefined>;
   /** Starts the AI again in a terminal it has left, if it is sure to have left: a live AI would take the line as a message. */
   restartAgent(nodeId: string, repoId: string): Promise<void>;
   /** This folder's past Claude and Codex conversations, newest first (spec C-5); null when the PC could not be read. */
   pastConversations(nodeId: string, repoId: string): Promise<PastConversation[] | null>;
+  /**
+   * This folder's past conversations whose own words (the person's or the AI's, not tool output) hold `query`, newest
+   * first; null when the PC could not be read. Reads whole records: only when asked for. `run`: the window's own id for
+   * the search; a new one, or searchPastStop, ends an older one.
+   */
+  searchPast(nodeId: string, repoId: string, query: string, run: number): Promise<PastFound[] | null>;
+  searchPastStop(): void;
   /** Cross-machine handoffs the cockpit has brokered, newest last. */
   listDelegations(): Promise<DelegationInfo[]>;
   /** Asks where to save, then copies the file there. A reason on failure. */
@@ -1237,6 +1257,18 @@ export interface CockpitApi {
    * `userUuid`, under a new conversation id, beside it; the original is left as it is. The new id, or undefined.
    */
   rewindConversation(nodeId: string, repoId: string, recordPath: string, userUuid: string): Promise<string | undefined>;
+  /** With /rewind: the files the AI changed since that message put back as they were (main/file-undo.ts). */
+  undoFiles(nodeId: string, repoId: string, recordPath: string, userUuid: string): Promise<FileUndoResult>;
+  /** The folder's last undoFiles that can still be taken back; undefined: none. */
+  lastUndo(nodeId: string, repoId: string): Promise<{ id: string; at: number; files: number } | undefined>;
+  /** Takes that one back: each file as it was just before it, unless it changed since. */
+  redoFiles(nodeId: string, repoId: string, id: string): Promise<FileUndoResult>;
+  /** What the folder's AI did since its person last wrote (shared/timelapse.ts). */
+  /** `work`: when its last stretch began and whether it is still at it, as the screen showed: all there is for an AI with no record. */
+  timelapse(nodeId: string, repoId: string, work: { since?: number; working: boolean }): Promise<TimelapseResult>;
+  timelapseDiff(nodeId: string, repoId: string, path: string): Promise<LapseDiff>;
+  /** One of its pictures, a data URL; undefined once another work's was read. */
+  timelapseShot(nodeId: string, repoId: string, id: string): Promise<string | undefined>;
   /**
    * Creates a folder on that machine and answers with its path, or with why
    * it could not be created -- a new project usually needs a home before it
@@ -1573,7 +1605,10 @@ export const channels = {
   sessionTurn: "workflow:turn",
   restartAgent: "session:restart-agent",
   agentGone: "session:agent-gone",
+  turnCut: "session:turn-cut",
   pastConversations: "session:past",
+  searchPast: "session:past-search",
+  searchPastStop: "session:past-search-stop",
   listDelegations: "delegate:list",
   downloadFile: "files:download",
   fileMenu: "files:menu",
@@ -1690,6 +1725,12 @@ export const channels = {
   claudeSettingsEdit: "chat:claudeSettingsEdit",
   claudeAgents: "chat:claudeAgents",
   rewindConversation: "chat:rewind",
+  undoFiles: "chat:undo-files",
+  lastUndo: "chat:last-undo",
+  redoFiles: "chat:redo-files",
+  timelapse: "lapse:read",
+  timelapseDiff: "lapse:diff",
+  timelapseShot: "lapse:shot",
   makeFolder: "files:make-folder",
   makeFile: "files:make-file",
   phoneSnapshot: "phone:snapshot",
@@ -1755,6 +1796,8 @@ export interface TerminalMenuMore {
   unpin?: string;
   /** Open the folder's terminal. */
   terminal?: boolean;
+  /** Open the folder's timelapse tab. */
+  lapse?: boolean;
   /** Show only this pane, or the layout again. */
   zoom?: "zoom" | "unzoom";
   /** Add an AI in a worktree beside the folder's. */

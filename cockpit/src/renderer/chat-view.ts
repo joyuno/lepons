@@ -867,8 +867,11 @@ export interface ChatViewDeps {
   mcp(): Promise<{ servers: McpServer[]; ownHidden: boolean } | undefined>;
   /** Claude started again with its conversation, to reach lepons afresh (the pane's lepons button does the same). */
   restartForMcp(): void;
-  /** /rewind's pick: `record` copied up to just before the message `uuid`, and Claude started again on the copy; false: no copy. */
-  rewind(record: string, uuid: string): Promise<boolean>;
+  /** /rewind's pick: `record` copied up to just before the message `uuid`, and Claude started again on the copy; false: no copy. `files`: those the AI changed since go back too. */
+  rewind(record: string, uuid: string, files: boolean): Promise<boolean>;
+  /** The folder's last such change of files that can still be taken back, and taking it back. */
+  lastUndo(): Promise<{ id: string; at: number; files: number } | undefined>;
+  redoFiles(id: string): void;
   /** What /status shows, read for the session now; undefined: no answer. Absent: /status goes to the terminal. */
   status?(): Promise<StatusFacts | undefined>;
   /** The session's Claude settings files on its PC (claude-config-io); undefined: no answer. */
@@ -1465,6 +1468,8 @@ export function createChatView(deps: ChatViewDeps): ChatView {
    */
   let rewinding = false;
   const openRewind = (): boolean => {
+    // Off each time the menu opens: files go back only when asked for.
+    let files = false;
     const from = record;
     const said = chatRows(events).filter((row): row is ChatRow & { kind: "user"; uuid: string } => row.kind === "user" && row.uuid !== undefined).reverse();
     if (from === undefined || said.length === 0) return false;
@@ -1476,9 +1481,31 @@ export function createChatView(deps: ChatViewDeps): ChatView {
       // One copy at a time: a second pick while the first is on its way does nothing.
       if (rewinding) return;
       rewinding = true;
-      void deps.rewind(from, uuid).then((done) => done || tell(t("chat.rewindFailed")), () => tell(t("chat.rewindFailed"))).finally(() => (rewinding = false));
+      void deps.rewind(from, uuid, files).then((done) => done || tell(t("chat.rewindFailed")), () => tell(t("chat.rewindFailed"))).finally(() => (rewinding = false));
     }));
-    menu.replaceChildren(menuGroup(heading, [words(t("chat.rewindNote"), "chatMenuNote chatMenuAside"), ...rows]));
+    const box = document.createElement("button");
+    box.type = "button";
+    box.className = "listRow chatMenuItem chatMenuCheck";
+    box.setAttribute("role", "menuitemcheckbox");
+    box.setAttribute("aria-checked", "false");
+    box.tabIndex = -1;
+    box.append(words(t("chat.rewindFiles"), "chatMenuName"));
+    const aside = words(t("chat.rewindFilesNote"), "chatMenuNote chatMenuAside");
+    aside.hidden = true;
+    box.addEventListener("click", () => {
+      files = !files;
+      box.setAttribute("aria-checked", String(files));
+      aside.hidden = !files;
+    });
+    const run = menuRun;
+    menu.replaceChildren(menuGroup(heading, [words(t("chat.rewindNote"), "chatMenuNote chatMenuAside"), box, aside, ...rows]));
+    void deps.lastUndo().catch(() => undefined).then((last) => {
+      if (!last || run !== menuRun || menu.hidden) return;
+      aside.after(menuRow("menuitem", [words(t("chat.redoFiles", { n: last.files }), "chatMenuName"), words(formatDate(last.at, { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" }), "chatMenuNote")], () => {
+        if (deps.mood() === "working") return tell(t("chat.rewindAfterWork"));
+        deps.redoFiles(last.id);
+      }));
+    });
     menu.setAttribute("aria-label", heading);
     menu.hidden = false;
     chipButton.setAttribute("aria-expanded", "true");

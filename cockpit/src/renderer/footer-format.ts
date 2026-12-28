@@ -50,7 +50,8 @@ export const lidMemoOf = (read: boolean | undefined): LidMemo => (read === undef
 
 /**
  * The lid row in the keep-awake menu: what is remembered shows at once (a desktop never sees a row or a
- * spinner), and only a PC never read yet shows the spinner while its first read is out.
+ * spinner), and only a PC never read yet shows the spinner while its first read is out. That read failed: said so,
+ * with a way to ask again, or a laptop looks as if it had no such setting.
  */
-export const lidRow = (memo: LidMemo | undefined, reading: boolean): "hidden" | "loading" | "off" | "on" =>
-  memo === "none" ? "hidden" : memo ?? (reading ? "loading" : "hidden");
+export const lidRow = (memo: LidMemo | undefined, reading: boolean): "hidden" | "loading" | "failed" | "off" | "on" =>
+  memo === "none" ? "hidden" : memo ?? (reading ? "loading" : "failed");

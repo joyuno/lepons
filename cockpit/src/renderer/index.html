@@ -703,6 +703,10 @@
       .paneTab .tabName { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
       .paneTab.dirty .tabName::before { content: "● "; color: var(--live); }
       .paneTab.attention .tabName { color: var(--live); }
+      /* A timelapse tab that came by itself: it has to look like something to press, not a word beside the session's. */
+      .paneTab[data-tab^="lapse|"] .lucide { display: grid; margin: 0; } .paneTab[data-tab^="lapse|"] .lucide svg { width: 11px; height: 11px; }
+      .paneTab.attention[data-tab^="lapse|"] { color: var(--live); font-weight: 600; background: color-mix(in srgb, var(--live) 16%, var(--panel)); }
+      .paneTab.attention[data-tab^="lapse|"]:hover { background: color-mix(in srgb, var(--live) 26%, var(--panel)); }
       /* Another PC's web tab: which PC it browses from, after its name. */
       .paneTab .tabMachine { color: var(--dim); white-space: nowrap; }
       .paneTab .tabClose { opacity: 0; padding: 0 2px; border-radius: 3px; }
@@ -831,8 +835,12 @@
       }
       .paneSlot { flex: 1; min-height: 0; padding: 4px 6px 6px; }
       /* Why this session is not running, over its terminal. */
-      .paneSlot.noted { display: flex; flex-direction: column; gap: 8px; }
-      .paneSlot.noted > :last-child { flex: 1; min-height: 0; }
+      /* Over a running session its lines lie on the terminal's first rows, taking no room: its size never changes for one. */
+      .paneNotes { position: absolute; inset: 0 0 auto; z-index: 2; max-height: 100%; overflow-y: auto; background: var(--panel); border-bottom: 1px solid var(--line); }
+      .paneNotes > .sessionNote { padding: 6px 10px; }
+      .paneNotes > .sessionNote + .sessionNote { border-top: 1px solid var(--line); }
+      .chatCover > .paneNotes { position: static; flex: none; display: flex; flex-direction: column; gap: 8px; background: none; border: 0; }
+      .chatCover > .paneNotes > .sessionNote { padding: 0; border: 0; }
       .sessionNote { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: 0; }
       .sessionNote button { padding: 5px 10px; border-radius: 5px; border: 1px solid var(--line); background: var(--raise); cursor: pointer; }
       /* A refresh among a note's buttons: an icon at the row's right end. */
@@ -868,6 +876,12 @@
         padding: 16px max(12px, calc((100% - 760px) / 2)); font-size: var(--text-size, 13px); line-height: 1.6;
       }
       .chatList:focus-visible { outline-offset: -2px; }
+      .chatLapse {
+        display: flex; align-items: center; flex-wrap: wrap; gap: 2px 8px; width: 100%; padding: 8px 12px; text-align: left; cursor: pointer;
+        border: 1px solid var(--line); border-radius: 8px; background: var(--panel); color: var(--text); font: inherit;
+      }
+      .chatLapse:is(:hover, :focus-visible) { border-color: var(--link); outline: none; }
+      .chatLapse > span:not(.lucide, .chatChevron) { flex: 1; min-width: 0; color: var(--muted); font-size: 12px; font-variant-numeric: tabular-nums; }
       .chatUser { align-self: flex-end; max-width: min(82%, 600px); display: flex; flex-direction: column; align-items: flex-end; gap: 3px; }
       .chatBubble {
         padding: 7px 12px; border-radius: 12px 12px 4px 12px; border: 1px solid var(--line); background: var(--raise);
@@ -1154,6 +1168,9 @@
       .chatMenu .chatMenuItem[aria-disabled="true"] { opacity: 1; color: var(--muted); cursor: default; }
       .chatMenu .chatMenuItem[aria-disabled="true"]:hover { background: none; border-color: transparent; }
       .chatMenuName { flex: 1; min-width: 0; }
+      .chatMenu .chatMenuCheck::before { content: ""; flex: none; width: 14px; height: 14px; border: 1px solid var(--muted); border-radius: 3px; }
+      .chatMenu .chatMenuCheck[aria-checked="true"] { background: none; }
+      .chatMenu .chatMenuCheck[aria-checked="true"]::before { content: "✓"; border-color: var(--live); background: var(--live); color: var(--ground); font: 700 11px/14px var(--sans); text-align: center; }
       .chatMenuNow { font-size: 12px; color: var(--live); }
       .chatMenuNote { font-size: 11.5px; color: var(--muted); }
       .chatMenuAside { padding: 2px 10px 6px; }
@@ -2366,6 +2383,7 @@
       .palBody { padding: 14px 22px 16px; }
       #paletteList { min-height: 0; margin-top: 10px; }
       /* The picked row: settings' and the rail's selection, a raised block with an amber edge. */
+      #paletteList mark { background: color-mix(in srgb, var(--live) 30%, transparent); color: var(--text); border-radius: 2px; }
       #paletteList .listRow.sel { background: var(--raise); border-color: var(--line); box-shadow: inset 2px 0 0 var(--live); }
       #paletteStatus { margin: 10px 2px 0; }
       #paletteStatus:empty { display: none; }
@@ -3057,6 +3075,115 @@
       .guideHint { color: var(--muted); font-size: 12px; margin: 6px 0 0; max-width: 60ch; }
       .guideList { margin: 0; padding-left: 18px; color: var(--muted); font-size: 12.5px; }
       .guideList li { margin: 7px 0; max-width: 62ch; }
+
+      /* The timelapse tab (lapse-view.ts): the map of changed files over its slider, and beside it what happened or
+         one file's changes; under 760px the two stack and an open file takes the whole pane. */
+      .lapse { position: relative; flex: 1; min-width: 0; min-height: 0; display: flex; flex-direction: column; container-type: inline-size; }
+      /* Out of the layout in a hidden tab: its size is how it knows to draw and play nothing. */
+      .fileOverlay[hidden] > .lapse { display: none; }
+      .lapse [hidden] { display: none !important; }
+      .lapse .lucide { margin: 0; }
+      .lapse > .paneNotice { flex: none; margin: 0; min-height: 0; padding: 6px 12px; display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; border-bottom: 1px solid var(--line); font-size: 11.5px; }
+      .lapse > .paneNotice .railBtn { width: auto; padding: 3px 8px; }
+      .lapse > .paneMessage .lamp { display: inline-block; vertical-align: -2px; }
+      .lapseBody { flex: 1; min-height: 0; display: grid; grid-template-columns: minmax(0, 1fr) clamp(300px, 36%, 470px); }
+      .lapse.mapOnly .lapseBody { grid-template-columns: minmax(0, 1fr); }
+      .lapse.mapOnly .lapseSide { display: none; }
+      .lapse.mapOnly .lapseLeft { border: 0; }
+      .lapseLeft { min-width: 0; min-height: 0; display: flex; flex-direction: column; border-right: 1px solid var(--line); }
+      .lapseSum { flex: none; display: flex; flex-wrap: wrap; align-items: center; gap: 2px 14px; min-height: 36px; padding: 6px 44px 6px 12px; position: relative; font-size: 12px; color: var(--muted); font-variant-numeric: tabular-nums; }
+      .lapseSum > * { white-space: nowrap; }
+      .lapseSum > b { color: var(--text); font-weight: 600; }
+      .lapseSum > p { flex: 1 1 100%; margin: 0; white-space: normal; word-break: keep-all; }
+      .lapseSum > .paneBtn { position: absolute; top: 6px; right: 10px; margin: 0; width: 24px; height: 24px; display: inline-grid; place-items: center; }
+      .lapseKey { display: inline-block; width: 10px; height: 10px; margin-right: 6px; border-radius: 2px; vertical-align: -1px; background: var(--idle); }
+      .lapseKey.new { background: var(--go); }
+      .lapseKey.changed { background: var(--link); }
+      .lapseKey.deleted { background: var(--stop); }
+      .lapseAdd { color: var(--go); }
+      .lapseDel { color: var(--stop); }
+      .lapseMap { position: relative; flex: 0 1 var(--lapseMap, 100%); min-height: 240px; margin: 0 12px; }
+      .lapseMap > canvas { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; }
+      .lapseNone { margin: 0; position: absolute; inset: 0; display: grid; place-items: center; color: var(--muted); font-size: 12.5px; }
+      .lapseFolder { position: absolute; overflow: hidden; text-overflow: ellipsis; color: var(--muted); font-size: 11.5px; line-height: 16px; white-space: nowrap; font-variant-numeric: tabular-nums; }
+      .lapseFolder b { color: var(--text); font-weight: 600; }
+      .lapseTile {
+        --tile: var(--link); position: absolute; padding: 0; border: 0; border-radius: 3px; overflow: hidden; cursor: pointer; text-align: left;
+        font: 11px/13px var(--mono); color: var(--text); background: color-mix(in srgb, var(--tile) 17%, var(--ground));
+        box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--tile) 42%, transparent);
+        transition: opacity var(--t-mid) var(--ease), background var(--t-slow) var(--ease);
+      }
+      .lapseTile.new { --tile: var(--go); }
+      .lapseTile.deleted { --tile: var(--stop); }
+      .lapseTile.many { --tile: var(--muted); }
+      .lapseTile.off { opacity: .13; }
+      .lapseTile.hot { --tile: var(--live); background: color-mix(in srgb, var(--tile) 34%, var(--ground)); }
+      .lapseTile:hover, .lapseTile.open, .lapseTile:focus-visible { opacity: 1; box-shadow: inset 0 0 0 2px var(--text); }
+      .lapseTile:focus-visible { z-index: 1; outline-offset: 0; }
+      .lapseTile > canvas { position: absolute; inset: 0; pointer-events: none; }
+      .lapseTileName { position: absolute; left: 5px; top: 3px; white-space: pre; }
+      .lapseMore { position: absolute; inset: 0; display: grid; place-items: center; }
+      .lapseName { flex: none; height: 20px; margin-top: 5px; padding: 0 12px; overflow: hidden; text-overflow: ellipsis; white-space: pre; font: 11.5px/20px var(--mono); color: var(--muted); }
+      .lapseTime { flex: none; display: grid; grid-template-columns: 34px minmax(0, 1fr) auto; align-items: center; gap: 10px; padding: 2px 12px 10px; }
+      .lapsePlay { width: 34px; height: 34px; padding: 0; display: grid; place-items: center; border: 1px solid var(--line); border-radius: 50%; background: var(--panel); cursor: pointer; }
+      .lapsePlay:hover { border-color: var(--muted); }
+      .lapsePlay svg { fill: currentColor; }
+      .lapseTrack { position: relative; height: 36px; }
+      /* In by half the thumb, so a bar stands over the time it is of. */
+      .lapseTrack > canvas { position: absolute; left: 8px; top: 0; width: calc(100% - 16px); height: 18px; }
+      .lapseTrack > input { position: absolute; inset: auto 0 0; width: 100%; height: 18px; margin: 0; accent-color: var(--live); cursor: pointer; }
+      .lapseClock { min-width: 88px; text-align: right; white-space: nowrap; font-size: 12px; line-height: 1.45; color: var(--muted); font-variant-numeric: tabular-nums; }
+      .lapseClock b { display: block; color: var(--text); font-weight: 600; }
+      .lapseSide { min-width: 0; min-height: 0; overflow-y: auto; }
+      .lapseHome { padding: 12px 16px 20px; }
+      .lapseHome h2, .lapseHome summary { font-size: 12px; font-weight: 600; color: var(--muted); }
+      .lapseHome h2 { margin: 20px 0 8px; }
+      .lapseHome h2:first-child { margin-top: 0; }
+      .lapseHome .lapseTurnHead { color: var(--live); }
+      .lapseTurn { padding: 10px 12px; border: 1px solid color-mix(in srgb, var(--live) 45%, var(--line)); border-radius: 8px; background: color-mix(in srgb, var(--live) 7%, var(--ground)); }
+      .lapseTurn p { margin: 0 0 6px; white-space: pre-line; overflow-wrap: anywhere; }
+      .lapseLink { margin-top: 6px; padding: 0; border: 0; background: none; color: var(--link); font-weight: 600; cursor: pointer; }
+      .lapseTurn .lapseLink { margin-top: 0; }
+      .lapseLink:hover { text-decoration: underline; }
+      .lapseShots { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 6px; }
+      .lapseShots button { aspect-ratio: 1300 / 880; padding: 0; display: grid; place-items: center; border: 1px solid var(--line); border-radius: 5px; overflow: hidden; background: var(--panel); color: var(--dim); cursor: zoom-in; }
+      .lapseShots button:disabled { cursor: default; }
+      .lapseShots button:not(:disabled):hover { border-color: var(--link); }
+      .lapseShots img { display: block; width: 100%; height: 100%; min-height: 0; object-fit: cover; }
+      .lapseHome details { margin-top: 18px; font-size: 12.5px; }
+      .lapseHome summary { cursor: pointer; }
+      .lapseHome details ul { margin: 8px 0 0; padding: 0; list-style: none; }
+      .lapseHome details li { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 0 10px; padding: 5px 0; border-top: 1px solid var(--line); overflow-wrap: anywhere; }
+      .lapseHome time { color: var(--muted); font-variant-numeric: tabular-nums; white-space: nowrap; }
+      .lapseHome small { grid-column: 2; font-size: 11.5px; color: var(--muted); }
+      .lapseFile { height: 100%; display: flex; flex-direction: column; }
+      .lapseFileHead { flex: none; padding: 8px 12px 10px; border-bottom: 1px solid var(--line); font-size: 12px; color: var(--muted); font-variant-numeric: tabular-nums; }
+      .lapseFileHead > b { display: block; font: 600 12.5px/1.45 var(--mono); color: var(--text); overflow-wrap: anywhere; }
+      .lapseFileHead > strong { font-weight: 600; font-size: 12.5px; color: var(--text); }
+      .lapseFileActs { display: flex; justify-content: space-between; margin: 0 -6px 4px; }
+      .lapseBack { display: inline-flex; align-items: center; gap: 5px; height: 24px; padding: 0 6px; border: 0; border-radius: 4px; background: none; color: var(--muted); font-size: 12px; cursor: pointer; }
+      .lapseBack:hover { background: var(--raise); color: var(--text); }
+      .lapseFileBody { flex: 1; min-height: 0; display: flex; flex-direction: column; }
+      .lapseNote { margin: 0; padding: 12px; color: var(--muted); font-size: 12.5px; word-break: keep-all; }
+      /* The head above says the file's name. Long lines break: a narrow column, and no scrolling sideways. */
+      .lapseFile .gdHead { display: none; }
+      .lapseFile .cm-content { flex-shrink: 1; white-space: break-spaces; overflow-wrap: anywhere; }
+      .lapseList { overflow-y: auto; padding: 4px 0 12px; }
+      .lapseRow { display: flex; align-items: baseline; justify-content: space-between; gap: 10px; width: 100%; padding: 4px 12px; border: 0; background: none; text-align: left; font: 11.5px/1.45 var(--mono); cursor: pointer; content-visibility: auto; contain-intrinsic-size: auto 25px; }
+      .lapseRow:hover { background: var(--raise); }
+      .lapseRow:focus-visible { outline-offset: -2px; }
+      .lapseRow > :first-child { min-width: 0; overflow-wrap: anywhere; }
+      .lapseRow > :last-child { flex: none; }
+      @container (max-width: 759px) {
+        .lapseBody { display: block; overflow-y: auto; scrollbar-gutter: stable; }
+        .lapseLeft { border-right: 0; border-bottom: 1px solid var(--line); }
+        .lapseMap { flex: none; height: var(--lapseMapStacked, 400px); }
+        .lapseSide { overflow: visible; }
+        .lapse.reading .lapseLeft { display: none; }
+        .lapse.reading .lapseBody { overflow: hidden; scrollbar-gutter: auto; }
+        .lapse.reading .lapseSide { height: 100%; }
+      }
+      @media (prefers-reduced-motion: reduce) { .lapseTile { transition: none; } }
 
       /* --- share panel ------------------------------------------------ */
       .shareBox { padding: 2px 18px 10px; }

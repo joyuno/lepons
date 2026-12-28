@@ -8,6 +8,8 @@ import { clearImeResidue } from "./ime-residue.ts";
 import { fileLinkPath, resolvePath, typedPaths } from "../shared/term-paths.ts";
 import { mentionsClaude } from "../shared/claude-line.ts";
 import { botKey, botOfKey, localNodeId, machineLabel, nothingSetUp, osName, sessionKey, tmuxAtLeast } from "../shared/ipc.ts";
+import { lapseWorthy, type Timelapse } from "../shared/timelapse.ts";
+import { createLapseView } from "./lapse-view.ts";
 import { attachHover, hideTip, showTipAt } from "./hover.ts";
 import { oneLine as flatLine } from "../phone/input.ts";
 import { createChangesView, tabLabel } from "./git-tab.ts";
@@ -64,14 +66,14 @@ import { cutOff, livePins, looksOffline, pinKey, reattaches, savedPins } from ".
 import { statusFrom } from "../phone/status.ts";
 import { asClaude, layoutOf, leaves, readLayout, restorable, terminalFolders, type SavedLayout } from "./restore.ts";
 import { chatViewsNow, newAsks, decisionAction, decisionChatCard, decisionFailure, hookAction, hookChatCard, answeringHere, recheckIn, screenCardShown, screenInstead, terminalAnswered, type AskStep } from "./hook-cards.ts";
-import { bottomLine, chatAgent, closePanelStep, createChatView, dropChat, panelClose, PANEL_LOOK_MS, handoffStep, leaveTakenScreen, leaveTerminal, liveLine, promptBack, TAKEN_SETTLE_MS, readAfterSwitch, restoredLine, RESTORE_EVERY_MS, RESTORE_WAIT_MS, resumable, typeLine, type ChatView, type ChatViewDeps, type Switch } from "./chat-view.ts";
+import { durationWords, bottomLine, chatAgent, closePanelStep, createChatView, dropChat, panelClose, PANEL_LOOK_MS, handoffStep, leaveTakenScreen, leaveTerminal, liveLine, promptBack, TAKEN_SETTLE_MS, readAfterSwitch, restoredLine, RESTORE_EVERY_MS, RESTORE_WAIT_MS, resumable, typeLine, type ChatView, type ChatViewDeps, type Switch } from "./chat-view.ts";
 import { answerCard, chatCard, leftOver, PC_KEYS, type ChatCard } from "./chat-ask.ts";
 import { createReadTrail } from "./read-trail.ts";
 import { canSplit, dragSizes, MAX_GRID_SIDE, MAX_PANES, MAX_TABS, paneFits, splitOrder } from "./pane-size.ts";
 import { gridBlocked, gridOf, nextGrid } from "./grid.ts";
 import { BAND_HUES, bands, botTabName, dropAllowed, dropZone, projectOf, projectOfFile, type Zone } from "./tabs.ts";
 import { editedPaths, outside, overlap } from "./worktree-files.ts";
-import { homeTerminal, leafView, projectZone, shownFile, shownKey, shownTab, shownWeb, Workspace, type Direction, type PaneChanges, type PaneFile, type PaneWeb, type PaneLeaf, type PaneNode, type PaneSplit, type PaneTab, type Landing, type ProjectZone } from "./workspace.ts";
+import { homeTerminal, leafView, projectZone, shownFile, shownKey, shownTab, shownWeb, Workspace, type Direction, savable, type PaneChanges, type PaneFile, type PaneLapse, type PaneWeb, type PaneLeaf, type PaneNode, type PaneSplit, type PaneTab, type Landing, type ProjectZone } from "./workspace.ts";
 import { canTypeInto, ghLoginLine, gitInstallLine, installLine, installQuestion, terminalShell, tmuxInstallLine, type MissingAgent } from "../agent/install.ts";
 import { chatViewOn, fontFamily, fontSize, fontStack, isThemeChoice, resolveTheme, type ThemeChoice } from "./settings-tabs.ts";
 import { accountsChanged, initSettings, manualSshParts, openSettings, phoneChanged, refreshSettings, remotesChanged, showManualSsh } from "./settings.ts";
@@ -88,7 +90,7 @@ import { closeApproval, showApproval } from "./approval.ts";
 import { decisionChoice, mentionsIn, withMentionNote } from "../agent/bot-collab.ts";
 import { CHIEF_REPO, botProfilePath, botRepo } from "../agent/bots.ts";
 import { setOpenProfile } from "./bot-settings.ts";
-import type { BotRow, BotRun, ConnectReport, FeedItem, Handoff, HookCard, PastConversation, PhoneAskForm, TerminalMenuMore } from "../shared/ipc.ts";
+import type { FileUndoResult, BotRow, BotRun, ConnectReport, FeedItem, Handoff, HookCard, PastConversation, PhoneAskForm, TerminalMenuMore } from "../shared/ipc.ts";
 import { agentLogos, platformLogos } from "./agent-logos.ts";
 import { afterImport, importChips, importRows, type ImportRow } from "./import-list.ts";
 import { pathsAt, urlsAt } from "./wrapped-url.ts";
@@ -382,7 +384,7 @@ const freeToType = (key: string, aimed = ""): "go" | "wait" | "gone" => states.g
 
 /**
  * A note over the pane (over its chat too) that Lepons held its typing back: with 다시 시도 when `retry` is given,
- * which takes the note off and runs it. The note, for dropHeld.
+ * which takes the note off and runs it, and 닫기. The note, for dropHeld.
  */
 function heldBack(key: string, text: string, retry?: () => void): { text: string; actions: Array<[string, () => void]> } {
   const note: { text: string; actions: Array<[string, () => void]> } = { text, actions: [] };
@@ -390,6 +392,7 @@ function heldBack(key: string, text: string, retry?: () => void): { text: string
     dropHeld(key, note);
     retry();
   }]);
+  note.actions.push([t("common.close"), () => dropHeld(key, note)]);
   sessionNotes.set(key, note);
   renderPanesFollowingFocus();
   return note;
@@ -1173,7 +1176,8 @@ async function removeFolders(nodeId: string, repoIds: string[]): Promise<void> {
   const gone = still ? repoIds.filter((id) => !still.repos.some((candidate) => candidate.id === id)) : repoIds;
   if (!still) closeTerminalsFor(nodeId);
   else {
-    removeTabs((tab) => tab.kind === "changes" && tab.changes.nodeId === nodeId && gone.includes(tab.changes.repoId));
+    removeTabs((tab) => (tab.kind === "changes" && tab.changes.nodeId === nodeId && gone.includes(tab.changes.repoId))
+      || (tab.kind === "lapse" && tab.lapse.nodeId === nodeId && gone.includes(tab.lapse.repoId)));
     for (const id of gone) changeCounts.delete(sessionKey(nodeId, id));
     // projectOf: the folder's terminal and its bots go with it.
     forgetSessions((key) => gone.some((id) => projectOf(key) === sessionKey(nodeId, id)));
@@ -1476,6 +1480,7 @@ async function worktreeMenu(node: NodeConfig, repo: RepoConfig): Promise<void> {
     { id: "merge", label: t("worktree.merge") },
     { id: "terminal", label: t("rail.openTerminal") },
     { id: "changes", label: t("changes.tab") },
+    { id: "lapse", label: t("lapse.tab") },
     { id: "workflow", label: t("worktree.showWorkflow") },
     "-",
     { id: "remove", label: t("worktree.remove") },
@@ -1483,6 +1488,7 @@ async function worktreeMenu(node: NodeConfig, repo: RepoConfig): Promise<void> {
   if (pick === "merge") await mergeIntoOriginal(node, repo, false);
   else if (pick === "terminal") void activate(node.id, repo.id, true);
   else if (pick === "changes") openChanges(node.id, repo.id);
+  else if (pick === "lapse") openLapse(node.id, repo.id);
   else if (pick === "workflow" && activeView !== "workflow") el<HTMLButtonElement>("openWorkflow").click();
   else if (pick === "remove") await worktreeGone(node.id, repo.id, cockpit.removeWorktree(node.id, repo.id));
 }
@@ -1506,7 +1512,8 @@ async function mergeIntoOriginal(node: NodeConfig, repo: RepoConfig, ask: boolea
 async function worktreeGone(nodeId: string, repoId: string, done: Promise<NodeConfig[]>): Promise<void> {
   nodes = await done;
   if (!nodes.find((node) => node.id === nodeId)?.repos.some((repo) => repo.id === repoId)) {
-    removeTabs((tab) => tab.kind === "changes" && tab.changes.nodeId === nodeId && tab.changes.repoId === repoId);
+    removeTabs((tab) => (tab.kind === "changes" && tab.changes.nodeId === nodeId && tab.changes.repoId === repoId)
+      || (tab.kind === "lapse" && tab.lapse.nodeId === nodeId && tab.lapse.repoId === repoId));
     changeCounts.delete(sessionKey(nodeId, repoId));
     forgetSessions((key) => projectOf(key) === sessionKey(nodeId, repoId));
   }
@@ -2256,6 +2263,47 @@ function openPrintedUrl(key: string, event: MouseEvent, text: string, inPane = i
   });
 }
 
+/** Says over the pane which files went back (or came again) and which were left and why, with the way to take it back. */
+function tellUndone(key: string, result: FileUndoResult, what: "undo" | "redo"): void {
+  const shut: NoteAction = [t("common.close"), () => dropHeld(key, note)];
+  const note: { text: string; actions: NoteAction[] } = { text: "", actions: [shut] };
+  if (!result.ok) note.text = t(`undo.${result.reason}`);
+  else {
+    const { id, done, left } = result;
+    const lines = [t(what === "undo" ? "undo.done" : "undo.redone", { n: done.length })];
+    for (const why of ["person", "outside", "unknown", "failed"] as const) {
+      const paths = left.filter((one) => one.why === why).map((one) => one.path);
+      if (paths.length > 0) lines.push(t(`undo.left.${why}`, { n: paths.length, files: paths.slice(0, 5).join(", ") + (paths.length > 5 ? " …" : "") }));
+    }
+    note.text = lines.join("\n");
+    if (what === "undo" && id !== undefined && done.length > 0) note.actions.unshift([t("undo.takeBack"), () => {
+      // The note stays up while the AI goes on: not under its hands.
+      if (sessionStatus(states.get(key), activityOf(key)) === "working") return showToast(t("chat.rewindAfterWork"));
+      dropHeld(key, note);
+      redoFiles(key, id);
+    }]);
+  }
+  // The restart after it may have said that the PC could not be reached: said still, with its button.
+  const other = what === "undo" ? sessionNotes.get(key) : undefined;
+  if (other) {
+    note.text += `\n${other.text}`;
+    note.actions.unshift(...other.actions);
+  }
+  sessionNotes.set(key, note);
+  renderPanesFollowingFocus();
+}
+function redoFiles(key: string, id: string): void {
+  const found = findByKey(key);
+  if (found) void cockpit.redoFiles(found.node.id, found.repo.id, id).catch(() => ({ ok: false, reason: "failed" }) as const).then((result) => tellUndone(key, result, "redo"));
+}
+
+/** The question a session has up, as a card: Claude's hook, its screen's, or an old CLI's decision. */
+function sessionCard(key: string): ChatCard | undefined {
+  const hook = hookList.find((card) => card.session === key);
+  const decision = decisionOf(key);
+  return hook ? hookChatCard(hook, hookSteps.get(hook.id), botOfKey(key) !== undefined) : screenCardShown(sessionMeta.get(key)?.card, hookAnswered.get(key)) ?? (decision && decisionChatCard(decision));
+}
+
 /** Files attached in a chat's composer: each one's name, and its path as the session's terminal takes it (typedPaths). */
 const attachedItems = (paths: string[], cmd: boolean) => paths.map((path) => ({ name: path.slice(path.replace(/\\/g, "/").lastIndexOf("/") + 1), text: typedPaths([path], cmd) }));
 
@@ -2386,11 +2434,7 @@ function chatFor(key: string): ChatView {
     // As the terminal's drop takes it: the file tree's drag out, and a folder dragged off the rail, are the app's own.
     appDrag: () => draggingOut || railDrag !== undefined,
     mood: () => sessionStatus(states.get(key), activityOf(key)),
-    ask: () => {
-      const hook = hookList.find((card) => card.session === key);
-      const decision = decisionOf(key);
-      return hook ? hookChatCard(hook, hookSteps.get(hook.id), botOfKey(key) !== undefined) : screenCardShown(sessionMeta.get(key)?.card, hookAnswered.get(key)) ?? (decision && decisionChatCard(decision));
-    },
+    ask: () => sessionCard(key),
     // A key at a time, each on the screen read right then (not at the last quiet moment), as answerCard says; one
     // card's keys at a time per session, and none while the phone's answers are being typed there.
     answer: async (card, action) => {
@@ -2559,14 +2603,22 @@ function chatFor(key: string): ChatView {
       return found ? cockpit.claudeAgents(found.node.id, found.repo.id).catch(() => undefined) : undefined;
     },
     // The copy is a conversation of its own already: Claude goes on with it in place ({ own }), not forked again.
-    rewind: async (record, uuid) => {
+    rewind: async (record, uuid, files) => {
       const found = findByKey(key);
       if (!found || found.bot !== undefined || (sessionExecutors.get(key) ?? found.node.agent) !== "claude") return false;
       const id = await cockpit.rewindConversation(found.node.id, found.repo.id, record, uuid).catch(() => undefined);
-      if (id === undefined) return false;
-      void restartPaneSession(found.node.id, found.repo.id, { executor: "claude", resume: { own: id } });
+      // The copy took a moment, and the person may have sent something meanwhile.
+      if (id === undefined || sessionStatus(states.get(key), activityOf(key)) === "working") return false;
+      // The files before the restart: the AI that goes on reads them as they were then.
+      const undone = files ? await cockpit.undoFiles(found.node.id, found.repo.id, record, uuid).catch(() => ({ ok: false, reason: "failed" }) as const) : undefined;
+      void restartPaneSession(found.node.id, found.repo.id, { executor: "claude", resume: { own: id } }).finally(() => undone && tellUndone(key, undone, "undo"));
       return true;
     },
+    lastUndo: async () => {
+      const found = findByKey(key);
+      return found && cockpit.lastUndo(found.node.id, found.repo.id);
+    },
+    redoFiles: (id) => redoFiles(key, id),
   }, Object.getOwnPropertyDescriptors(botChatDeps(key))));
   chatViews.set(key, chat);
   // A Claude session, or another PC's Codex: told as its record changes (main's watchChat), instead of waiting for the next read.
@@ -2586,7 +2638,7 @@ function chatFor(key: string): ChatView {
  * bot list may come after the chat is made.
  */
 function botChatDeps(key: string): Partial<ChatViewDeps> {
-  if (botOfKey(key) === undefined) return {};
+  if (botOfKey(key) === undefined) return { extras: () => lapseLine(key) };
   const others = () => [...botsByKey.values()].filter((bot) => !bot.helper && botKey(bot) !== key);
   const name = () => botsByKey.get(key)?.name;
   return {
@@ -3622,7 +3674,7 @@ function movePanes(was: PanesBefore, change: { added?: string; gone?: string }, 
   const timer = setTimeout(end, duration);
   settlePanes = end;
   // Files, Git and web tabs are laid over their panes from outside the tree, so they are walked along.
-  if ([...workspace.files(), ...workspace.changes(), ...workspace.webs()].some((item) => item.overlay && !item.overlay.hidden)) {
+  if ([...workspace.files(), ...workspace.changes(), ...workspace.webs(), ...workspace.lapses()].some((item) => item.overlay && !item.overlay.hidden)) {
     const follow = (): void => {
       if (settlePanes !== end) return;
       positionFileOverlays();
@@ -3636,7 +3688,7 @@ function saveLayout(): void {
   // Every session this run opened and the operator has not stopped: a stop
   // forgets its state, while one that dropped (or is torn down by a quit)
   // keeps it, so it still comes back.
-  cockpit.saveLayout(JSON.stringify(layoutOf(workspace.tree, Object.fromEntries(sessionExecutors), [...states.keys()])));
+  cockpit.saveLayout(JSON.stringify(layoutOf(savable(workspace.tree), Object.fromEntries(sessionExecutors), [...states.keys()])));
 }
 
 // Reverse lookup from a session key back to the node/repo pair that produced
@@ -3987,7 +4039,7 @@ function renderPaneNode(node: PaneNode, multiPane: boolean): HTMLElement {
 
   const slot = document.createElement("div");
   slot.className = "paneSlot";
-  if (file || tab?.kind === "changes" || tab?.kind === "web") {
+  if (file || tab?.kind === "changes" || tab?.kind === "web" || tab?.kind === "lapse") {
     // Left empty: the tab's overlay covers this slot from outside the pane
     // tree, and with no terminal here no keystroke can reach one unseen.
   } else if (key) {
@@ -4001,35 +4053,32 @@ function renderPaneNode(node: PaneNode, multiPane: boolean): HTMLElement {
       view.element.style.top = "";
       slot.append(view.element);
     }
-    // Over a session that is not running, the note is the pane: centred, as
-    // the empty pane is. Over a running one (the install terminal) it is a
-    // line on top, so the output stays readable.
-    if (note && states.get(key)?.kind === "ready") {
+    // Over a session that is not running, the note is the pane: centred, as the empty pane is. Over a running one its
+    // lines lie on top of the terminal, taking no room from it: a terminal made shorter and taller again has its
+    // CLI draw its whole screen anew each time, which came out broken.
+    const notes = document.createElement("div");
+    notes.className = "paneNotes";
+    const lay = (text: string, actions: NoteAction[]) => {
       const bar = document.createElement("div");
       bar.className = "note paneNotice sessionNote";
-      bar.append(note.text, ...noteButtons(note.actions, false));
-      slot.classList.add("noted");
-      slot.prepend(bar);
+      bar.append(text, ...noteButtons(actions, false));
+      notes.prepend(bar);
+    };
+    if (note && states.get(key)?.kind === "ready") {
+      lay(note.text, note.actions);
     } else if (note) {
       slot.append(paneMessage(note.text, note.actions));
     }
     // Sent here from the chat to answer: a way back, whatever the screen shows, a notice on the pane too.
     if (answeringInTerminal.has(key)) {
-      const bar = document.createElement("div");
-      bar.className = "note paneNotice sessionNote";
-      bar.append(t(answeringInTerminal.get(key)?.screen ? "chat.screenHere" : "chat.answeringHere"), ...noteButtons([[t("chat.backToChat"), () => void leaveForChat(key)]], false));
-      slot.classList.add("noted");
-      slot.prepend(bar);
+      lay(t(answeringInTerminal.get(key)?.screen ? "chat.screenHere" : "chat.answeringHere"), [[t("chat.backToChat"), () => void leaveForChat(key)]]);
     }
     const auto = autoAnswers.get(key);
     if (auto && !note) {
-      const bar = document.createElement("div");
-      bar.className = "note paneNotice sessionNote";
       const time = new Date(auto.at).toLocaleTimeString(currentLocale, { hour: "2-digit", minute: "2-digit" });
-      bar.append(t("auto.note", { time, n: auto.n, option: auto.option }), ...noteButtons([[t("auto.keep"), () => keepWaiting(key)]], false));
-      slot.classList.add("noted");
-      slot.prepend(bar);
+      lay(t("auto.note", { time, n: auto.n, option: auto.option }), [[t("auto.keep"), () => keepWaiting(key)]]);
     }
+    if (notes.childElementCount > 0) slot.append(notes);
     // The chat goes over the terminal, which stays laid out at its size underneath (never display:none: a terminal
     // measured at nothing resizes the session, and the phone reads its menus off that screen).
     const chatting = !onPage && showsChat(key);
@@ -4043,15 +4092,9 @@ function renderPaneNode(node: PaneNode, multiPane: boolean): HTMLElement {
     } else if (chatting) {
       const cover = document.createElement("div");
       cover.className = "chatCover";
-      // The notes stay readable over the chat; a hidden copy keeps their room above the terminal, so its size holds.
-      for (const bar of slot.querySelectorAll<HTMLElement>(":scope > .sessionNote")) {
-        const room = bar.cloneNode(true) as HTMLElement;
-        room.style.visibility = "hidden";
-        bar.replaceWith(room);
-        cover.append(bar);
-      }
+      // The notes stay readable over the chat, above it: it gives them room (.chatCover > .paneNotes).
+      if (notes.childElementCount > 0) cover.append(notes);
       cover.append(chatFor(key).element);
-      // Before the terminal: a noted slot sizes its last child.
       view.element.before(cover);
     }
   } else {
@@ -4082,7 +4125,7 @@ function tabButton(leaf: PaneLeaf, tab: PaneTab, index: number): HTMLButtonEleme
   button.className = "paneTab" + (index === leaf.active ? " shown" : "");
   button.dataset.tab = tab.kind === "session" ? tab.key
     : tab.kind === "file" ? `${tab.file.nodeId}|${tab.file.path}`
-    : tab.kind === "web" ? webTabId(tab.web) : `changes|${tab.changes.nodeId}|${tab.changes.repoId}`;
+    : tab.kind === "web" ? webTabId(tab.web) : tab.kind === "lapse" ? `lapse|${tab.lapse.nodeId}|${tab.lapse.repoId}` : `changes|${tab.changes.nodeId}|${tab.changes.repoId}`;
   const name = document.createElement("span");
   name.className = "tabName";
   if (tab.kind === "session") {
@@ -4102,6 +4145,15 @@ function tabButton(leaf: PaneLeaf, tab: PaneTab, index: number): HTMLButtonEleme
     name.textContent = tabLabel(changeCounts.get(sessionKey(nodeId, repoId)) ?? null);
     attachHover(name, () => findByKey(sessionKey(nodeId, repoId))?.repo.label ?? repoId);
     button.append(name);
+  } else if (tab.kind === "lapse") {
+    const { nodeId, repoId } = tab.lapse;
+    // Looked at once it is the pane's own tab: amber no more.
+    if (index === leaf.active) tab.lapse.fresh = false;
+    const files = lapses.get(sessionKey(nodeId, repoId))?.files.length ?? 0;
+    name.textContent = files > 0 ? `${t("lapse.tab")} ${files}` : t("lapse.tab");
+    button.classList.toggle("attention", tab.lapse.fresh === true);
+    attachHover(name, () => t("lapse.hint"));
+    button.append(lucideIcon("play"), name);
   } else if (tab.kind === "web") {
     const web = tab.web;
     name.textContent = web.title || hostLabel(web.url) || addressName(web.url) || t("web.newTab");
@@ -4655,7 +4707,7 @@ document.addEventListener("visibilitychange", () => {
 function closeTerminalsFor(nodeId: string): void {
   // A removed machine's files and changes go with it: there is nothing left to read.
   removeTabs((tab) => (tab.kind === "file" && tab.file.nodeId === nodeId) || (tab.kind === "changes" && tab.changes.nodeId === nodeId)
-    || (tab.kind === "web" && tab.web.nodeId === nodeId));
+    || (tab.kind === "web" && tab.web.nodeId === nodeId) || (tab.kind === "lapse" && tab.lapse.nodeId === nodeId));
   for (const key of [...changeCounts.keys()]) if (belongsToNode(key, nodeId)) changeCounts.delete(key);
   forgetSessions((key) => belongsToNode(key, nodeId));
 }
@@ -5809,6 +5861,8 @@ async function restartPaneSession(
   states.set(key, { kind: "connecting" });
   renderRail();
   const resume = bot !== undefined ? false : preset?.resume ?? resumeChosen();
+  // The work its timelapse shows is no part of another talk.
+  if (resume !== true) forgetLapse(key);
   const restarted = await cockpit.restartSession(nodeId, repoId, view.term.cols, view.term.rows, executor, resume, bot !== undefined || bypassChosen(), preset?.terminal, preset?.firstPrompt, bot, preset?.model);
   states.set(key, restarted);
   renderRail();
@@ -6074,6 +6128,10 @@ async function installFor(agentKey: string, agent: AgentKind | "tmux"): Promise<
   const tmux = agent === "tmux";
   const line = tmux ? tmuxInstallLine : installLine(agent, terminalShell(found.node, navigator.platform.startsWith("Win") ? "win32" : "other"));
   const copy: [string, () => void] = [t("guide.copy"), () => cockpit.writeClipboard(line)];
+  const shut: NoteAction = [t("common.close"), () => {
+    sessionNotes.delete(key);
+    renderPanes();
+  }];
   const nodeId = found.node.id;
   const recheck: NoteAction = [t("install.recheckTmux"), () => void cockpit.recheckTmux(nodeId).then((has) => {
     if (has) sessionNotes.delete(key);
@@ -6091,10 +6149,10 @@ async function installFor(agentKey: string, agent: AgentKind | "tmux"): Promise<
       showToast(t("install.tmuxDone"));
     } else {
       const tail = result.ok ? [] : result.tail;
-      sessionNotes.set(key, { text: [t("install.tmuxFailed"), ...tail].join(" · "), actions: [copy, recheck] });
+      sessionNotes.set(key, { text: [t("install.tmuxFailed"), ...tail].join(" · "), actions: [copy, shut, recheck] });
     }
   } else if (!canTypeInto(found.node, alreadyOpen)) {
-    sessionNotes.set(key, { text: t("install.paste", { command: line }), actions: [copy] });
+    sessionNotes.set(key, { text: t("install.paste", { command: line }), actions: [copy, shut] });
   } else {
     const type = () => {
       typeInto(key, line);
@@ -6102,7 +6160,7 @@ async function installFor(agentKey: string, agent: AgentKind | "tmux"): Promise<
     };
     // A beat for the new shell's prompt, so the line is not typed into nothing.
     setTimeout(type, 500);
-    sessionNotes.set(key, { text: t("install.typed", { agent: agents[agent].label }), actions: [[t("install.again"), type], copy] });
+    sessionNotes.set(key, { text: t("install.typed", { agent: agents[agent].label }), actions: [[t("install.again"), type], copy, shut] });
   }
   renderPanes();
   if (!tmux) showToast(t(found.node.kind === "local" && navigator.platform.startsWith("Win") ? "install.toastWin" : "install.toast", { command: agent }));
@@ -7076,7 +7134,7 @@ function positionFileOverlays(): void {
   const row = overlayHost.getBoundingClientRect();
   for (const leaf of workspace.leaves()) {
     leaf.tabs.forEach((tab, index) => {
-      const overlay = tab.kind === "file" ? tab.file.overlay : tab.kind === "changes" ? tab.changes.overlay : tab.kind === "web" ? tab.web.overlay : undefined;
+      const overlay = tab.kind === "file" ? tab.file.overlay : tab.kind === "changes" ? tab.changes.overlay : tab.kind === "web" ? tab.web.overlay : tab.kind === "lapse" ? tab.lapse.overlay : undefined;
       if (!overlay) return;
       const wasHidden = overlay.hidden;
       // A back tab an AI drives stays painting under the front one, or it gives no picture (spike A).
@@ -7123,6 +7181,11 @@ function dropTab(tab: PaneTab): void {
   if (tab.kind === "file") dropFile(tab.file);
   else if (tab.kind === "changes") dropChanges(tab.changes);
   else if (tab.kind === "web") dropWeb(tab.web);
+  else if (tab.kind === "lapse") {
+    tab.lapse.view?.destroy();
+    tab.lapse.overlay?.remove();
+    tab.lapse.view = tab.lapse.overlay = undefined;
+  }
 }
 
 /** Makes a file tab's overlay and starts filling it. */
@@ -7162,6 +7225,148 @@ function openChanges(nodeId: string, repoId: string): void {
   // On screen already (it read then), or shown just now: the mark is spent. Still hidden (behind a zoom), it waits.
   if (opened?.overlay?.hidden === false) dialOnShow.delete(opened);
   renderRail();
+}
+
+/** Each folder's work since its person last wrote, as last read, by session key; in memory only. */
+const lapses = new Map<string, Timelapse>();
+/** Work (its `from`) whose tab came by itself once: closed, it is not put back while the same work goes on. */
+const lapseShown = new Map<string, number>();
+const lapseReads = new Set<string>();
+
+/** The chat's own line at the end of such work: the way in from the talk. */
+function lapseLine(key: string): Array<{ id: string; at: number; draw(): HTMLElement }> {
+  const lapse = lapses.get(key);
+  const found = findByKey(key);
+  if (!lapse || !found || !lapseWorthy(lapse)) return [];
+  return [{ id: `lapse:${lapse.to}:${lapse.files.length}`, at: lapse.to, draw: () => {
+    const row = document.createElement("button");
+    row.type = "button";
+    row.className = "chatLapse";
+    const name = document.createElement("b");
+    name.textContent = t("lapse.tab");
+    const facts = document.createElement("span");
+    facts.textContent = [
+      durationWords(Math.round((lapse.to - lapse.from) / 1000), t),
+      t("lapse.lineFiles", { n: lapse.files.length }),
+      ...(lapse.shots.length > 0 ? [t("lapse.lineShots", { n: lapse.shots.length })] : []),
+    ].join(" · ");
+    const chevron = document.createElement("span");
+    chevron.className = "chatChevron";
+    chevron.textContent = "›";
+    chevron.setAttribute("aria-hidden", "true");
+    row.append(lucideIcon("play"), name, facts, chevron);
+    row.addEventListener("click", () => openLapse(found.node.id, found.repo.id));
+    return row;
+  } }];
+}
+
+/** Reads a folder's work into its tab, if it has one, and into its chat's line. */
+async function readLapse(nodeId: string, repoId: string): Promise<Timelapse | undefined> {
+  const key = sessionKey(nodeId, repoId);
+  const { working, workSince } = activityOf(key);
+  const read = await cockpit.timelapse(nodeId, repoId, { working, ...(workSince > 0 ? { since: workSince } : {}) }).catch(() => ({ ok: false as const, reason: "failed" as const }));
+  if (!findByKey(key)) return undefined;
+  if (read.ok) lapses.set(key, read.lapse);
+  else if (read.reason === "none") lapses.delete(key);
+  workspace.lapses().find((each) => each.nodeId === nodeId && each.repoId === repoId)?.view?.show(read.ok ? read.lapse : read.reason);
+  return read.ok ? read.lapse : undefined;
+}
+
+/**
+ * A folder's own AI has just turned to its person: long or wide work gets its tab, behind the one on screen, amber until
+ * looked at. Read only here and when the tab is asked for, never on a clock.
+ */
+async function lapseEnded(key: string): Promise<void> {
+  const found = findByKey(key);
+  // With no tab of its own open there is nowhere to put it: nothing is read.
+  if (!found || found.terminal || found.bot !== undefined || lapseReads.has(key) || !openTab(key)) return;
+  lapseReads.add(key);
+  try {
+    const { node, repo } = found;
+    const lapse = await readLapse(node.id, repo.id);
+    if (!lapse) return;
+    const open = workspace.lapses().find((each) => each.nodeId === node.id && each.repoId === repo.id);
+    if (!lapseWorthy(lapse)) {
+      // The tab now holds this short work, not the one it was lit for.
+      if (open?.fresh) {
+        open.fresh = false;
+        renderPanesFollowingFocus();
+      }
+      return;
+    }
+    void chatViews.get(key)?.refresh();
+    if (lapseShown.get(key) !== lapse.from) {
+      const tab: PaneLapse = open ?? { nodeId: node.id, repoId: repo.id };
+      if (!open && !workspace.addBehind(key, { kind: "lapse", lapse: tab })) return;
+      lapseShown.set(key, lapse.from);
+      tab.fresh = true;
+      if (!open) {
+        mountLapseTab(tab);
+        tab.view?.show(lapse);
+      }
+    } else if (!open) return;
+    renderPanesFollowingFocus();
+  } finally {
+    lapseReads.delete(key);
+  }
+}
+
+function forgetLapse(key: string): void {
+  lapses.delete(key);
+  lapseShown.delete(key);
+  removeTabs((tab) => tab.kind === "lapse" && sessionKey(tab.lapse.nodeId, tab.lapse.repoId) === key);
+}
+
+/** Opens a folder's timelapse tab (its menus, the terminal's, the chat's line), read afresh. */
+function openLapse(nodeId: string, repoId: string): void {
+  showView("terminal");
+  const lapse: PaneLapse = { nodeId, repoId };
+  if (!placeTab(sessionKey(nodeId, repoId), { kind: "lapse", lapse })) return;
+  // An already open tab was shown instead: this one went nowhere.
+  if (workspace.lapses().includes(lapse)) {
+    mountLapseTab(lapse);
+    lapse.view?.show(lapses.get(sessionKey(nodeId, repoId)) ?? "loading");
+  }
+  activeKey = undefined;
+  renderPanes();
+  renderRail();
+  void readLapse(nodeId, repoId).then(() => renderPanesFollowingFocus());
+}
+
+/** Makes a timelapse tab's overlay and its view. */
+function mountLapseTab(lapse: PaneLapse): void {
+  const { nodeId, repoId } = lapse;
+  const key = sessionKey(nodeId, repoId);
+  const overlay = document.createElement("div");
+  overlay.className = "fileOverlay lapseOverlay";
+  overlay.hidden = true;
+  const toSession = () => {
+    void activate(nodeId, repoId);
+    return chatViews.get(key);
+  };
+  const view = createLapseView({
+    diff: (path) => cockpit.timelapseDiff(nodeId, repoId, path),
+    shot: (id) => cockpit.timelapseShot(nodeId, repoId, id),
+    turn: () => {
+      if (states.get(key)?.kind !== "ready") return undefined;
+      return sessionCard(key)?.question || (activityOf(key).waiting ? t("lapse.waiting") : undefined);
+    },
+    toQuestion: () => void toSession(),
+    toAnswer: () => void toSession(),
+    reload: () => void readLapse(nodeId, repoId).then(() => renderPanesFollowingFocus()),
+    focus: () => {
+      const owner = workspace.ownerOf(lapse);
+      if (owner) focusPane(owner.id);
+    },
+    openFile: (path) => {
+      const found = findByKey(key);
+      if (found) placeFileTab(found.node, `${found.repo.path.replace(/\/+$/, "")}/${path}`, baseName(path), key);
+    },
+  });
+  overlay.append(view.element);
+  lapse.overlay = overlay;
+  lapse.view = view;
+  overlayHost.append(overlay);
 }
 
 /** Makes a Git tab's overlay and its view, wired to the worktree functions the rail uses. It reads once shown. */
@@ -8441,6 +8646,7 @@ cockpit.onTerminalAction((action, key) => {
   if (action === "otherAi") return void (found && addAgentInWorktree(found.node.id, found.repo.id, "change"));
   if (action === "terminal") return void (found && activate(found.node.id, found.repo.id, true));
   if (action === "worktree") return void (found && addAgentInWorktree(found.node.id, found.repo.id));
+  if (action === "lapse") return void (found && openLapse(found.node.id, found.repo.id));
   if (action === "zoom") {
     const leaf = leafOfSession(key);
     if (leaf) {
@@ -8470,6 +8676,7 @@ cockpit.onRepoAction(async (action, nodeId, repoId) => {
   if (action === "worktree") return void addAgentInWorktree(node.id, repo.id);
   if (action === "compare") return void openCompare(node.id, repo.id);
   if (action === "changes") return openChanges(node.id, repo.id);
+  if (action === "lapse") return openLapse(node.id, repo.id);
   if (action === "installGit") return installGit(node.id, repo.id);
   if (action === "pin") return togglePin(node.id, repo.id);
   // A remote agent sees this label, not the folder name.
@@ -9340,6 +9547,8 @@ async function nextClaudeAccount(nodeId: string, repoId: string, why: "limit" | 
   const agent: AccountAgent = isAccountAgent(executor) ? executor : "claude";
   const from = sessionAccounts.get(key);
   accountMoves.add(key);
+  // Read before the restart: told to go on, an AI that had finished starts work nobody asked for. Not known, it is told.
+  const cut = cockpit.turnCut(nodeId, repoId).catch(() => undefined);
   try {
     const moved = await cockpit.claudeSwitch(nodeId, repoId, why).catch(() => ({ none: true as const }));
     if (from?.agent === agent) {
@@ -9361,7 +9570,7 @@ async function nextClaudeAccount(nodeId: string, repoId: string, why: "limit" | 
     movedAt.set(key, Date.now());
     // Read again once ownScreenLine gives in: a quiet screen brings no capture of its own.
     setTimeout(() => capturePreview(key), 30_500);
-    await restartPaneSession(nodeId, repoId, { executor: agent, resume: true, firstPrompt: t("accounts.goOn") });
+    await restartPaneSession(nodeId, repoId, { executor: agent, resume: true, ...((await cut) === false ? {} : { firstPrompt: t("accounts.goOn") }) });
   } finally {
     accountMoves.delete(key);
     renderPanes();
@@ -9392,6 +9601,7 @@ function terminalMenuMore(key: string): TerminalMenuMore {
     accounts: accountChoices(key),
     ...(unpinnable(key) ? { unpin: t("accounts.unpin") } : {}),
     terminal: found !== undefined && !found.terminal,
+    lapse: found !== undefined && found.bot === undefined,
     ...(leaf && workspace.leaves().length > 1 ? { zoom: leaf.id === workspace.zoomed ? "unzoom" as const : "zoom" as const } : {}),
     worktree: own && found.repo.worktree === undefined,
   };
@@ -9796,6 +10006,7 @@ function turnEnded(key: string): void {
   renderRail();
   justEnded.delete(key);
   updateWorkflowBadge();
+  void lapseEnded(key);
 }
 
 /** Work went quiet: what it means comes from the session's record, and the page does not wait for it. A plain terminal has no record. */
@@ -9859,6 +10070,8 @@ const paletteDeps: PaletteDeps = {
   ],
   folders: () => nodes.filter((node) => node.kind === "local" || pcStateOf(node) === "live").flatMap((node) => node.repos.map((repo) => ({ nodeId: node.id, repoId: repo.id }))),
   pastConversations: (nodeId, repoId) => cockpit.pastConversations(nodeId, repoId),
+  searchPast: (nodeId, repoId, query, run) => cockpit.searchPast(nodeId, repoId, query, run),
+  searchPastStop: () => cockpit.searchPastStop(),
   pastSub: (nodeId, repoId, past) => `${agents[past.agent].short} · ${nodes.find((node) => node.id === nodeId)?.repos.find((repo) => repo.id === repoId)?.label ?? ""} · ${formatDate(past.at, { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" })}`,
   open: {
     project: (item) => void activate(item.nodeId, item.repoId),

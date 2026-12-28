@@ -24,8 +24,8 @@ const NO_RECORD_MS = 60_000;
 export type RecordFormat = "claude" | "codex" | "opencode";
 
 type Row = Record<string, unknown>;
-/** `over`: its last word ended the turn, which `end` alone cannot tell from an open call. */
-type Read = { end: TurnEnd; at: unknown; over?: boolean };
+/** `over`: its last word ended the turn, which `end` alone cannot tell from an open call. `asked`: it is a prompt with no answer yet. */
+type Read = { end: TurnEnd; at: unknown; over?: boolean; asked?: boolean };
 
 const asking = (text: unknown): boolean => typeof text === "string" && /[?？]\s*$/.test(text);
 
@@ -55,7 +55,7 @@ function claudeTurn(rows: Row[]): Read | undefined {
     // nothing was asked and nothing finished. So too a bare prompt under this quiet:
     // a request in flight keeps redrawing, and cancelling before the first word
     // writes no mark (10 prompts in a row counted, 2.1.296-2.1.317). Asked as "busy" it stayed working for good.
-    return { end: "stopped", at };
+    return { end: "stopped", at, asked: last["isMeta"] !== true && text.trim() !== "" && !/^\s*(<|\[Request interrupted)/.test(text) };
   }
   if (message?.["stop_reason"] === "end_turn") return { end: asking(text) ? "waiting" : "finished", at, over: true };
   if (message?.["stop_reason"] === "tool_use") return { end: open.size > 0 ? "waiting" : "busy", at };
@@ -187,6 +187,18 @@ export async function readTurn(read: () => Promise<RecordTail | undefined>, form
  * that only keeps today's stop button.
  */
 export const turnOver = (format: RecordFormat, tail: string): boolean => readRows(format, tail)?.over === true;
+
+/**
+ * Whether the turn was cut off before its end -- a usage limit's error, a call or a prompt left unanswered -- and so is
+ * to be carried on after a move to another account. A turn that ended, or that the operator stopped, is not: told to
+ * carry on, the AI would start work nobody asked for. Undefined: the record does not say.
+ */
+export function turnCut(format: RecordFormat, tail: string): boolean | undefined {
+  const read = readRows(format, tail);
+  if (!read) return undefined;
+  // A turn that failed is over and ends in nobody's words ("unknown"): Codex's and OpenCode's at a limit.
+  return read.end === "stopped" ? read.asked === true : !read.over || read.end === "unknown";
+}
 
 /** `turnOver` of what `read` finds; false when it fails or is not back in time. */
 export async function readTurnOver(read: () => Promise<RecordTail | undefined>, format: RecordFormat, limitMs = 5000): Promise<boolean> {

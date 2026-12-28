@@ -6,9 +6,12 @@ export type PaletteItem =
   | { kind: "project"; nodeId: string; repoId: string; title: string; sub: string }
   | { kind: "session"; key: string; title: string; sub: string }
   | { kind: "bot"; botId: string; title: string; sub: string }
-  | { kind: "past"; nodeId: string; repoId: string; past: PastConversation; title: string; sub: string };
+  | { kind: "past"; nodeId: string; repoId: string; past: PastConversation; title: string; sub: string }
+  /** The row that looks through what was said in past conversations, and one it found by its words. */
+  | { kind: "words"; title: string; sub: string }
+  | { kind: "said"; nodeId: string; repoId: string; past: PastConversation; title: string; sub: string; snippet: string };
 
-/** The groups in the order they are listed. */
+/** The groups in the order they are listed; `words` and `said` come after them all (withWords). */
 export const paletteKinds: ReadonlyArray<PaletteItem["kind"]> = ["address", "project", "session", "bot", "past"];
 
 /**
@@ -37,4 +40,22 @@ export function paletteHits(query: string, items: PaletteItem[], limit = 50): Pa
   const row: PaletteItem = { kind: "address", url: typed.url, title: typed.url, sub: "" };
   // A scheme (typedToUrl takes only http:// and https://) brings its slash.
   return /\/|:\d/.test(query) || isDevAddress(typed.url) ? [row, ...hits] : [...hits, row];
+}
+
+/**
+ * The list's end: the row that looks through what was said, offered from 2 characters on and not for an address; once
+ * looked, what was found (`said`), without the conversations already listed by their title.
+ */
+export function withWords(query: string, hits: PaletteItem[], said?: Array<Extract<PaletteItem, { kind: "said" }>>): PaletteItem[] {
+  if (said) {
+    const listed = new Set(hits.map((hit) => hit.kind === "past" && hit.past.id));
+    return [...hits, ...said.filter(({ past }) => !listed.has(past.id))];
+  }
+  return [...query.trim()].length >= 2 && typedToUrl(query)?.search ? [...hits, { kind: "words", title: "", sub: "" }] : hits;
+}
+
+/** A text cut at the query's first place in it, whatever the case: before, the match, after. */
+export function marked(text: string, query: string): [string, string, string] {
+  const hit = new RegExp(query.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"), "iu").exec(text);
+  return hit ? [text.slice(0, hit.index), hit[0], text.slice(hit.index + hit[0].length)] : [text, "", ""];
 }

@@ -166,10 +166,11 @@ const cut = (from: string, end: string): string => {
 
 // Claude Code 2.1.354 cuts a wide code block at the pane's edge, where a drag cannot copy it, unless this says to wrap.
 test("every Claude session is told to wrap wide code, on this PC and another, in tmux or not, and no other AI is", () => {
+  const order = ["main"];
   const parts = runInNewContext(`${cut("function sessionEnvFor(", "\n}\n")}\n${cut("function launchLine(", "\n}\n")}\n({ launchLine, sessionEnvFor })`, {
     agentSpec, botEnvOf, botCompactFlag, botDenyFlag, envPrefix, launchFlags, resumeLine, withUpdate, codexStartFlag, posixQuote, quitOnExit, tmuxPaneQuit,
     llmLaunches: new Map(), accountLaunches: new Map(), modelLaunches: new Map(), shares: new Map(), SESSION_VARIABLE, sessionHeaderValue,
-    isAccountAgent: () => false, usageFlag: () => "", shareTokenRead: () => "",
+    llmHost: { accounts: () => ({ order }) }, isAccountAgent: () => false, usageFlag: () => "", shareTokenRead: () => "",
     agentPath: "PATH=x", LLM_KEY_ENV: "K", nativeTheme: { shouldUseDarkColors: false }, t: (key: string) => key,
     tmuxCommand: (_name: string, _cwd: string, command: string) => `tmux new ${command}`, tmuxSessionName: (s: string) => s, tmuxScope: (s: string) => s,
     process: { platform: "win32" }, homedir: () => "C:/u",
@@ -182,6 +183,12 @@ test("every Claude session is told to wrap wide code, on this PC and another, in
     assert.ok(!parts.launchLine({ ...ssh, agent: "codex" }, "pc::r", "/w", false, false, false, false, undefined).includes("HORIZONTAL"));
   }
   assert.equal(parts.sessionEnvFor({ id: "pc", kind: "local", agent: "claude" }, "pc::r").CLAUDE_CODE_HORIZONTAL_SCROLL, "0");
+  // With another account to move to, Claude's own question on going on there would hold the session up.
+  const dialog = (node: object) => parts.sessionEnvFor(node, "pc::r").CLAUDE_CODE_DISABLE_ACCOUNT_DIALOG;
+  assert.equal(dialog({ id: "pc", kind: "local", agent: "claude" }), undefined);
+  order.push("two");
+  assert.equal(dialog({ id: "pc", kind: "local", agent: "claude" }), "1");
+  assert.equal(dialog({ id: "pc", kind: "local", agent: "codex" }), undefined);
 });
 
 // A bot's AI compacts early (botCompactEnv, botCompactFlag); a person's session is launched as before.

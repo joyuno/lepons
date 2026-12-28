@@ -6,7 +6,7 @@ import { test } from "node:test";
 import { scratchDir } from "../scratch-dir.ts";
 import { latestCodexRollout } from "./codex.ts";
 import { latestTranscriptTail, projectSlug } from "./transcript.ts";
-import { readTurn, turnEnd } from "./turn.ts";
+import { readTurn, turnCut, turnEnd } from "./turn.ts";
 
 // Fixtures in the shapes real records have, fields and order as counted across
 // local Claude Code 2.1.287-2.1.317 and Codex 0.162-0.166 records; the words are made up.
@@ -161,4 +161,24 @@ test("the Codex tail comes through the same lookup the board uses", async () => 
   const rollout = jsonl({ timestamp: stamp(), type: "session_meta", payload: { id: "i", cwd: "/repo" } }, started, complete({ last_agent_message: "Done." }));
   writeFileSync(join(dir, "rollout-a.jsonl"), rollout);
   assert.equal(turnEnd("codex", (await latestCodexRollout("/repo", home))!, NOW, 60_000), "finished");
+});
+
+test("a turn cut off by the limit is to be carried on; one that ended, or that the operator stopped, is not", () => {
+  const cut = (...rows: object[]) => turnCut("claude", jsonl(...rows));
+  const limit = claudeRow("assistant", { model: "<synthetic>", role: "assistant", content: [{ type: "text", text: "You've hit your limit" }], stop_reason: "stop_sequence" }, { isApiErrorMessage: true, error: "rate_limit" });
+  const done = assistant("end_turn", [{ type: "text", text: "All done." }]);
+  assert.equal(cut(user("do it"), assistant("tool_use", [toolUse("a", "Bash")]), user([toolResult("a")]), limit, ...bookkeeping), true, "the limit's error in the middle");
+  assert.equal(cut(user("do it"), limit), true, "at the first word");
+  assert.equal(cut(user("do it"), assistant("tool_use", [toolUse("a", "Bash")]), user([toolResult("a")])), true, "a result nobody read");
+  assert.equal(cut(user("do it")), true, "a prompt with no answer");
+  assert.equal(cut(user("do it"), done, ...bookkeeping), false, "it had finished");
+  assert.equal(cut(user("do it"), limit, user("carry on"), done), false, "carried on since, and finished");
+  assert.equal(cut(user("do it"), user([{ type: "text", text: "[Request interrupted by user]" }])), false, "stopped by the operator");
+  assert.equal(cut(user("do it"), done, user("<command-name>/compact</command-name>")), false, "one of the CLI's own commands");
+  assert.equal(turnCut("claude", ""), undefined, "nothing read");
+  const codex = (type: string, extra: object = {}) => ({ timestamp: stamp(), type: "event_msg", payload: { type, ...extra } });
+  assert.equal(turnCut("codex", jsonl(codex("task_started"), codex("task_complete", { error: { message: "limit" } }))), true);
+  assert.equal(turnCut("codex", jsonl(codex("task_started"))), true);
+  assert.equal(turnCut("codex", jsonl(codex("task_started"), codex("task_complete", { last_agent_message: "Done." }))), false);
+  assert.equal(turnCut("codex", jsonl(codex("task_started"), codex("turn_aborted"))), false);
 });

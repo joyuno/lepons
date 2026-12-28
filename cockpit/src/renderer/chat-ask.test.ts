@@ -622,6 +622,85 @@ test("the folder trust card asks the screen's question, not the link under it", 
   assert.deepEqual(card.options.map((option) => option.label), ["No, exit", "Yes, I trust this folder"]);
 });
 
+test("a first run's dialogs say what they are about: which folder, which server, what is warned of", () => {
+  const trust = cardOf(captured("claude-358-trust.txt"))!;
+  assert.equal(trust.question, "Trust this repository and your home folder?");
+  assert.deepEqual(trust.lines, ["C:/work/shop", "Opened from C:\\work\\shop\\api", "Files here can run code without asking."]);
+  assert.deepEqual(trust.options.map((option) => [option.label, option.keys]), [["No, exit", ["enter"]], ["Yes, I trust this repository and my home folder", ["down", "enter"]]]);
+  assert.deepEqual(cardOf(captured("claude-358-trust-narrow.txt"))!.lines?.at(1), "Opened from C:\\work\\shop\\packages\\services\\src\\apis\\orders\\internal", "a path the pane wrapped is whole again");
+  const bypass = cardOf(captured("claude-358-bypass.txt"))!;
+  assert.equal(bypass.question, "WARNING: Claude Code running in Bypass Permissions mode", "not the link under it");
+  assert.equal(bypass.lines?.[0], "In Bypass Permissions mode, Claude Code will not ask for your approval before running potentially dangerous commands.");
+  assert.equal(cardOf(captured("claude-358-mcp-new.txt"))!.question, "New MCP server found in this project: x");
+});
+
+test("in a narrow or short pane a dialog's choices are the same ones: a wrapped label's second line is no choice", () => {
+  const trust = ["No, exit", "Yes, I trust this repository and my home folder"];
+  for (const name of ["claude-358-trust-45.txt", "claude-358-trust-short.txt"]) {
+    const card = cardOf(captured(name))!;
+    assert.equal(card.question, "Trust this repository and your home folder?", name);
+    assert.deepEqual(card.options.map((option) => option.label), trust, name);
+    assert.deepEqual(card.options[1]!.keys, ["down", "enter"], name);
+  }
+  assert.deepEqual(cardOf(captured("claude-358-trust-45.txt"))!.lines?.at(1), "Opened from C:\\Users\\kim\\projects\\webshop\\apis\\orders\\internal");
+  assert.deepEqual(cardOf(captured("claude-358-trust-short.txt"))!.lines?.slice(0, 2), ["C:/work/shop", "Opened from C:\\Us… [+49 chars] …pp\\wd"]);
+  const servers = ["Use this MCP server", "Use this and all future MCP servers in this project", "Continue without using this MCP server"];
+  for (const name of ["claude-358-mcp-new.txt", "claude-358-mcp-narrow.txt", "claude-358-mcp-short.txt"]) {
+    const card = cardOf(captured(name))!;
+    assert.equal(card.question, "New MCP server found in this project: x", name);
+    assert.deepEqual(card.options.map((option) => option.label), servers, name);
+  }
+  const theme = cardOf(captured("claude-358-theme-short.txt"))!;
+  assert.deepEqual([theme.options.map((option) => option.label), theme.lines], [["Auto (match terminal)", "Dark mode", "Light mode"], ["↓ 4 more"]]);
+});
+
+test("the new MCP server question has its three choices in a pane of any width, and none made up once its rule scrolled off", () => {
+  const servers = ["Use this MCP server", "Use this and all future MCP servers in this project", "Continue without using this MCP server"];
+  // As Claude 2.1.358 draws it (claude-358-mcp-new, -narrow): two columns kept free on the right.
+  const wrapped = (text: string, indent: number, width: number): string[] => {
+    const lines = [""];
+    for (const word of text.split(" ")) {
+      const at = lines.length - 1;
+      if (lines[at] !== "" && indent + lines[at]!.length + 1 + word.length > width - 2) lines.push(word);
+      else lines[at] = lines[at] === "" ? word : `${lines[at]} ${word}`;
+    }
+    return lines;
+  };
+  const drawn = (width: number, on: number) => [
+    "─".repeat(width), ...wrapped("New MCP server found in this project: x", 2, width).map((line) => `  ${line}`), "",
+    ...wrapped("MCP servers may execute code or access system resources. All tool calls require approval. Learn more in the MCP documentation.", 2, width).map((line) => `  ${line}`), "",
+    ...servers.flatMap((server, i) => wrapped(server, 4, width).map((line, row) => `${i === on && row === 0 ? "  ❯ " : "    "}${line}`)), "",
+    "  enter to confirm · esc to reject",
+  ];
+  assert.deepEqual(drawn(42, 2).filter(Boolean), captured("claude-358-mcp-narrow.txt").filter(Boolean), "the drawing is Claude's");
+  for (let width = 38; width <= 130; width++) {
+    for (const on of [0, 1, 2]) {
+      const card = cardOf(drawn(width, on))!;
+      assert.deepEqual(card.options.map((option) => option.label), servers, `${width}, on ${on}`);
+      assert.deepEqual(card.options.map((option) => option.keys!.length - 1), [0, 1, 2].map((i) => Math.abs(i - on)), `${width}, on ${on}`);
+      const short = cardOf(drawn(width, on).slice(-7 - Math.floor(width / 20)))!;
+      for (const { label } of short.kind === "raw" ? [] : short.options) assert.ok(servers.includes(label), `${width}, short: ${label}`);
+    }
+  }
+});
+
+test("Claude's first question, its theme, is a card of its choices, not of the sample under them", () => {
+  const card = cardOf(captured("claude-358-theme.txt"))!;
+  assert.equal(card.kind, "more");
+  assert.match(card.question ?? "", /^Choose the text style/);
+  assert.deepEqual(card.options.map((option) => option.label), ["Auto (match terminal)", "Dark mode", "Light mode", "Dark mode (colorblind-friendly)",
+    "Light mode (colorblind-friendly)", "Dark mode (ANSI colors only)", "Light mode (ANSI colors only)"]);
+  assert.deepEqual(card.options[2]!.keys, ["down", "down", "enter"]);
+});
+
+test("a CLI waiting on a sign-in is a card of its screen; the same words in an answer over a prompt are not", () => {
+  const grok = cardOf(captured("grok-sign-in.txt"))!;
+  assert.equal(grok.kind, "raw");
+  assert.ok(grok.lines?.includes("ABCD-EFGH"), "the code, though set apart by blank lines");
+  assert.deepEqual(cardOf(captured("cursor-log-in.txt"))!.lines?.at(-1), "Press any key to log in...");
+  assert.equal(cardOf(["● Press any key to start the game.", "", "─".repeat(40), "❯ ", "─".repeat(40), "  ? for shortcuts"]), undefined);
+});
+
 test("a picker's row is reached by arrows, each one seen to move the cursor, then Enter on it", async () => {
   const s = { cursor: 0, done: undefined as number | undefined };
   const names = ["Dark", "Light", "Dark (colour-blind)", "Light (colour-blind)", "Dark (ANSI)", "Light (ANSI)", "Auto"];

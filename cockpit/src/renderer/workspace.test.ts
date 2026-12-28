@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 
 import { MAX_PANES, MAX_TABS } from "./pane-size.ts";
 import { layoutOf, readLayout, restorable } from "./restore.ts";
-import { homeTerminal, projectZone, shownKey, shownWeb, Workspace, type Landing, type PaneNode, type PaneTab, type ProjectZone, type Side } from "./workspace.ts";
+import { homeTerminal, projectZone, savable, shownKey, shownWeb, Workspace, type Landing, type PaneNode, type PaneTab, type ProjectZone, type Side } from "./workspace.ts";
 
 const session = (key: string): PaneTab => ({ kind: "session", key });
 const fileTab = (path: string, nodeId = "pc"): PaneTab => ({ kind: "file", file: { nodeId, path, name: path } });
@@ -478,7 +478,7 @@ test("move then restore brings the new arrangement back", () => {
   const before = shape(ws.tree);
   assert.deepEqual(before, [c, [b, a]]);
 
-  const saved = readLayout(JSON.stringify(layoutOf(ws.tree, {})), () => "");
+  const saved = readLayout(JSON.stringify(layoutOf(savable(ws.tree), {})), () => "");
   assert.ok(saved);
   const back = restorable(saved, () => true, () => true);
   const next = new Workspace();
@@ -757,7 +757,7 @@ test("a lone pane never picked is no grid", () => {
 test("a picked 1×1's mark comes back with a restore and the saved layout", () => {
   const { ws } = sideBySide("a");
   assert.ok(ws.applyGrid(1, 1));
-  const read = readLayout(JSON.stringify(layoutOf(ws.tree, {})), () => "pc")!;
+  const read = readLayout(JSON.stringify(layoutOf(savable(ws.tree), {})), () => "pc")!;
   const plan = restorable(read, () => true, () => true);
   const reloaded = new Workspace();
   reloaded.restore(plan.tree as PaneNode);
@@ -772,7 +772,7 @@ test("the grid mark stays with dragged sizes, a restore and the saved layout; a 
   const again = new Workspace();
   again.restore(ws.tree);
   assert.ok(again.isGrid());
-  const read = readLayout(JSON.stringify(layoutOf(ws.tree, {})), () => "pc")!;
+  const read = readLayout(JSON.stringify(layoutOf(savable(ws.tree), {})), () => "pc")!;
   const reloaded = new Workspace();
   reloaded.restore(read.tree as PaneNode);
   assert.ok(reloaded.isGrid());
@@ -790,4 +790,35 @@ test("an irregular layout closes a pane as before", () => {
   assert.ok(ws.emptied(ws.leaf("c")!));
   ws.closePane("c");
   assert.deepEqual(shape(ws.tree), ["a", "b"]);
+});
+
+test("a timelapse tab comes in behind the session's: the shown tab and the focus stay, one a folder", () => {
+  const { ws, ids } = sideBySide("a", "b");
+  const leaf = ws.leaf(ids[1]!)!;
+  ws.addTab(leaf, "b", fileTab("/x"));
+  ws.focus(ids[0]!);
+  const lapse: PaneTab = { kind: "lapse", lapse: { nodeId: "pc", repoId: "b" } };
+  assert.ok(ws.addBehind("b", lapse));
+  assert.deepEqual(leaf.tabs.map((tab) => tab.kind), ["session", "lapse", "file"]);
+  assert.equal(leaf.tabs[leaf.active]!.kind, "file", "the file in front stays in front");
+  assert.equal(ws.focused, ids[0]);
+  assert.ok(ws.placeTab("b", { kind: "lapse", lapse: { nodeId: "pc", repoId: "b" } }, noSplit), "asked for again, the open one is shown");
+  assert.equal(leaf.tabs.length, 3);
+  assert.equal(leaf.tabs[leaf.active], lapse);
+  assert.equal(ws.addBehind("nobody", lapse), false, "a session with no tab gets none");
+  while (leaf.tabs.length < MAX_TABS) ws.addTab(leaf, "b", fileTab(`/${leaf.tabs.length}`));
+  assert.equal(ws.addBehind("b", { kind: "lapse", lapse: { nodeId: "pc", repoId: "c" } }), false, "nor does a full pane");
+});
+
+test("a timelapse tab is not saved, and the tab that was in front still is", () => {
+  const { ws, ids } = sideBySide("a");
+  const leaf = ws.leaf(ids[0]!)!;
+  ws.addBehind("a", { kind: "lapse", lapse: { nodeId: "pc", repoId: "a" } });
+  ws.addTab(leaf, "a", fileTab("/x"));
+  const read = (tree: PaneNode) => layoutOf(savable(tree), {}).tree as { tabs: Array<{ kind: string }>; active: number; project: string | null };
+  assert.deepEqual([read(ws.tree).tabs.map((tab) => tab.kind), read(ws.tree).active], [["session", "file"], 1]);
+  ws.showTab(leaf, 1);
+  assert.equal(read(ws.tree).active, 1, "the lapse itself in front: the one after it");
+  const alone: PaneNode = { kind: "leaf", id: "p", project: "a", tabs: [{ kind: "lapse", lapse: { nodeId: "pc", repoId: "a" } }], active: 0 };
+  assert.deepEqual([read(alone).tabs, read(alone).active, read(alone).project], [[], 0, null]);
 });

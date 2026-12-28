@@ -7,8 +7,9 @@
  */
 import type { EditorView } from "@codemirror/view";
 import { gridOf, gridTree } from "./grid.ts";
+import type { LapseView } from "./lapse-view.ts";
 import { MAX_TABS } from "./pane-size.ts";
-import { highestPaneId } from "./restore.ts";
+import { highestPaneId, type SavedPane } from "./restore.ts";
 import { place, type LeafView, type Zone } from "./tabs.ts";
 
 export type Direction = "row" | "column";
@@ -30,8 +31,10 @@ export interface PaneChanges { nodeId: string; repoId: string; overlay?: HTMLEle
 /** A web page in a tab. `nodeId` (whose network it browses) never changes; `title` and `overlay` are runtime only, never saved. */
 /** `file`: the path on `nodeId` a file's web tab shows; its `lepons-file:` address is asked for again after a restart. */
 export interface PaneWeb { nodeId: string; url: string; file?: string; title?: string; overlay?: HTMLElement }
+/** What a folder's AI did, one tab a folder (lapse-view.ts); never saved. `fresh`: it came by itself and was not looked at yet. */
+export interface PaneLapse { nodeId: string; repoId: string; fresh?: boolean; overlay?: HTMLElement; view?: LapseView }
 export type PaneTab = { kind: "session"; key: string } | { kind: "file"; file: PaneFile } | { kind: "changes"; changes: PaneChanges }
-  | { kind: "web"; web: PaneWeb };
+  | { kind: "web"; web: PaneWeb } | { kind: "lapse"; lapse: PaneLapse };
 /** One project's pane: `project` is null exactly when it has no tabs. `grid`: the root of a picked 1×1 grid (see PaneSplit). */
 export type PaneLeaf = { kind: "leaf"; id: string; project: string | null; tabs: PaneTab[]; active: number; grid?: true };
 /** `grid`: on the root applyGrid built, so only a grid the operator picked is one (see isGrid); saved with the tree. */
@@ -59,6 +62,7 @@ const sameTab = (a: PaneTab, b: PaneTab) =>
   a.kind === "session" ? b.kind === "session" && b.key === a.key
     : a.kind === "file" ? b.kind === "file" && b.file.nodeId === a.file.nodeId && b.file.path === a.file.path
     : a.kind === "changes" ? b.kind === "changes" && b.changes.nodeId === a.changes.nodeId && b.changes.repoId === a.changes.repoId
+    : a.kind === "lapse" ? b.kind === "lapse" && b.lapse.nodeId === a.lapse.nodeId && b.lapse.repoId === a.lapse.repoId
     // Two tabs may show the same address; only the tab itself is the same tab.
     : b.kind === "web" && b.web === a.web;
 
@@ -84,6 +88,14 @@ export function projectZone(rect: { left: number; top: number; width: number; he
  */
 export function homeTerminal(tab: PaneTab, isNode: (id: string) => boolean): string | undefined {
   return tab.kind === "session" && isNode(tab.key) ? tab.key : undefined;
+}
+
+/** The tree as it is saved: without timelapse tabs, whose work is read again when asked for. A pane that held only one is empty. */
+export function savable(node: PaneNode): SavedPane {
+  if (node.kind === "split") return { ...node, children: node.children.map(savable) };
+  const tabs = node.tabs.filter((tab) => tab.kind !== "lapse");
+  const before = node.tabs.slice(0, node.active).filter((tab) => tab.kind !== "lapse").length;
+  return { ...node, tabs, active: Math.max(0, Math.min(before, tabs.length - 1)), project: tabs.length > 0 ? node.project : null };
 }
 
 export class Workspace {
@@ -115,9 +127,23 @@ export class Workspace {
   changes(): PaneChanges[] {
     return this.leaves().flatMap((leaf) => leaf.tabs.flatMap((tab) => (tab.kind === "changes" ? [tab.changes] : [])));
   }
-  /** The pane a file's or changes tab is in now; undefined once it is closed. */
-  ownerOf(item: PaneFile | PaneChanges): PaneLeaf | undefined {
-    return this.leaves().find((leaf) => leaf.tabs.some((tab) => (tab.kind === "file" && tab.file === item) || (tab.kind === "changes" && tab.changes === item)));
+  /** Every folder's timelapse tab, shown or not. */
+  lapses(): PaneLapse[] {
+    return this.leaves().flatMap((leaf) => leaf.tabs.flatMap((tab) => (tab.kind === "lapse" ? [tab.lapse] : [])));
+  }
+  /** Puts a tab right after a session's in its pane, the tab shown and the focus left as they are. False: that session has no tab, or its pane no room. */
+  addBehind(key: string, tab: PaneTab): boolean {
+    const leaf = this.leaves().find((each) => each.tabs.some((other) => other.kind === "session" && other.key === key));
+    if (!leaf || leaf.tabs.length >= MAX_TABS) return false;
+    const at = leaf.tabs.findIndex((other) => other.kind === "session" && other.key === key) + 1;
+    leaf.tabs.splice(at, 0, tab);
+    if (leaf.active >= at) leaf.active++;
+    return true;
+  }
+  /** The pane a file's, changes or timelapse tab is in now; undefined once it is closed. */
+  ownerOf(item: PaneFile | PaneChanges | PaneLapse): PaneLeaf | undefined {
+    return this.leaves().find((leaf) => leaf.tabs.some((tab) => (tab.kind === "file" && tab.file === item) || (tab.kind === "changes" && tab.changes === item)
+      || (tab.kind === "lapse" && tab.lapse === item)));
   }
   /** Every web tab, shown or not. */
   webs(): PaneWeb[] {
@@ -425,7 +451,7 @@ export class Workspace {
   /** Takes over a saved tree; new panes never reuse its ids. */
   restore(tree: PaneNode): void {
     this.tree = tree;
-    this.lastId = highestPaneId(tree);
+    this.lastId = highestPaneId(savable(tree));
     this.focused = this.leaves()[0]!.id;
     this.settleZoom();
   }

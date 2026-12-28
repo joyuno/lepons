@@ -139,7 +139,7 @@ import {
   type ScheduleList,
   type ScheduleRow,
   type AgentAccount,
-  type PastConversation,
+  type PastConversation, type PastFound, type FileUndoResult,
   type Handoff,
   botOfKey,
   projectOf,
@@ -177,7 +177,7 @@ import { readLidAwake, setLidAwake } from "./lid-awake.ts";
 import { LLM_KEY_ENV, validModel } from "../agent/local-llm.ts";
 import { afterDraftMark, badgeCount, cleanDraft, commitChanges, createBranch, deleteBranch, discardFile, DRAFT_MARK, draftInput, draftLine, draftPrompt, draftSet, fetchOnce, LIST_CAP, localRead, PANEL_FLAGS, pullChanges, pushChanges, readAsGit, readAuthor, readBranches, readChanges, readWorktrees, remoteRead, setAuthor, switchBranch, type GitRead } from "./git-panel.ts";
 import { addWorktree, goneWorktrees, localHost, mergeWorktree, movedTranscript, pendingWork, remoteHost, removeWorktree, startRepo, within, type WorktreeHost } from "./worktree.ts";
-import { codexModelList, codexRecordFromDb, earlierOnly, endedBy, parseCodexRollout, recentEvents, remoteCodexRecord, rolloutId } from "../workflow/codex.ts";
+import { codexModelList, codexRecordFromDb, earlierOnly, endedBy, fileTail, parseCodexRollout, recentEvents, remoteCodexRecord, rolloutId } from "../workflow/codex.ts";
 import { answerOfRun, recordsBefore } from "./bot-answer.ts";
 import { BotCollab, findHelper, helperInput } from "./bot-collab.ts";
 import { LOOK_TEXT, withoutAiNotes } from "../agent/bot-collab.ts";
@@ -187,7 +187,10 @@ import { firstChatPrompt, TEMPLATES } from "../agent/bot-templates.ts";
 import { parseOpencodeExport } from "../workflow/opencode.ts";
 import { handoffFile, handoffPrompt, handoffSource, keepLeft, openedStamp } from "../workflow/handoff.ts";
 import { accountAfterLogin, ACCOUNT_TAG_ENV, API_KEY_ENV, clearEnvKeys, withApiKeyHelper, CONFIG_ENV, DEFAULT_LOGIN, accountsToSkip, firstReady, HOME_DIR, startAccount, accountTopPlan, pinRead, pinStored, pinnedStart, isAccountAgent, isLoginAccount, lastLogin, LOGIN_AGENTS, TOKEN_ENV, limitUntil, loginDir, loginEmail, loginEmailScript, loginDirScript, nextAccount, SHARED_DIRS, SHARED_FILES, SIGN_IN_RETRY_MS, spentNow, type AccountAgent } from "../agent/claude-accounts.ts";
-import { readTurn } from "../workflow/turn.ts";
+import { readTurn, turnCut } from "../workflow/turn.ts";
+import { lapseDiff, lapseShot, readTimelapse, type LapseSource } from "./timelapse.ts";
+import type { LapseDiff, TimelapseResult } from "../shared/timelapse.ts";
+import { copyFileHistory, lastUndo, redoFiles, undoFiles } from "./file-undo.ts";
 import { isTerminalReport, type TurnEnd } from "../shared/status.ts";
 import { dropFolder } from "../shared/term-paths.ts";
 import { accountOfUsageFile, agySettingsFile, agyStatusLineWith, agyUsageFile, asStatusLineInput, claudeAskHookSettings, claudeStatusLineSettings, botEnvOf, claudeUsageFile, contextFileOf, contextUsedIn, HOOK_CURL_FILE, hookCurlConfig, localUsage, movedReadings, newerReading, newestUsage, parseUsageCommand, UsageGate, OWN_SETTINGS, ownStatusLine, readRemoteUsage, remoteStatusLineFile, remoteUsageScript, splitRemoteUsage, statusLineIn, statusLineSettings, type StatusLine, type Usage } from "../agent/usage.ts";
@@ -761,7 +764,10 @@ const machineOf = (node: NodeConfig): Machine =>
 function sessionEnvFor(node: NodeConfig, scope?: string): Record<string, string> {
   // On another PC a sign-in page would open in a browser there, not the
   // operator's; remoteEnv makes the agent print the address instead.
-  const remote = { ...agentSpec(node.agent).env, ...(node.kind === "ssh" ? agentSpec(node.agent).remoteEnv : undefined), ...(scope !== undefined ? { [SESSION_VARIABLE]: sessionHeaderValue(scope) } : {}) };
+  const remote: Record<string, string> = { ...agentSpec(node.agent).env, ...(node.kind === "ssh" ? agentSpec(node.agent).remoteEnv : undefined), ...(scope !== undefined ? { [SESSION_VARIABLE]: sessionHeaderValue(scope) } : {}) };
+  // A conversation Lepons moved to another account stops at Claude's "This session belongs to another account" at its
+  // next message (2.1.339+), and again at each start after it. With accounts set up here the order says who goes on.
+  if (node.agent === "claude" && (llmHost?.accounts("claude").order.length ?? 0) > 1) remote["CLAUDE_CODE_DISABLE_ACCOUNT_DIALOG"] = "1";
   const share = shares.get(node.id);
   // Another PC's line shows in its process list: the token goes there by a file of this account's only (shareTokenRead).
   if (!share || node.kind === "ssh") return remote;
@@ -3548,6 +3554,23 @@ app.whenReady().then(() => {
     return readTurn(own, format, workedMs);
   });
 
+  // Asked before a limit's move to another account: only work cut off is told to go on there.
+  ipcMain.handle(channels.turnCut, async (_event, nodeId: string, repoId: string): Promise<boolean | undefined> => {
+    const node = requireNode(nodeId);
+    const repo = node.repos.find((candidate) => candidate.id === repoId);
+    const executor = sessionExecutor.get(sessionKey(nodeId, repoId)) ?? node.agent;
+    const can = executor === "shell" ? undefined : agentSpec(executor).can;
+    const format = can?.status === "record" ? can.transcript : null;
+    if (!repo || format === null) return undefined;
+    // This session's own record: another Claude in the folder may have written since.
+    const reported = sessionRecords.get(sessionKey(nodeId, repoId))?.path;
+    const own = reported !== undefined && recordFits(format, reported) ? reported : undefined;
+    // Longer than that is a PC that cannot say: the move does not wait for it.
+    const late = new Promise<undefined>((resolve) => setTimeout(() => resolve(undefined), 5000).unref());
+    const record = await Promise.race([machineOf(node).recordTail(format, repo.path, undefined, own).catch(() => undefined), late]);
+    return record && turnCut(format, record.tail);
+  });
+
   // The session dialog's list of past conversations (spec C-5), newest first.
   ipcMain.handle(channels.pastConversations, async (_event, nodeId: string, repoId: string): Promise<PastConversation[] | null> => {
     const node = requireNode(nodeId);
@@ -3555,6 +3578,19 @@ app.whenReady().then(() => {
     if (!repo) return [];
     return machineOf(node).past(repo.path, repo.label);
   });
+  // The search window's look through what was said: one search over all its folders, a newer one stopping the last.
+  let pastSearch: { run: number; stop: AbortController } | undefined;
+  ipcMain.handle(channels.searchPast, async (_event, nodeId: string, repoId: string, query: string, run: number): Promise<PastFound[] | null> => {
+    const node = requireNode(nodeId);
+    const repo = node.repos.find((candidate) => candidate.id === repoId);
+    if (!repo) return [];
+    if (pastSearch?.run !== run) {
+      pastSearch?.stop.abort();
+      pastSearch = { run, stop: new AbortController() };
+    }
+    return machineOf(node).searchPast(repo.path, repo.label, query, pastSearch.stop.signal);
+  });
+  ipcMain.on(channels.searchPastStop, () => pastSearch?.stop.abort());
 
   // Watching starts only while the workflow view is open (renderer drives
   // this from setWorkflowWatching) and stops the moment it closes -- a view
@@ -4364,7 +4400,7 @@ app.whenReady().then(() => {
       : [];
     const groups: MenuItemConstructorOptions[][] = [
       root && !root.worktree ? [{ label: t("worktree.add"), click: rail("worktree") }, { label: t("compare.menu"), click: rail("compare") }] : [],
-      root ? [{ label: t("rail.openTerminal"), click: rail("terminal") }, { label: t("changes.tab"), click: rail("changes") }] : [],
+      root ? [{ label: t("rail.openTerminal"), click: rail("terminal") }, { label: t("changes.tab"), click: rail("changes") }, { label: t("lapse.tab"), click: rail("lapse") }] : [],
       isDirectory
         ? [{ label: t("files.newFile"), click: send("newFile") }, { label: t("files.newFolder"), click: send("newFolder") }, ...reveal]
         : [
@@ -4726,7 +4762,28 @@ app.whenReady().then(() => {
       return undefined;
     }
     const written = await machine.create(`${folder[1]}${id}.jsonl`, copy).catch(() => undefined);
-    return written?.ok ? id : undefined;
+    if (!written?.ok) return undefined;
+    // Claude's copies of files go by the conversation's id: without them the copy could undo nothing later.
+    await copyFileHistory(machine, folder[0], id).catch(() => false);
+    return id;
+  });
+
+  // The rewind window's "files too": what the AI changed since that message put back, and taken back again.
+  const undoStore = join(app.getPath("userData"), "file-undo");
+  const undoPlace = (nodeId: string, repoId: string) => {
+    const node = nodes.list().find((candidate) => candidate.id === nodeId);
+    const repo = repoOf(node, repoId);
+    return node && repo ? { machine: machineOf(node), key: sessionKey(nodeId, repoId, false), folder: repo.path } : undefined;
+  };
+  ipcMain.handle(channels.undoFiles, async (_event, nodeId: string, repoId: string, recordPath: unknown, userUuid: unknown): Promise<FileUndoResult> => {
+    const at = undoPlace(nodeId, repoId);
+    if (!at || typeof recordPath !== "string" || typeof userUuid !== "string" || recordPath !== sessionRecords.get(at.key)?.path) return { ok: false, reason: "failed" };
+    return undoFiles(at.machine, undoStore, { ...at, recordPath, userUuid });
+  });
+  ipcMain.handle(channels.lastUndo, (_event, nodeId: string, repoId: string) => lastUndo(undoStore, sessionKey(nodeId, repoId, false)));
+  ipcMain.handle(channels.redoFiles, async (_event, nodeId: string, repoId: string, id: unknown): Promise<FileUndoResult> => {
+    const at = undoPlace(nodeId, repoId);
+    return at && typeof id === "string" ? redoFiles(at.machine, undoStore, { ...at, id }) : { ok: false, reason: "failed" };
   });
 
   /**
@@ -5691,6 +5748,57 @@ app.whenReady().then(() => {
     try { return await work(); } catch { return fallback; }
   };
   const unreached = { ok: false, reason: "unreachable" } as const;
+
+  /** Where a folder's timelapse is read from: its own session's record, as readWorkflow picks it, and its git. */
+  const lapseSource = async (node: NodeConfig, repo: RepoConfig, work: { since?: number; working: boolean }): Promise<LapseSource | undefined> => {
+    const key = sessionKey(node.id, repo.id);
+    const agent = sessionExecutor.get(key) ?? node.agent;
+    // A plain terminal: no AI's work to tell of.
+    if (agent === "shell") return undefined;
+    const format = agentSpec(agent).can.transcript;
+    const machine = machineOf(node);
+    const local = node.kind === "local";
+    const owner = ownerOf(node.id, repo.id, undefined);
+    const reported = sessionRecords.get(key)?.path;
+    const own = reported !== undefined && format !== null && recordFits(format, reported) ? reported : undefined;
+    const run = local ? undefined : async (script: string) => (await sharedRun.run(node.id, sshOptions(node), script)) ?? runRemote(sshOptions(node), script);
+    const path = own ?? (local && format === "claude" ? (await machine.recordStamp("claude", repo.path, owner))?.split("\0")[0] : undefined);
+    const tail = async (bytes: number) => {
+      const text = path === undefined ? undefined : run ? await run(`tail -c ${bytes} ${posixQuote(path)}`) : await fileTail(path, bytes);
+      return text === undefined ? undefined : { text, whole: Buffer.byteLength(text) < bytes };
+    };
+    const codex = async (bytes: number) => {
+      const rollout = await machine.record("codex", repo.path, owner, own);
+      if (!rollout) return undefined;
+      const fromDb = run ? await remoteCodexRecord(rollout, `${node.id}::${repo.path}`, run) : await codexRecordFromDb(rollout);
+      if (fromDb === "no_reader") return undefined;
+      return fromDb ? { text: fromDb, whole: true } : (await tail(bytes)) ?? { text: rollout, whole: false };
+    };
+    const record = format === "codex" ? codex : format !== "claude" ? undefined
+      : local ? tail : (bytes: number) => machine.claudeRecord(repo.path, bytes, owner, own);
+    return {
+      place: `${node.id}::${repo.id}`, agent, folder: repo.path, read: gitReader(node, true), file: machine.read,
+      ...(run ? { run } : {}), ...(record ? { record } : {}), ...(path === undefined ? {} : { path }),
+      ...(work.since === undefined ? {} : { from: work.since }), ...(work.working ? { now: Date.now() } : {}),
+    };
+  };
+  ipcMain.handle(channels.timelapse, async (_event, nodeId: unknown, repoId: unknown, work: { since?: number; working: boolean }): Promise<TimelapseResult> => {
+    const found = gitFolder(nodeId, repoId);
+    if (!found) return { ok: false, reason: "none" };
+    return unthrown(() => holdingGitPool(async (): Promise<TimelapseResult> => {
+      const source = await lapseSource(found.node, found.repo, work);
+      return source ? readTimelapse(source) : { ok: false, reason: "none" };
+    }), unreached);
+  });
+  ipcMain.handle(channels.timelapseDiff, async (_event, nodeId: unknown, repoId: unknown, path: unknown): Promise<LapseDiff> => {
+    const found = gitFolder(nodeId, repoId);
+    if (!found || typeof path !== "string") return noFolder;
+    return unthrown(() => holdingGitPool(() => lapseDiff(`${found.node.id}::${found.repo.id}`, path, gitReader(found.node, true))), noFolder);
+  });
+  ipcMain.handle(channels.timelapseShot, (_event, nodeId: unknown, repoId: unknown, id: unknown): Promise<string | undefined> | undefined => {
+    const found = gitFolder(nodeId, repoId);
+    return found && typeof id === "string" ? lapseShot(`${found.node.id}::${found.repo.id}`, id) : undefined;
+  });
 
   ipcMain.handle(channels.gitChanges, async (_event, nodeId: unknown, repoId: unknown, dial: unknown): Promise<GitChanges> => {
     const found = gitFolder(nodeId, repoId);
@@ -6897,6 +7005,7 @@ app.whenReady().then(() => {
         ...(typeof more?.unpin === "string" ? [{ type: "separator" as const }, { label: more.unpin, click: send("unpin") }] : []),
       ] }] : []),
       ...(more?.terminal === true ? [{ label: t("rail.openTerminal"), click: send("terminal") }] : []),
+      ...(more?.lapse === true ? [{ label: t("lapse.tab"), click: send("lapse") }] : []),
       ...(more?.zoom === "zoom" || more?.zoom === "unzoom" ? [{ label: t(more.zoom === "zoom" ? "pane.zoom" : "pane.unzoom"), click: send("zoom") }] : []),
       ...(more?.worktree === true ? [{ label: t("worktree.add"), click: send("worktree") }] : []),
     ];

@@ -162,17 +162,60 @@ function opencodePermission(rows: ReadonlyArray<{ text: string }>): { options: M
 /** "❯ No, exit": the cursor's row of an unnumbered picker. */
 const cursorRow = /^[❯>]\s+(\S.*)$/;
 
+/** What Claude keeps on a short pane's last row while it asks about a folder (2.1.358): under the key hints, part of no menu. */
+export const trustBar = /^Trusting: \S/;
+
+/**
+ * An unnumbered picker's rows with each label a narrow pane wrapped made one again: its second line starts in the
+ * labels' column, as another option would ("Yes, I trust this repository and my home" / "folder"). One it is when its
+ * first word had no room on the row over it -- `screen`'s width by the rule the dialog opens with, of which some keep
+ * two columns free -- and it does not start as an option does, with a capital (all capitals is a name inside one:
+ * "MCP"). Undefined when a short pane has the rule scrolled off and a row may be such a second line: a choice that is
+ * none would send the arrows to the wrong one.
+ */
+export function unwrapRows<Row extends { text: string; indent: number }>(block: readonly Row[], screen: ReadonlyArray<{ text: string; indent: number }>, start: number): Row[] | undefined {
+  const drawn = ruleOver(screen, start);
+  // The pane is at least as wide as its longest row.
+  const width = drawn ?? Math.max(...screen.map(({ text, indent }) => indent + text.length));
+  const whole: Row[] = [];
+  let ends = 0;
+  for (const row of block) {
+    const over = whole.at(-1);
+    if (over && ends + 1 + row.text.split(" ")[0]!.length >= width - 1 && /^(?:[a-z(]|[A-Z]{2,}\b)/.test(row.text)) {
+      if (drawn === undefined) return undefined;
+      whole[whole.length - 1] = { ...over, text: `${over.text} ${row.text}` };
+    } else whole.push(row);
+    ends = row.indent + row.text.length;
+  }
+  return whole;
+}
+
+/** How wide the pane's dialog is: the rule drawn close over row `at`. */
+const ruleOver = (rows: ReadonlyArray<{ text: string }>, at: number): number | undefined =>
+  rows.slice(Math.max(0, at - 30), at).findLast(({ text }) => /^[─━═]{10,}$/.test(text))?.text.length;
+
 /**
  * Claude's unnumbered pickers ("❯ No, exit" / "  Yes, I trust this folder" over "Enter to confirm · Esc to
  * cancel"). Only with a key-hint footer under them (`end`: where that tail starts), as 2 to 6 rows right above it
- * with a blank line over them, one of them the cursor's, none numbered, every label starting in the same column.
+ * with a blank line over them -- a short pane has no room for one: its rows are the last in the cursor's column, in a
+ * dialog under its rule -- one of them the cursor's, none numbered, every label starting in the same column.
  * Each option carries the arrows from the cursor's row to its own, then Enter.
  */
 function cursorMenu(rows: ReadonlyArray<{ text: string; indent: number }>, end: number): { options: MenuOption[]; start: number } | undefined {
   let start = end;
   while (start > 0 && !rule.test(rows[start - 1]!.text)) start -= 1;
-  const block = rows.slice(start, end);
-  if (block.length < 2 || block.length > 6 || start === 0 || rows[start - 1]!.text !== "") return undefined;
+  if (start === 0) return undefined;
+  const columnOf = ({ text, indent }: { text: string; indent: number }) => indent + text.length - (cursorRow.exec(text)?.[1] ?? text).length;
+  if (rows[start - 1]!.text !== "") {
+    const marked = rows.findLast(({ text }, i) => i >= start && i < end && cursorRow.test(text));
+    if (!marked) return undefined;
+    let first = end;
+    while (first > start && columnOf(rows[first - 1]!) === columnOf(marked)) first -= 1;
+    if (first === start) return undefined;
+    start = first;
+  }
+  const block = unwrapRows(rows.slice(start, end), rows, start);
+  if (!block || block.length < 2 || block.length > 6) return undefined;
   const cursor = block.findIndex(({ text }) => cursorRow.test(text));
   if (cursor < 0 || block.filter(({ text }) => cursorRow.test(text)).length !== 1 || block.some(({ text }) => option.test(text))) return undefined;
   const labels = block.map(({ text, indent }) => {
@@ -213,7 +256,7 @@ function menuAt(lines: readonly string[]): { options: MenuOption[]; start: numbe
   let hinted = 0;
   while (end > 0) {
     const { text } = rows[end - 1]!;
-    if (text === "" || rule.test(text) || nameBar.test(text) || tmuxBar.test(text)) end -= 1;
+    if (text === "" || rule.test(text) || nameBar.test(text) || tmuxBar.test(text) || trustBar.test(text)) end -= 1;
     else if (!option.test(text) && !moreRow.test(text) && footer.test(text) && hints < 2) {
       hints += 1;
       hinted = Math.max(hinted, Number(moreHint.exec(text)?.[1] ?? 0));

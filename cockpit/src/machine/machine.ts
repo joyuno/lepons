@@ -157,9 +157,10 @@ import { manifestFiles, manifestScript, parseManifestOutput, type Manifests } fr
 import { macPanesScript, shellsAlone, tmuxGone, tmuxPanesScript, type AgentProbe } from "../session/agent-life.ts";
 import { posixQuote } from "../session/state.ts";
 import { agentAccounts, remoteAgentAccounts, remoteLoginScript } from "../main/setup-info.ts";
-import type { AgentAccount, NodeConfig, PastConversation } from "../shared/ipc.ts";
+import type { AgentAccount, NodeConfig, PastConversation, PastFound } from "../shared/ipc.ts";
 import { downloadFile, listDirectory } from "../ssh/browse.ts";
-import { inLoginShell, probeScript, probeTimeoutMs } from "../ssh/capabilities.ts";
+import { searchPastLocal, searchPastRemote } from "../workflow/past-search.ts";
+import { execInPty, inLoginShell, probeScript, probeTimeoutMs } from "../ssh/capabilities.ts";
 import type { ConnectOptions } from "../ssh/connect.ts";
 import { overwriteRemoteFile, readRemoteFile, writeRemoteFile } from "../ssh/write.ts";
 
@@ -232,8 +233,9 @@ export interface Machine {
    * The end of the newest record an agent keeps for a folder (empty when it has
    * none yet), with this machine's clock. Undefined when it cannot be asked.
    * Here and below, `bot`: that bot's record, by its slug or name; none, a person's (owner.ts). OpenCode's are not told apart.
+   * `own`: the session's own record, read wherever it is instead of the newest.
    */
-  recordTail(format: RecordFormat, folder: string, bot?: BotNames): Promise<RecordTail | undefined>;
+  recordTail(format: RecordFormat, folder: string, bot?: BotNames, own?: string): Promise<RecordTail | undefined>;
   /**
    * The newest record an agent keeps for a folder, for what it says rather than
    * how it ends. Over SSH its last 500KB only: enough for recent activity without
@@ -268,6 +270,8 @@ export interface Machine {
   dropAskHook(name: string): Promise<void>;
   /** The folder's past conversations of either agent, newest first; null when the machine cannot be asked. */
   past(folder: string, label: string): Promise<PastConversation[] | null>;
+  /** The folder's past conversations with these words said in them; null: the PC was not reached. */
+  searchPast(folder: string, label: string, query: string, signal: AbortSignal): Promise<PastFound[] | null>;
   /** Which of these sessions are sure to have no AI left; the rest have one. Undefined when the machine cannot be asked. */
   agentsGone(probes: AgentProbe[]): Promise<string[] | undefined>;
 
@@ -407,8 +411,8 @@ export function localMachine(trash: MachineReach["trash"]): Machine {
         [name, await readFile(join(root, name), "utf8").catch(() => undefined)] as const));
       return Object.fromEntries(entries.filter(([, text]) => text !== undefined)) as Manifests;
     },
-    recordTail: async (format, folder, bot) => ({
-      tail: format === "claude" ? await latestTranscriptTail(folder, undefined, bot) : format === "opencode" ? (await opencodeRecord(machine.run, folder, machine.windows)) ?? "" : (await latestCodexRollout(folder, undefined, false, undefined, bot)) ?? "",
+    recordTail: async (format, folder, bot, own) => ({
+      tail: own !== undefined ? (await fileTail(own)) ?? "" : format === "claude" ? await latestTranscriptTail(folder, undefined, bot) : format === "opencode" ? (await opencodeRecord(machine.run, folder, machine.windows)) ?? "" : (await latestCodexRollout(folder, undefined, false, undefined, bot)) ?? "",
       now: Date.now(),
     }),
     claudeRecord: async (folder, _bytes, bot, own) => {
@@ -439,6 +443,7 @@ export function localMachine(trash: MachineReach["trash"]): Machine {
       if (askHookName.test(name)) await rm(join(homedir(), ...askHookDir.split("/"), name), { force: true });
     },
     past: localPast,
+    searchPast: (folder, label, query, signal) => searchPastLocal(folder, label, query, signal),
     agentsGone: (probes) => shellsAlone(probes),
 
     read: async (path, maxBytes) => {
@@ -607,14 +612,15 @@ export function sshMachine(node: SshNode, reach: MachineReach): Machine {
       const result = await reach.runRemoteStatus(options(), inLoginShell(`cd ${posixQuote(root)} && ${manifestScript()}`));
       return result ? parseManifestOutput(result.output) : undefined;
     },
-    recordTail: async (format, folder, bot) => {
+    recordTail: async (format, folder, bot, own) => {
       if (!(await ready())) return undefined;
       if (format === "opencode") {
         const [clock, tail] = await Promise.all([run("date +%s"), opencodeRecord(run, folder, false)]);
         const now = Number(clock?.output.trim());
         return clock?.code === 0 && Number.isFinite(now) ? { tail: tail ?? "", now: now * 1000 } : undefined;
       }
-      const script = format === "claude" ? remoteTranscriptTailScript(folder, bot) : remoteRolloutScript(rolloutCwd(folder), bot);
+      const script = own !== undefined ? `tail -c ${tailBytes} ${posixQuote(own)} 2>/dev/null`
+        : format === "claude" ? remoteTranscriptTailScript(folder, bot) : remoteRolloutScript(rolloutCwd(folder), bot);
       const output = afterMark(await reach.runRemote(options(), marked(`date +%s; ${script}`)));
       const clock = /^(\d+)\r?\n/.exec(output ?? "");
       return clock ? { tail: output!.slice(clock[0].length), now: Number(clock[1]) * 1000 } : undefined;
@@ -670,6 +676,9 @@ export function sshMachine(node: SshNode, reach: MachineReach): Machine {
     dropAskHook: async (name) => {
       if (askHookName.test(name)) await reach.runRemote(options(), `rm -f ~/${askHookDir}/${name}`);
     },
+    // A connection of its own: stopping the search drops it.
+    searchPast: (folder, label, query, signal) => searchPastRemote((script) => execInPty(options(), script, false),
+      node.home === "" ? "" : `${node.home}/.claude/projects/${projectSlug(folder)}`, rolloutCwd(folder), label, query, signal),
     past: async (folder, label) => {
       // Over the open link first: the search window asks every folder of a PC each time it opens.
       const read = async (script: string) => (await pooled(script)) ?? (await reach.runRemote(options(), script));
