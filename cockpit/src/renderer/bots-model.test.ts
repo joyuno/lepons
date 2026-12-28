@@ -32,8 +32,9 @@ test("a typed @ keeps paused bots last even when they match better", () => {
 });
 
 test("a bare @ lists the 총괄 first, the rest by handle, paused last and dim", () => {
-  const rows = mentionRows([...bots, { handle: "a", name: "a", picture: "pic:04" }], "", "@");
-  assert.deepEqual(rows.map((r) => r.label), ["@총괄", "@검토봇", "@아침브리핑", "@a", "@정리봇"]);
+  // All in Hangul: whether it goes before Latin letters is the PC's language to say.
+  const rows = mentionRows([...bots, { handle: "하루정리", name: "하루정리", picture: "pic:04" }], "", "@");
+  assert.deepEqual(rows.map((r) => r.label), ["@총괄", "@검토봇", "@아침브리핑", "@하루정리", "@정리봇"]);
   assert.deepEqual(rows.map((r) => !!r.dim), [false, false, false, false, true]);
 });
 
