@@ -6,6 +6,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 import ssh2 from "ssh2";
+import { generateKeyPair } from "../ssh/keys.ts";
 import { fingerprintOf } from "../ssh/known-hosts.ts";
 
 import {
@@ -209,8 +210,9 @@ test("how a run went: declined, done, refused, or never ran", () => {
   assert.deepEqual(elevatedOutcome(2, "boom", "", id), { kind: "failed", reason: "notRun", detail: "exit 2\nboom" });
 });
 
+// ed25519 through the app's own maker: about one in 256 straight from ssh2 cannot be read back.
 const pub = (type: "ed25519" | "rsa" | "ecdsa") =>
-  String(ssh2.utils.generateKeyPairSync(type, type === "rsa" ? { bits: 2048 } : type === "ecdsa" ? { bits: 256 } : {}).public).trim();
+  String((type === "ed25519" ? generateKeyPair() : ssh2.utils.generateKeyPairSync(type as "rsa", { bits: type === "rsa" ? 2048 : 256 })).public).trim();
 const ed = pub("ed25519");
 const edBody = ed.split(" ")[1]!;
 
@@ -443,7 +445,7 @@ test("this PC's fingerprint is read from sshd's ed25519 public key, as ssh-keyge
   try {
     assert.equal(await hostFingerprint(root), undefined, "no key yet");
     mkdirSync(join(root, "ssh"));
-    const key = String(ssh2.utils.generateKeyPairSync("ed25519").public).trim();
+    const key = pub("ed25519");
     writeFileSync(join(root, "ssh", "ssh_host_ed25519_key.pub"), `${key} root@pc\r\n`);
     const parsed = ssh2.utils.parseKey(key);
     assert.ok(!(parsed instanceof Error) && !Array.isArray(parsed));

@@ -5,7 +5,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-import { containingRepo, freeCopyName, removeScript, transferProblem, transferScript } from "./entry-ops.ts";
+import { containingRepo, freeCopyName, insideRepo, registeredAt, removeScript, transferProblem, transferScript } from "./entry-ops.ts";
 
 const repos = [{ path: "/srv/api" }, { path: "C:/work/web/" }];
 
@@ -16,6 +16,18 @@ test("an entry is in reach only strictly inside a registered folder", () => {
   assert.equal(containingRepo(repos, "/srv/api-old/x"), undefined, "a sibling sharing the prefix is outside");
   assert.equal(containingRepo(repos, "/srv/api/../etc/passwd"), undefined);
   assert.equal(containingRepo(repos, "/srv/api/..\\..\\etc"), undefined, "nor by backslash on Windows");
+});
+
+test("a registered folder inside another registered one is still a registration, not an entry to delete", () => {
+  const nested = [{ path: "/home/me/Downloads" }, { path: "/home/me/Downloads/work/app/" }];
+  assert.equal(containingRepo(nested, "/home/me/Downloads/work/app"), undefined);
+  assert.equal(containingRepo(nested, "/home/me/Downloads/work"), nested[0]);
+  assert.equal(transferProblem(nested, "/home/me/Downloads/work/app", "/home/me/Downloads/b"), "outside", "nor to rename or move");
+  assert.equal(insideRepo(nested, "/home/me/Downloads/work/app"), nested[0], "dragging it out only reads it");
+  const windows = [{ path: "C:/Users/me/Downloads" }, { path: "c:/users/me/downloads/app" }];
+  assert.equal(containingRepo(windows, "C:/Users/me/Downloads/app"), undefined, "Windows spells one folder in any case");
+  assert.equal(registeredAt(windows, "C:/Users/me/Downloads/app"), windows[1]);
+  assert.equal(registeredAt([{ path: "/Users/me/\u1112\u1161\u11ab" }], "/Users/me/\ud55c")?.path, "/Users/me/\u1112\u1161\u11ab");
 });
 
 test("a folder cannot be copied or moved into itself, nor anything out of reach", () => {

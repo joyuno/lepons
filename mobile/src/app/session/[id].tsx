@@ -38,6 +38,7 @@ import { statusFrom } from "@/phone/status";
 import { termLines, type TermRun } from "@/phone/term-lines";
 import { playSend, prepareSend } from "@/sound";
 import { chats, drafts, saved, sends } from "@/store";
+import { SwitchButton } from "@/switch-sheet";
 import { folderName, lampState, type CommandSuggestion, type PhoneSessionView } from "@/phone/types";
 import { commandsOf, olderOf, screenOf, withChange, withOlder, workflowChangeOf } from "@/phone/validate";
 import { font, groupRow, mono, radius, Segments, SelectableText, SessionLamp, size, Skeleton, space, Waiting } from "@/ui";
@@ -90,6 +91,13 @@ export default function SessionScreen() {
   const [flowState, setFlowState] = useState<{ id: string; value: Flow | undefined }>(() => ({ id, value: chats.get(id)?.value }));
   const flow = flowState.id === id ? flowState.value : chats.get(id)?.value;
   const [refreshing, setRefreshing] = useState(false);
+  /** What the model, account or AI was just changed to, said under the header for a few seconds. */
+  const [switched, setSwitched] = useState<string>();
+  useEffect(() => {
+    if (!switched) return;
+    const timer = setTimeout(() => setSwitched(undefined), 6000);
+    return () => clearTimeout(timer);
+  }, [switched]);
   const [menu, setMenu] = useState<MenuOption[]>([]);
   const [question, setQuestion] = useState<string | undefined>();
   const [tabs, setTabs] = useState<MenuTab[] | undefined>();
@@ -338,12 +346,14 @@ export default function SessionScreen() {
         onOpen={bot ? () => router.push({ pathname: "/bot/[id]", params: { id: bot.id, from: "chat" } }) : undefined}
         openHint={t.mapBotOpen}
         fallback="/home"
+        end={session?.switchable && !session.agentGone ? <SwitchButton id={id} onSwitched={(note) => { setSwitched(note); askSoon(); }} /> : null}
       >
         <View style={{ marginHorizontal: space.md }}>
           <Segments role="tab" items={[["chat", session?.agentName || t.chat], ["term", t.terminal], ["docs", t.docs]]} value={sub} onChange={(next) => { setDocsAt(undefined); setSub(next); }} />
         </View>
       </ChatHeader>
       <View style={{ paddingHorizontal: space.lg }}><LinkNotice savedAt={sub === "chat" ? chatSavedAt : undefined} /></View>
+      {switched ? <Text accessibilityLiveRegion="polite" style={[s.dim, { paddingHorizontal: space.lg, paddingTop: space.sm }]}>{switched}</Text> : null}
       {/* An AI asks to make a bot or a schedule: answered on the 봇 tab. */}
       {c.phone?.approval ? <View style={{ paddingHorizontal: space.lg, paddingTop: space.sm }}><ApprovalBanner approval={c.phone.approval} /></View> : null}
       <KeyboardAvoidingView style={{ flex: 1 }} behavior="padding">

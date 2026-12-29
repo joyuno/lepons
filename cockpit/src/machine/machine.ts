@@ -520,6 +520,8 @@ export function localMachine(trash: MachineReach["trash"]): Machine {
         await trash(path);
         return { ok: true };
       } catch (error) {
+        // Already gone (deleted in Explorer, or a row not yet redrawn): what was asked for, as rm -rf has it on a node.
+        if (await lstat(path).then(() => false, (e: NodeJS.ErrnoException) => e.code === "ENOENT")) return { ok: true };
         return { ok: false, reason: "failed", detail: message(error) };
       }
     },

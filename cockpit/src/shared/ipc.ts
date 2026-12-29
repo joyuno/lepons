@@ -11,6 +11,7 @@ import { botSlug, type Bot } from "../agent/bots.ts";
 import type { DescribeItem, OsJob } from "../agent/os-jobs.ts";
 import type { CodexAutomation, CodexCloudTask } from "../agent/codex-automations.ts";
 import type { ApprovalAsk, ApprovalReply } from "./approval.ts";
+import type { PhoneSwitchBlock, PhoneSwitchKind, PhoneSwitchMenu } from "../phone/contract.ts";
 import type { RouteFailure } from "./web-url.ts";
 import type { DriveBand } from "../main/browser-drive.ts";
 import type { CuaFailure } from "../main/cua-install.ts";
@@ -1198,7 +1199,7 @@ export interface CockpitApi {
   onTerminalAction(handler: (action: string, key: string) => void): void;
   onFileAction(handler: (action: EntryAction, nodeId: string, path: string, isDirectory: boolean) => void): void;
   /** Asks, then deletes: to the Recycle Bin or Trash here, for good on a node. */
-  deleteEntry(nodeId: string, path: string): Promise<{ ok: boolean }>;
+  deleteEntry(nodeId: string, path: string, isDirectory: boolean): Promise<{ ok: boolean }>;
   /** Moves or renames; never onto a name already taken. */
   moveEntry(nodeId: string, from: string, to: string): Promise<{ ok: boolean }>;
   copyEntry(nodeId: string, from: string, to: string): Promise<{ ok: boolean }>;
@@ -1415,6 +1416,12 @@ export interface CockpitApi {
   onPhoneForgot(handler: (key: string) => void): void;
   /** The phone said a session's question waits for the person (POST /api/auto-keep). */
   onPhoneAutoKeep(handler: (key: string) => void): void;
+  /**
+   * The phone asked what a session's model, account and AI can be changed to, or (`pick`) picked one: answered with
+   * replyPhoneSwitch. `line`: a model line for main to type as the phone's input is.
+   */
+  onPhoneSwitch(handler: (requestId: string, key: string, pick?: { kind: PhoneSwitchKind; id: string }) => void): void;
+  replyPhoneSwitch(requestId: string, reply: PhoneSwitchReply): void;
   /** The phone answered the question set on a session's screen (POST /api/answer): type it there (phone/answer.ts), then replyPhoneAnswer. */
   onPhoneAnswer(handler: (requestId: string, key: string, form: PhoneAskForm, answers: PhoneAnswer[]) => void): void;
   replyPhoneAnswer(requestId: string, result: PhoneAnswerResult): void;
@@ -1431,6 +1438,9 @@ export interface CockpitApi {
   /** Main gave up on that phone input (no word from the window in its time) and told the phone it was dropped: never typed now. */
   onPhoneInputCancel(handler: (requestId: string) => void): void;
 }
+
+/** The window's answer to onPhoneSwitch: the menu, the pick taken, or why not. */
+export type PhoneSwitchReply = PhoneSwitchMenu | { ok: true; later?: true; line?: string } | { error: PhoneSwitchBlock | "gone" };
 
 /** What creating a secret-bearing file inside a repository found out. */
 export interface MakeFileResult {
@@ -1748,6 +1758,8 @@ export const channels = {
   phoneAutoKeep: "phone:auto-keep",
   phoneAnswer: "phone:answer",
   phoneAnswerReply: "phone:answer-reply",
+  phoneSwitch: "phone:switch",
+  phoneSwitchReply: "phone:switch-reply",
   askForm: "phone:ask-form",
   phoneInputWait: "phone:input-wait",
   phoneInputReply: "phone:input-reply",

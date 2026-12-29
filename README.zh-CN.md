@@ -23,6 +23,7 @@
 |---|---|
 | Windows 10/11 | [最新版本](https://github.com/joyuno/lepons/releases/latest)中的 `.exe` 安装程序 |
 | macOS（Apple Silicon，M1 及以上） | [最新版本](https://github.com/joyuno/lepons/releases/latest)中的 `.dmg` |
+| Ubuntu 24.04、Debian 12 及以上（x64，测试版） | [最新版本](https://github.com/joyuno/lepons/releases/latest)中的 `.deb` |
 | iPhone | 在 [App Store](https://apps.apple.com/app/id6829282468) 下载。 |
 | Android | 在 [Google Play](https://play.google.com/store/apps/details?id=app.lepons.mobile) 下载。 |
 
@@ -30,6 +31,7 @@
 
 - **Windows**：运行 `.exe`。安装界面可选择韩语、英语或中文。如果出现"Windows 已保护你的电脑"，选择 **更多信息 → 仍要运行**。这是因为应用没有代码签名证书。如果浏览器拦截下载，选择 **保留**。
 - **macOS**：打开 `.dmg`，把 Lepons 拖进"应用程序"文件夹。从 1.10.9 起，新版本可通过应用内更新安装，文件夹访问权限保持不变。应用已通过 Apple 签名和公证，可以直接打开，不会出现警告。从 1.9.6 起，应用内更新会打开新的 `.dmg`，把新应用拖到旧应用的位置即可，文件夹权限会保留。
+- **Ubuntu、Debian（测试版）**：在下载文件夹中运行 `sudo apt install ./Lepons-*-amd64.deb`。有新版本时应用会提示，从下载页面下载后用同样的方法安装。
 
 ## 能做什么
 
@@ -139,7 +141,7 @@
 
 ### 系统要求
 
-- **本机**：Windows 10/11 或 macOS（Apple Silicon）
+- **本机**：Windows 10/11、macOS（Apple Silicon）或 Ubuntu、Debian（测试版）
 - **远程机器**：可以 SSH 登录（密码或密钥），推荐安装 tmux
 - **AI 智能体**：已安装并登录要用的智能体。如果没有，Lepons 会询问是否立即安装，并在那台机器的终端里输入官方安装命令。
 - **手机（可选）**：Lepons 应用。不需要和电脑在同一网络。电脑从睡眠中唤醒或网络恢复后，会马上重新连接手机。一台电脑连接一部手机，一部手机可以连接多台电脑。
@@ -162,7 +164,7 @@
 可以。Windows 默认关闭 SSH 服务器，在那台电脑的 Lepons 中打开 **⚙ 设置 → 远程电脑管理** 里的 **允许其他电脑连接** 开关。它会开启 OpenSSH 服务器，防火墙只在“专用”和“域”网络上放行来自同一网络（LAN）的 SSH，在咖啡馆等“公用”网络上不开放。开关下方会显示当前的防火墙和 SSH 状态，以及手动设置的方法。如果是公司电脑，请先征得 IT 负责人同意。
 
 **怎么更新？**
-Lepons 启动时会检查新版本并提示。点 **立即更新** 即在应用内下载并安装。无法在应用内更新的 macOS 版本会打开下载页面。已添加的机器和设置都会保留。
+Lepons 启动时会检查新版本并提示。点 **立即更新** 即在应用内下载并安装。无法在应用内更新的 macOS 版本以及 Ubuntu、Debian 会打开下载页面。已添加的机器和设置都会保留。
 
 **手机登录能保持多久？**
 10 小时。电脑进入睡眠后手机无法连接，请在电源设置中关闭睡眠。

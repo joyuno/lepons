@@ -1,10 +1,11 @@
 {
   "name": "lepons-cockpit",
-  "version": "2.0.7",
+  "version": "2.0.8",
   "private": true,
   "license": "MIT",
   "type": "module",
   "description": "Lepons cockpit: SSH session management for Lepons nodes",
+  "homepage": "https://github.com/joyuno/lepons",
   "scripts": {
     "test": "node --test --test-force-exit \"src/**/*.test.ts\"",
     "typecheck": "tsc --noEmit && tsc --noEmit -p tsconfig.phone.json",
@@ -12,6 +13,7 @@
     "start": "node build.mjs && electron .",
     "dist:win": "node build.mjs && electron-builder --win && node make-patch.mjs && node prune-release.mjs",
     "dist:mac": "node build.mjs && electron-builder --mac && node make-patch.mjs && node mac-notarize.mjs && node prune-release.mjs",
+    "dist:linux": "node build.mjs && electron-builder --linux",
     "postinstall": "node -e \"for (const arch of ['arm64', 'x64']) try { require('fs').chmodSync('node_modules/node-pty/prebuilds/darwin-' + arch + '/spawn-helper', 0o755) } catch {}\""
   },
   "dependencies": {
@@ -169,6 +171,43 @@
     },
     "win": {
       "target": "nsis"
+    },
+    "linux": {
+      "target": "deb",
+      "category": "Development",
+      "icon": "build/icon.icns",
+      "maintainer": "Lepons <https://github.com/joyuno/lepons>",
+      "synopsis": "Run AI coding agents on this PC and over SSH in one window",
+      "description": "Terminals, files and AI coding agent sessions of this PC and of remote machines reached over SSH, side by side.",
+      "desktop": {
+        "entry": {
+          "StartupWMClass": "lepons-cockpit"
+        }
+      },
+      "files": [
+        "!node_modules/node-pty/{prebuilds,third_party}/**"
+      ]
+    },
+    "deb": {
+      "packageName": "lepons",
+      "artifactName": "Lepons-${version}-${arch}.${ext}",
+      "packageCategory": "devel",
+      "depends": [
+        "libgtk-3-0",
+        "libnotify4",
+        "libnss3",
+        "libxss1",
+        "libxtst6",
+        "xdg-utils",
+        "libatspi2.0-0",
+        "libuuid1",
+        "libsecret-1-0",
+        "libgbm1",
+        "libasound2t64 | libasound2"
+      ],
+      "recommends": [
+        "fonts-noto-cjk"
+      ]
     },
     "nsis": {
       "artifactName": "Lepons-Cockpit-Setup-${version}.${ext}",

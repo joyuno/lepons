@@ -5,7 +5,7 @@ import type { PcState } from "../shared/status.ts";
 import { answersOf } from "./answer.ts";
 import { passwordMatches, type PhoneAuth } from "./auth.ts";
 import type { CommandSuggestion } from "./suggest.ts";
-import type { AccountState, PhoneApproval, PhoneApprovalAnswer, PhoneBot, PhoneEvent, PhoneExecutor, PhoneFeedItem, PhoneNewBot, PhoneRoomItem, PhoneTemplate, PhoneEvents, PhoneFailure, PhoneRoute, PhoneScreen, PhoneSessionView, PhonePc, PhoneState, PhoneUsage, PhoneUsageWindow, QueryName, ReplyOf, Unproven } from "./contract.ts";
+import type { AccountState, PhoneApproval, PhoneApprovalAnswer, PhoneBot, PhoneEvent, PhoneExecutor, PhoneFeedItem, PhoneNewBot, PhoneRoomItem, PhoneTemplate, PhoneEvents, PhoneFailure, PhoneRoute, PhoneScreen, PhoneSwitchBlock, PhoneSwitchKind, PhoneSwitchMenu, PhoneSessionView, PhonePc, PhoneState, PhoneUsage, PhoneUsageWindow, QueryName, ReplyOf, Unproven } from "./contract.ts";
 import { extensionOf, safePath, viewTypes, type PhoneFileEntry } from "./docs.ts";
 import { validPushToken } from "./push.ts";
 import { inputFor } from "./input.ts";
@@ -67,6 +67,8 @@ export function screenTail(screen: PhoneScreen): PhoneScreen {
   }
 }
 
+export interface PhoneSwitchRefusal { error: PhoneSwitchBlock | "gone" | "timeout" }
+
 /** Everything the server reads from the cockpit, so it can be tested without one. */
 export interface PhoneDeps {
   tokenStats(): Promise<import("../agent/token-stats.ts").TokenStats>;
@@ -86,6 +88,9 @@ export interface PhoneDeps {
   openFolder(nodeId: string, repoId: string): void;
   /** The question a session shows is not to be answered by itself (자리 비움 기본 답). */
   keepWaiting(key: string): void;
+  /** What the PC's chat chip offers for a session, and one of it picked (POST /api/switch), as the window answers. */
+  switchMenu(key: string): Promise<PhoneSwitchMenu | PhoneSwitchRefusal>;
+  switchTo(key: string, kind: PhoneSwitchKind, id: string): Promise<{ later?: true } | PhoneSwitchRefusal>;
   /** Opens a folder's plain terminal on the PC, as its rail's "터미널 열기" does. */
   openTerminal(nodeId: string, repoId: string): void;
   /** Each PC's agents and their sign-ins, as the settings' AI accounts tab reads them. */
@@ -344,6 +349,7 @@ export function createPhoneApi(deps: PhoneDeps, auth: PhoneAuth, now: () => numb
         ...(session.subagents?.length ? { subagents: session.subagents } : {}),
         ...(session.agentName ? { agentName: session.agentName } : {}),
         ...(session.mainFree ? { mainFree: true } : {}),
+        ...(deps.isAgent(session.key) ? { switchable: true as const } : {}),
         ...(session.worktreeOf === undefined ? {} : { worktreeOf: session.worktreeOf, ...(session.worktree === undefined ? {} : { worktree: session.worktree }) }),
         ...(session.auto ? { auto: session.auto } : {}),
         ...(session.bot ? { bot: session.bot } : {}),
@@ -629,6 +635,24 @@ export function createPhoneApi(deps: PhoneDeps, auth: PhoneAuth, now: () => numb
       const key = session.terminal ? session.key : `${session.nodeId}::${session.repoId}::terminal`;
       if (!deps.sessions().some((one) => one.key === key)) deps.openTerminal(session.nodeId, session.repoId);
       return ok(at, { id: sessionId(key) });
+    }
+
+    // The model, account and AI menu of the PC's chat chip: an agent session's only, as input is.
+    if (at === "GET /api/switch" || at === "POST /api/switch") {
+      if (body === "bad") return fail(400, "body");
+      const fields = (body ?? {}) as Unproven<"POST /api/switch">;
+      const key = keyFor(at === "GET /api/switch" ? param(at, "s") : fields.s);
+      if (key === undefined) return fail(404, "session");
+      if (!deps.isAgent(key)) return fail(403, "not agent");
+      const refused = ({ error }: PhoneSwitchRefusal) => fail(error === "timeout" ? 504 : 409, error);
+      if (at === "GET /api/switch") {
+        const menu = await deps.switchMenu(key);
+        return "error" in menu ? refused(menu) : ok(at, menu);
+      }
+      const { kind, id } = fields;
+      if ((kind !== "model" && kind !== "account" && kind !== "ai") || typeof id !== "string" || id === "" || id.length > 200) return fail(400, "body");
+      const done = await deps.switchTo(key, kind, id);
+      return "error" in done ? refused(done) : ok(at, { ok: true, ...(done.later ? { later: true } : {}) });
     }
 
     // The composer's clip: one photo or file, saved on the session's PC for its AI to read.

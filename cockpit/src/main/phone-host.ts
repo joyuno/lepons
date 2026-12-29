@@ -36,8 +36,8 @@ import { appendRelayLog, RelayClient, type RelaySocket, type RelayStatus } from 
 import { DEFAULT_SERVER, encodeQr, generateKeyPair, keyPairFromPrivate, newPairingSecret, newRoomId, validServer, type KeyPair } from "../relay/protocol.ts";
 import type { Session } from "../session/state.ts";
 import type { ApprovalAsk } from "../shared/approval.ts";
-import type { PhoneApproval, PhoneApprovalAnswer, PhoneFeedItem, PhoneRoomItem, PhoneTemplate } from "../phone/contract.ts";
-import { botKey, botOfKey, channels, machineLabel, type BotRow, type FeedItem, type ScheduleDone, type NodeConfig, type PhoneAnswerResult, type PhoneAsk, type PhoneAskForm, type PhoneSession, type PhoneSettingsView, type SessionWorkflowResult } from "../shared/ipc.ts";
+import type { PhoneApproval, PhoneApprovalAnswer, PhoneFeedItem, PhoneRoomItem, PhoneSwitchKind, PhoneTemplate } from "../phone/contract.ts";
+import { botKey, botOfKey, channels, machineLabel, type BotRow, type FeedItem, type ScheduleDone, type NodeConfig, type PhoneAnswerResult, type PhoneAsk, type PhoneAskForm, type PhoneSession, type PhoneSettingsView, type PhoneSwitchReply, type SessionWorkflowResult } from "../shared/ipc.ts";
 import { pcState } from "../shared/status.ts";
 import type { HookHolds } from "./hook-holds.ts";
 import type { agentAccounts } from "./setup-info.ts";
@@ -117,6 +117,8 @@ export interface PhoneHostDeps {
 const DECISION = "decision-";
 /** How soon the phone hears its input is kept when the window has not said "go" (phone-host write). */
 export const PHONE_ACK_MS = 3000;
+/** How long the window has to answer a switch (its menu, or a pick): within the phone's own 20 s. */
+const PHONE_SWITCH_MS = 15_000;
 /**
  * When main drops a phone input the window never answered for, and tells the window to drop it too: past the window's
  * own end (auto-type.ts AUTO_WAIT_MS + PHONE_HOLD_MAX), and three minutes more (a hidden window's timers run late).
@@ -354,6 +356,23 @@ export function startPhoneHost(deps: PhoneHostDeps): PhoneHost {
   /** Each question set's typing the window was asked for (POST /api/answer), by request id: told how it went. */
   const pendingAnswers = new Map<string, (result: PhoneAnswerResult) => void>();
   ipcMain.on(channels.phoneAnswerReply, (_event, requestId: string, result: PhoneAnswerResult) => pendingAnswers.get(requestId)?.(result));
+  /** Each switch (its menu, or a pick) the window was asked for (GET and POST /api/switch), by request id. */
+  const pendingSwitches = new Map<string, (reply: PhoneSwitchReply) => void>();
+  ipcMain.on(channels.phoneSwitchReply, (_event, requestId: string, reply: PhoneSwitchReply) => pendingSwitches.get(requestId)?.(reply));
+  const askSwitch = (key: string, pick?: { kind: PhoneSwitchKind; id: string }): Promise<PhoneSwitchReply | { error: "timeout" }> => {
+    if (window.isDestroyed()) return Promise.resolve({ error: "offline" });
+    const requestId = randomUUID();
+    return new Promise((resolve) => {
+      const done = (reply: PhoneSwitchReply | { error: "timeout" }) => {
+        clearTimeout(timer);
+        pendingSwitches.delete(requestId);
+        resolve(reply);
+      };
+      const timer = setTimeout(() => done({ error: "timeout" }), PHONE_SWITCH_MS);
+      pendingSwitches.set(requestId, done);
+      window.webContents.send(channels.phoneSwitch, requestId, key, pick);
+    });
+  };
   /** Each phone input waiting on the person at the window (onPhoneInputWait), by request id: where, what, and the phone's mark. */
   const pendingInputs = new Map<string, { key: string; pieces: string[]; n?: string; answer: (step: "go" | "queued" | "gone") => void }>();
   ipcMain.on(channels.phoneInputReply, (_event, requestId: string, step: "go" | "queued" | "gone") => pendingInputs.get(requestId)?.answer(step));
@@ -896,6 +915,22 @@ export function startPhoneHost(deps: PhoneHostDeps): PhoneHost {
     },
     openFolder: (nodeId, repoId) => {
       if (!window.isDestroyed()) window.webContents.send(channels.phoneOpen, nodeId, repoId);
+    },
+    switchMenu: async (key) => {
+      const menu = await askSwitch(key);
+      return "agent" in menu || "error" in menu ? menu : { error: "gone" };
+    },
+    // The window does it, but for Claude's model line: typed as the phone's own words are, past the person at the PC.
+    switchTo: async (key, kind, id) => {
+      const done = await askSwitch(key, { kind, id });
+      if ("error" in done) return done;
+      if (!("ok" in done)) return { error: "gone" };
+      if (done.line === undefined) {
+        told(key, [`switch ${kind}`]);
+        return done.later ? { later: true } : {};
+      }
+      const written = await phoneDeps.write(key, [done.line, "\r"]);
+      return written === false ? { error: "offline" } : typeof written === "object" ? { later: true } : {};
     },
     keepWaiting: (key) => {
       if (!window.isDestroyed()) window.webContents.send(channels.phoneAutoKeep, key);

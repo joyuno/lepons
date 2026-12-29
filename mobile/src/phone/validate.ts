@@ -1,6 +1,7 @@
 import { modeLine, ruleLine } from "./status.ts";
 import {
-  accountStates, moods, pcStates, stepKinds,
+  accountStates, moods, pcStates, stepKinds, switchBlocks,
+  type PhoneSwitchBlock, type PhoneSwitchChoice, type PhoneSwitchMenu,
   type AccountState, type AgentUsage, type CommandSuggestion, type PcAccounts, type PhoneApproval, type PhoneBot, type PhoneExecutor, type PhoneFeedItem, type PhoneFolder, type PhoneJob, type PhoneRoomItem, type PhoneTemplate, type PhoneState, type PhoneSubagent, type PhoneSummary, type UsageWindow, type When, type WorkflowItem,
 } from "./types.ts";
 
@@ -142,7 +143,7 @@ export function stateOf(data: unknown): PhoneState | undefined {
   const sessions = list(data.sessions, 500, (s) =>
     isObj(s) && str(s.id, 64) && /^[0-9a-f]+$/.test(s.id) && str(s.pc, 200) && str(s.folder, 500) &&
     (moods as readonly unknown[]).includes(s.mood) && optStr(s.preview, 2000) && typeof s.agent === "boolean"
-      ? { id: s.id, pc: s.pc, folder: s.folder, mood: s.mood as PhoneState["sessions"][number]["mood"], agent: s.agent, ...(s.agentGone === true ? { agentGone: true } : {}), ...(s.fresh === true ? { fresh: true as const } : {}), ...(s.preview === undefined || (!(s.preview as string).includes("\n") && (modeLine.test((s.preview as string).trim()) || ruleLine.test(s.preview as string))) ? {} : { preview: s.preview as string }), ...paneOf(s.pane), ...stepsOf(s.steps), ...summaryOf(s.summary), ...subagentsOf(s.subagents), ...(str(s.agentName, 100) ? { agentName: s.agentName } : {}), ...(s.mainFree === true ? { mainFree: true } : {}), ...worktreeOf(s), ...(named(s.bot) ? { bot: s.bot } : {}), ...autoOf(s.auto), ...askOf(s.ask), ...droppedOf(s.dropped) }
+      ? { id: s.id, pc: s.pc, folder: s.folder, mood: s.mood as PhoneState["sessions"][number]["mood"], agent: s.agent, ...(s.agentGone === true ? { agentGone: true } : {}), ...(s.fresh === true ? { fresh: true as const } : {}), ...(s.preview === undefined || (!(s.preview as string).includes("\n") && (modeLine.test((s.preview as string).trim()) || ruleLine.test(s.preview as string))) ? {} : { preview: s.preview as string }), ...paneOf(s.pane), ...stepsOf(s.steps), ...summaryOf(s.summary), ...subagentsOf(s.subagents), ...(str(s.agentName, 100) ? { agentName: s.agentName } : {}), ...(s.mainFree === true ? { mainFree: true } : {}), ...(s.switchable === true ? { switchable: true as const } : {}), ...worktreeOf(s), ...(named(s.bot) ? { bot: s.bot } : {}), ...autoOf(s.auto), ...askOf(s.ask), ...droppedOf(s.dropped) }
       : undefined);
   const pcs = list(data.pcs, 100, (p) =>
     isObj(p) && str(p.label, 200) && (pcStates as readonly unknown[]).includes(p.state)
@@ -210,6 +211,23 @@ export function accountsOf(body: unknown): PcAccounts | undefined {
       isObj(a) && str(a.name, 100) && (accountStates as readonly unknown[]).includes(a.state) ? { name: a.name, state: a.state as AccountState } : undefined);
     return agents ? { pc: p.pc, agents } : undefined;
   });
+}
+
+/** /api/switch: what a session can be changed to; a bad choice is dropped, not the menu. */
+export function switchMenuOf(body: unknown): PhoneSwitchMenu | undefined {
+  if (!isObj(body) || !str(body.agent, 100)) return undefined;
+  const choices = (value: unknown) => list(value, 100, (one): PhoneSwitchChoice | undefined =>
+    isObj(one) && str(one.id, 200) && one.id !== "" && str(one.label, 300)
+      ? { id: one.id, label: one.label, ...(str(one.detail, 300) && one.detail !== "" ? { detail: one.detail } : {}), ...(one.on === true ? { on: true as const } : {}), ...(one.terminal === true ? { terminal: true as const } : {}), ...(one.reset === true ? { reset: true as const } : {}) }
+      : undefined);
+  const [models, accounts, ais] = [choices(body.models), choices(body.accounts), choices(body.ais)];
+  if (!models || !accounts || !ais) return undefined;
+  const why = isObj(body.blocked) ? body.blocked : {};
+  const blocked: PhoneSwitchMenu["blocked"] = {};
+  for (const kind of ["model", "account", "ai"] as const) {
+    if ((switchBlocks as readonly unknown[]).includes(why[kind])) blocked[kind] = why[kind] as PhoneSwitchBlock;
+  }
+  return { agent: body.agent, models, ...(body.alsoDefault === true ? { alsoDefault: true as const } : {}), accounts, ais, blocked };
 }
 
 export function screenOf(data: unknown): { data: string; cols: number; rows: number } | undefined {

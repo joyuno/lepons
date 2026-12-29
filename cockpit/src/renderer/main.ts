@@ -66,7 +66,7 @@ import { cutOff, livePins, looksOffline, pinKey, reattaches, savedPins } from ".
 import { statusFrom } from "../phone/status.ts";
 import { asClaude, layoutOf, leaves, readLayout, restorable, terminalFolders, type SavedLayout } from "./restore.ts";
 import { chatViewsNow, newAsks, decisionAction, decisionChatCard, decisionFailure, hookAction, hookChatCard, answeringHere, recheckIn, screenCardShown, screenInstead, terminalAnswered, type AskStep } from "./hook-cards.ts";
-import { durationWords, bottomLine, chatAgent, closePanelStep, createChatView, dropChat, panelClose, PANEL_LOOK_MS, handoffStep, leaveTakenScreen, leaveTerminal, liveLine, promptBack, TAKEN_SETTLE_MS, readAfterSwitch, restoredLine, RESTORE_EVERY_MS, RESTORE_WAIT_MS, resumable, typeLine, type ChatView, type ChatViewDeps, type Switch } from "./chat-view.ts";
+import { durationWords, bottomLine, chatAgent, closePanelStep, createChatView, dropChat, panelClose, PANEL_LOOK_MS, handoffStep, leaveTakenScreen, leaveTerminal, liveLine, MODEL_COMMANDS, modelBlock, modelMenu, promptBack, TAKEN_SETTLE_MS, readAfterSwitch, restoredLine, RESTORE_EVERY_MS, RESTORE_WAIT_MS, resumable, typeLine, type ChatView, type ChatViewDeps, type Switch } from "./chat-view.ts";
 import { answerCard, chatCard, leftOver, PC_KEYS, type ChatCard } from "./chat-ask.ts";
 import { createReadTrail } from "./read-trail.ts";
 import { canSplit, dragSizes, MAX_GRID_SIDE, MAX_PANES, MAX_TABS, paneFits, splitOrder } from "./pane-size.ts";
@@ -90,7 +90,7 @@ import { closeApproval, showApproval } from "./approval.ts";
 import { decisionChoice, mentionsIn, withMentionNote } from "../agent/bot-collab.ts";
 import { CHIEF_REPO, botProfilePath, botRepo } from "../agent/bots.ts";
 import { setOpenProfile } from "./bot-settings.ts";
-import type { FileUndoResult, BotRow, BotRun, ConnectReport, FeedItem, Handoff, HookCard, PastConversation, PhoneAskForm, TerminalMenuMore } from "../shared/ipc.ts";
+import type { FileUndoResult, PhoneSwitchReply, BotRow, BotRun, ConnectReport, FeedItem, Handoff, HookCard, PastConversation, PhoneAskForm, TerminalMenuMore } from "../shared/ipc.ts";
 import { agentLogos, platformLogos } from "./agent-logos.ts";
 import { afterImport, importChips, importRows, type ImportRow } from "./import-list.ts";
 import { pathsAt, urlsAt } from "./wrapped-url.ts";
@@ -102,6 +102,7 @@ import { limitOnScreen, menuAsks } from "../phone/push.ts";
 import { autoAnswerWait, autoChoice } from "../phone/auto-answer.ts";
 import type { MenuOption } from "../phone/menu.ts";
 import { phoneAsk } from "../phone/ask.ts";
+import type { PhoneSwitchBlock, PhoneSwitchChoice, PhoneSwitchKind, PhoneSwitchMenu } from "../phone/contract.ts";
 import { askLines, askUserMenu, litTab, screenRows, typeAnswers } from "../phone/answer.ts";
 import { reflow } from "../phone/screen.ts";
 import { lucide, lucideIcon } from "./lucide.ts";
@@ -360,6 +361,9 @@ function typingHere(key: string): boolean {
   const entry = terminals.get(key);
   return entry !== undefined && personTyping(keyAt.get(key), Date.now(), menuOnScreen(key), typedRows(entry.term));
 }
+
+/** Words not sent yet at the PC, in the terminal's prompt or the chat's composer: starting the session again loses them. */
+const unsentHere = (key: string): boolean => typingHere(key) || (chatViews.get(key)?.hasDraft() ?? false);
 
 /**
  * The question on the session's screen, read now (as a card's press reads it): "" none; else its menu's labels, or "?"
@@ -729,7 +733,9 @@ function fileTree(node: NodeConfig, repo: RepoConfig, path: string, key: string,
     }
     item.addEventListener("contextmenu", (event) => {
       event.preventDefault();
-      void cockpit.fileMenu(node.id, childPath, entry.isDirectory, fileClip !== undefined);
+      // A folder listed itself, seen in its parent's tree: its own row's menu, its pin included.
+      const listed = node.repos.find((one) => one.path === childPath);
+      void cockpit.fileMenu(node.id, childPath, entry.isDirectory, fileClip !== undefined, listed && pins.includes(pinKey(node.id, listed.id)));
     });
     // From Explorer: into the folder, or the folder a file sits in.
     filesDrop(item, node, entry.isDirectory ? childPath : path);
@@ -2307,6 +2313,9 @@ function sessionCard(key: string): ChatCard | undefined {
 /** Files attached in a chat's composer: each one's name, and its path as the session's terminal takes it (typedPaths). */
 const attachedItems = (paths: string[], cmd: boolean) => paths.map((path) => ({ name: path.slice(path.replace(/\\/g, "/").lastIndexOf("/") + 1), text: typedPaths([path], cmd) }));
 
+/** Whether a session's AI takes a line now: up, its AI there, no panel of its own left open over the prompt. */
+const takesTyping = (key: string): boolean => states.get(key)?.kind === "ready" && !activityOf(key).agentGone && !panelLeftOpen(key);
+
 function chatFor(key: string): ChatView {
   const existing = chatViews.get(key);
   if (existing) return existing;
@@ -2417,7 +2426,7 @@ function chatFor(key: string): ChatView {
       return result.ok ? { ok: true, items: attachedItems([result.path], found.node.kind === "local" && navigator.platform.startsWith("Win")) } : result;
     },
     copiedFile: () => cockpit.clipboardFile(),
-    canType: () => states.get(key)?.kind === "ready" && !activityOf(key).agentGone && !panelLeftOpen(key),
+    canType: () => takesTyping(key),
     lost: () => {
       if (!chatDown(key)) return undefined;
       const why = lostWhy.get(key);
@@ -5915,9 +5924,13 @@ async function addAgentInWorktree(nodeId: string, repoId: string, startMode: "ch
  * folder left, it goes on with that AI's own conversation, told only what was done since (main's handoffText).
  * `model`: Codex on another model, going on with the same conversation. The chat shows the new one from the pick on.
  */
-async function continueWith(nodeId: string, repoId: string, kind: AgentKind, model?: string): Promise<void> {
+// `background`: picked on the phone, so the keys of whoever is at the PC stay where they are.
+async function continueWith(nodeId: string, repoId: string, kind: AgentKind, model?: string, background = false): Promise<void> {
   const key = sessionKey(nodeId, repoId);
   const move: Switch = { to: kind, at: Date.now(), up: false, resume: model !== undefined, typed: false, ...(model ? { model } : {}) };
+  // An account move still waiting is of the AI let go: it would restart the session under this move.
+  topMoves.delete(key);
+  pickedAccounts.delete(key);
   // An AI with no chat opens in the terminal: nothing to show meanwhile.
   if (chatAgent(kind)) switching.set(key, move);
   // The AI handed over from, before this pick replaces it.
@@ -5939,7 +5952,7 @@ async function continueWith(nodeId: string, repoId: string, kind: AgentKind, mod
   if (!model && !handoff.text && !handoff.resume) showToast(t("worktree.freshNote"), 6000);
   move.resume ||= handoff.resume !== undefined;
   move.typed = handoff.text !== undefined;
-  await restartPaneSession(nodeId, repoId, { executor: kind, resume: model ? true : handoff.resume ?? false, firstPrompt: handoff.text, ...(model ? { model } : {}) });
+  await restartPaneSession(nodeId, repoId, { executor: kind, resume: model ? true : handoff.resume ?? false, firstPrompt: handoff.text, ...(model ? { model } : {}), ...(background ? { background } : {}) });
   if (switching.get(key) !== move) return;
   // Not up (not installed there, say): what the pane says then is the terminal's.
   if (states.get(key)?.kind === "ready") move.up = true;
@@ -8790,7 +8803,7 @@ cockpit.onFileAction(async (action, nodeId, path, isDirectory) => {
       });
       return;
     case "delete":
-      if (!(await cockpit.deleteEntry(nodeId, path)).ok) return;
+      if (!(await cockpit.deleteEntry(nodeId, path, isDirectory)).ok) return;
       entryMoved(nodeId, path, undefined);
       refreshDir(node, parentOf(path));
       return;
@@ -9613,15 +9626,16 @@ function terminalMenuMore(key: string): TerminalMenuMore {
 }
 
 /** The accounts a session's AI can be moved onto, its own marked, each with what is left of it: none while there is only one. */
-function accountChoices(key: string): Array<{ id: string; label: string; on: boolean }> | undefined {
+function accountChoices(key: string): Array<{ id: string; label: string; name: string; detail: string; on: boolean }> | undefined {
   // A bot keeps its AI's account: a move restarts the folder's own session, not the bot's.
   if (findByKey(key)?.bot !== undefined) return undefined;
   const on = accountOn(key);
   const order = on ? accountsByAgent[on.agent]?.order ?? [] : [];
   const pin = on ? pinOfSession(key, on.agent) : undefined;
   return on && order.length > 1 ? order.map((id) => {
-    const hint = accountHint(on.agent, id);
-    return { id, label: accountLabel(on.agent, id) + (id === pin ? ` · ${t("accounts.pinned")}` : "") + (hint ? ` · ${hint}` : ""), on: id === on.id };
+    const name = accountLabel(on.agent, id);
+    const detail = [id === pin ? t("accounts.pinned") : "", accountHint(on.agent, id)].filter(Boolean).join(" · ");
+    return { id, label: detail ? `${name} · ${detail}` : name, name, detail, on: id === on.id };
   }) : undefined;
 }
 
@@ -9649,17 +9663,18 @@ function unpinnable(key: string): boolean {
 }
 
 /** Back to the default order: the pin let go, the AI moved to the first account not at its limit (now, or once its turn is over). */
-function unpinAccount(key: string): void {
+function unpinAccount(key: string, background = false): void {
   const on = accountOn(key);
   if (!on || !unpinnable(key)) return void renderPanes();
   pickedAccounts.set(key, { agent: on.agent, id: on.id, unpin: true });
-  if (sessionStatus(states.get(key), activityOf(key)) !== "working") return void moveToTop(key);
+  if (sessionStatus(states.get(key), activityOf(key)) !== "working") return void moveToTop(key, background);
   topMoves.add(key);
   watchTopMoves();
   renderPanes();
 }
 
-function switchAccount(key: string, id: string): void {
+/** `background`: picked on the phone, so the keys of whoever is at the PC stay where they are. */
+function switchAccount(key: string, id: string, background = false): void {
   if (findByKey(key)?.bot !== undefined) return;
   const on = accountOn(key);
   // Picking the one it is on takes back a pick still waiting for the turn to end.
@@ -9669,10 +9684,10 @@ function switchAccount(key: string, id: string): void {
     // Picking the account it is on pins it: no move, no restart (main answers none); already pinned: nothing.
     if (pinOfSession(key, on.agent) === id) return void renderPanes();
     pickedAccounts.set(key, { agent: on.agent, id });
-    return void moveToTop(key);
+    return void moveToTop(key, background);
   }
   pickedAccounts.set(key, { agent: on.agent, id });
-  if (sessionStatus(states.get(key), activityOf(key)) !== "working") return void moveToTop(key);
+  if (sessionStatus(states.get(key), activityOf(key)) !== "working") return void moveToTop(key, background);
   topMoves.add(key);
   watchTopMoves();
   // Its tab shows the pick waiting ("개인 → 회사") until the turn is over.
@@ -9691,7 +9706,7 @@ async function pickAccount(key: string): Promise<void> {
 }
 
 /** One folder's AI onto the top account (or the one picked by hand), its conversation going on; nothing typed to it, as it was not working. */
-async function moveToTop(key: string): Promise<void> {
+async function moveToTop(key: string, background = false): Promise<void> {
   const found = findByKey(key);
   const executor = sessionExecutors.get(key);
   if (accountMoves.has(key) && found && isAccountAgent(executor)) {
@@ -9726,7 +9741,7 @@ async function moveToTop(key: string): Promise<void> {
     movedAt.set(key, Date.now());
     // Read again once ownScreenLine gives in: a quiet screen brings no capture of its own.
     setTimeout(() => capturePreview(key), 30_500);
-    await restartPaneSession(found.node.id, found.repo.id, { executor, resume: true });
+    await restartPaneSession(found.node.id, found.repo.id, { executor, resume: true, background });
   } finally {
     accountMoves.delete(key);
     renderPanes();
@@ -9751,7 +9766,7 @@ function moveEachToTop(keys: string[]): { now: number; later: number } {
   return { now: keys.length - later, later };
 }
 
-/** Every 2 s while some wait: each one no longer working (nor mid-move) is moved. */
+/** Every 2 s while some wait: each one no longer working (nor mid-move) is moved, but not over a question or words being written there (the restart would lose them), nor taking the keys. */
 function watchTopMoves(): void {
   if (topMoves.size === 0 || topMoveTimer !== undefined) return;
   topMoveTimer = setInterval(() => {
@@ -9760,9 +9775,9 @@ function watchTopMoves(): void {
         topMoves.delete(key);
         pickedAccounts.delete(key);
       }
-      else if (!accountMoves.has(key) && sessionStatus(states.get(key), activityOf(key)) !== "working") {
+      else if (!accountMoves.has(key) && sessionStatus(states.get(key), activityOf(key)) !== "working" && !menuOnScreen(key) && !sessionCard(key) && !unsentHere(key)) {
         topMoves.delete(key);
-        void moveToTop(key);
+        void moveToTop(key, true);
       }
     }
     if (topMoves.size === 0) {
@@ -10212,7 +10227,7 @@ const setupFacts = (view: PhoneSettingsView): SetupFacts => ({
   appSeen: localStorage.getItem("phoneAppSeen") === "1",
   paired: view.relay.paired,
 });
-const sleepHint = (): string => t(navigator.platform.startsWith("Mac") ? "phone.sleepHintMac" : "phone.sleepHintWin");
+const sleepHint = (): string => t(navigator.platform.startsWith("Mac") ? "phone.sleepHintMac" : navigator.platform.startsWith("Win") ? "phone.sleepHintWin" : "phone.sleepHintLinux");
 function setupSay(text: string, kind: "" | "bad" = ""): void {
   const said = el<HTMLDivElement>("setupNote");
   said.className = `note ${kind}`;
@@ -10572,6 +10587,9 @@ cockpit.onPhoneInputWait((requestId, key, pieces) => {
   // Read in run (at once, in line): a read that throws is a drop main hears of, never a line left waiting without end.
   let aimed = "";
   const instance = () => (findByKey(key) ? sessionInstance.get(key) ?? 0 : NaN);
+  // Claude's model line (phoneSwitch): the chip shows the pick once typed, and it is not typed to another AI come meanwhile.
+  const notClaude = () => (sessionExecutors.get(key) ?? findByKey(key)?.node.agent) !== "claude";
+  const model = notClaude() ? undefined : MODEL_COMMANDS.claude?.models.find((name) => MODEL_COMMANDS.claude!.line(name) === pieces[0]);
   let late = false;
   let drop = false;
   let offAt: number | undefined;
@@ -10594,11 +10612,13 @@ cockpit.onPhoneInputWait((requestId, key, pieces) => {
       return phoneInput({
         step: () => {
           const first = phoneWaits.get(key)?.[0] === requestId;
-          const ready = states.get(key)?.kind === "ready";
+          // Being changed to another AI (continueWith), it is still the one let go that is up: kept for the next one.
+          const move = switching.get(key);
+          const ready = states.get(key)?.kind === "ready" && !phoneSwitching.has(key) && !(move && !move.up);
           // Only the oldest reads the screen (each read is a capture): the rest wait their turn.
           const ask = first && ready && terminals.has(key) ? askOnScreen(key) : undefined;
           offAt = aimed !== "" && ask === "" ? offAt ?? Date.now() : undefined;
-          const step = phoneStep({ sent, now: instance(), first, ready, may: first && ready && mayTypeNow(key, aimed, ask), askOff: offAt === undefined ? 0 : Date.now() - offAt, drop: drop || phoneCancelled.has(requestId) });
+          const step = phoneStep({ sent, now: instance(), first, ready, may: first && ready && mayTypeNow(key, aimed, ask), askOff: offAt === undefined ? 0 : Date.now() - offAt, drop: drop || phoneCancelled.has(requestId) || (model !== undefined && notClaude()) });
           if (late && first && step === "wait") hold(!ready ? "phone.inputHeldStopped" : ask !== undefined && ask !== aimed ? "phone.inputHeldAsk" : "phone.inputHeld");
           return step;
         },
@@ -10608,6 +10628,7 @@ cockpit.onPhoneInputWait((requestId, key, pieces) => {
           const entry = terminals.get(key);
           const stops = first === "\x1b" && !rest.length && (sessionExecutors.get(key) ?? findByKey(key)?.node.agent) === "claude" && entry !== undefined && liveLine(screenLines(entry.term).join("\n")) !== undefined;
           typeInto(key, first!);
+          if (model !== undefined) chatViews.get(key)?.picked(model);
           if (stops) {
             markDraft(key);
             clearPutBack(key);
@@ -10632,7 +10653,7 @@ cockpit.onPhoneInputWait((requestId, key, pieces) => {
           cockpit.replyPhoneInput(requestId, "queued");
         },
         // 버리기 is the person's own: nothing to say.
-        dropped: (why) => void (drop || phoneSaid(key, why === "late" || phoneCancelled.has(requestId) ? "phone.inputDroppedLate" : instance() === sent ? "phone.inputDroppedAsk" : "phone.inputDropped")),
+        dropped: (why) => void (drop || (model !== undefined && notClaude()) || phoneSaid(key, why === "late" || phoneCancelled.has(requestId) ? "phone.inputDroppedLate" : instance() === sent ? "phone.inputDroppedAsk" : "phone.inputDropped")),
       });
     },
     // Typed here: main only logs it and tells the desktop, as for its own write.
@@ -10677,6 +10698,81 @@ cockpit.onPhoneAnswer((requestId, key, form, answers) => {
     cockpit.replyPhoneAnswer(requestId, result);
   });
 });
+/** Sessions the phone is moving to another AI or Codex model: no second pick into one on its way. */
+const phoneSwitching = new Set<string>();
+/** `read`, or undefined once it failed or took too long: the phone's menu shows the rest rather than nothing. */
+const within = <T>(read: Promise<T>, ms: number): Promise<T | undefined> =>
+  Promise.race([read.catch(() => undefined), new Promise<undefined>((done) => setTimeout(() => done(undefined), ms))]);
+/**
+ * The chat chip's menu for the phone (GET /api/switch), or one of it picked (POST), as the chip itself does it. Unlike
+ * the chip, another AI waits too for the work and the question on screen to end: the phone may not see what it would drop.
+ */
+async function phoneSwitch(key: string, pick?: { kind: PhoneSwitchKind; id: string }): Promise<PhoneSwitchReply> {
+  const found = findByKey(key);
+  const kind = sessionExecutors.get(key) ?? found?.node.agent;
+  if (!found || found.terminal || !isAgentKind(kind)) return { error: "gone" };
+  const command = MODEL_COMMANDS[kind];
+  // Claude's model line starts nothing again; the rest do.
+  const block = (midTurn: boolean, restarts: boolean): PhoneSwitchBlock | undefined => {
+    const entry = terminals.get(key);
+    // Up after a move, it takes the next pick, unless the handoff typed into it is not in its record yet: lost with it.
+    const move = switching.get(key);
+    if (!entry || (move && (!move.up || move.typed)) || accountMoves.has(key) || phoneSwitching.has(key)) return "offline";
+    const why = menuOnScreen(key) ? "question" : modelBlock(takesTyping(key), sessionCard(key), sessionStatus(states.get(key), activityOf(key)), midTurn);
+    // A turn just begun is no "working" yet (pet.ts WORK_MS): its spinner's line says so.
+    return why ?? (!midTurn && liveLine(screenLines(entry.term).join("\n")) !== undefined ? "working" : restarts && unsentHere(key) ? "typing" : undefined);
+  };
+  // A bot keeps its AI, and its AI's account.
+  const own = found.bot === undefined;
+  const chat = chatAgent(kind) ? chatFor(key) : undefined;
+  // The last report stands in for one slow to come. A pick needs none: an AI not there after all is said as the PC says it.
+  const last = agentReports.get(found.node.id)?.report;
+  const [codex, reports] = await Promise.all([
+    own && kind === "codex" ? within(cockpit.codexModels(found.node.id), 8000) : undefined,
+    !own || pick ? undefined
+      : within(agentReportOf(found.node.id, 30_000), 8000).then((got) => got ?? (last && within(last, 100))),
+    // The model on now, as its record says; nothing to wait for on a pick.
+    pick ? undefined : chat && within(chat.refresh(), 8000),
+  ]);
+  const model = chat?.model();
+  const models: PhoneSwitchChoice[] = command
+    ? command.models.map((name) => ({ id: name, label: name.charAt(0).toUpperCase() + name.slice(1), ...(model?.includes(name) ? { on: true as const } : {}) }))
+    : (codex ?? []).map(({ slug, name }) => ({ id: slug, label: name, ...(model === slug ? { on: true as const } : {}) }));
+  const accounts: PhoneSwitchChoice[] = (accountChoices(key) ?? []).map(({ id, name, detail, on }) => ({ id: id || "=default", label: name, ...(detail ? { detail } : {}), ...(on ? { on: true as const } : {}) }));
+  // "=" starts no account id (pickAccount); this PC's own login has an empty one, which the phone cannot send.
+  if (accounts.length > 0 && unpinnable(key)) accounts.push({ id: "=unpin", label: t("accounts.unpin"), reset: true });
+  const installed = (reports ?? []).filter((account) => account.version !== undefined && !account.unknown).map((account) => account.kind);
+  const ais: PhoneSwitchChoice[] = modelMenu(kind, installed).others.map(({ kind: other, terminalOnly }) => ({ id: other, label: agents[other].label, ...(terminalOnly ? { terminal: true as const } : {}) }));
+  const atWork = () => sessionStatus(states.get(key), activityOf(key)) === "working";
+  // An account picked at work waits for the turn, and for unsent words, on its own (watchTopMoves).
+  const blockOf = (one: PhoneSwitchKind) => block(one === "account" ? atWork() : one === "model" && command?.midTurn === true, one === "account" ? !atWork() : one === "ai" || !command);
+  if (!pick) {
+    const blocked: PhoneSwitchMenu["blocked"] = {};
+    for (const one of ["model", "account", "ai"] as const) {
+      const why = blockOf(one);
+      if (why) blocked[one] = why;
+    }
+    return { agent: agents[kind].label, models, ...(command?.alsoDefault ? { alsoDefault: true } : {}), accounts, ais, blocked };
+  }
+  // The session may have gone to another AI while the lists were read.
+  if ((sessionExecutors.get(key) ?? found.node.agent) !== kind) return { error: "gone" };
+  const why = blockOf(pick.kind);
+  if (why) return { error: why };
+  const to = pick.kind === "model" ? kind : pick.id;
+  if (pick.kind === "ai" ? !own || to === kind : !(pick.kind === "model" ? models : accounts).some((one) => one.id === pick.id)) return { error: "gone" };
+  if (pick.kind === "account") {
+    const later = atWork();
+    if (pick.id === "=unpin") unpinAccount(key, true);
+    else switchAccount(key, pick.id === "=default" ? "" : pick.id, true);
+    return { ok: true, ...(later ? { later } : {}) };
+  }
+  if (pick.kind === "model" && command) return { ok: true, line: command.line(pick.id) };
+  if (!isAgentKind(to)) return { error: "gone" };
+  phoneSwitching.add(key);
+  void continueWith(found.node.id, found.repo.id, to, pick.kind === "model" ? pick.id : undefined, true).catch(() => undefined).then(() => phoneSwitching.delete(key));
+  return { ok: true };
+}
+cockpit.onPhoneSwitch((requestId, key, pick) => void phoneSwitch(key, pick).catch((): PhoneSwitchReply => ({ error: "gone" })).then((reply) => cockpit.replyPhoneSwitch(requestId, reply)));
 cockpit.onPhoneTerminal((nodeId, repoId) => {
   if (findByKey(sessionKey(nodeId, repoId, true))) void openQuietly(nodeId, repoId, true);
 });

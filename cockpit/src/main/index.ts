@@ -68,7 +68,7 @@ import { authenticodeOf, patchTrusted, runPatchExe, swapArgs, unpackPatch } from
 import { beginOutage, cutOff, failedTry, joinRunning, olderThanTunnel, quietRetry, type Outage } from "./share-outage.ts";
 import { dialogRequest, replyChecks, replyIndex, type AskOptions } from "./app-dialog.ts";
 import { ALWAYS, APPROVAL_WAIT_MS, ONCE, REFUSE, approveDelegation, instructionsPreview } from "./delegate-approval.ts";
-import { containingRepo, freeCopyName, transferProblem, type EntryAction } from "../browse/entry-ops.ts";
+import { containingRepo, freeCopyName, insideRepo, registeredAt, transferProblem, type EntryAction } from "../browse/entry-ops.ts";
 import { getTree, putTree } from "../ssh/tree-copy.ts";
 import { openForEdit, saveEdited, type FileStore } from "./edit-file.ts";
 import { folderPath, resolveTarget } from "../browse/target.ts";
@@ -4381,7 +4381,7 @@ app.whenReady().then(() => {
     // but cutting, renaming or deleting it would act on the registration,
     // which is the rail's to change.
     const repo = containingRepo(node.repos, path);
-    const root = repo ? undefined : node.repos.find((candidate) => candidate.path.replace(/\/+$/, "") === path.replace(/\/+$/, ""));
+    const root = registeredAt(node.repos, path);
     if (!repo && !root) return;
     const base = (repo ?? root)!.path.replace(/\/+$/, "");
     const send = (action: EntryAction) => () => event.sender.send(channels.fileAction, action, nodeId, path, isDirectory);
@@ -4394,7 +4394,7 @@ app.whenReady().then(() => {
     // file from one is a download away.
     const reveal: MenuItemConstructorOptions[] = node.kind === "local"
       ? [{
-          label: t(process.platform === "darwin" ? "files.revealFinder" : "files.revealExplorer"),
+          label: t(process.platform === "darwin" ? "files.revealFinder" : process.platform === "win32" ? "files.revealExplorer" : "files.revealFiles"),
           click: () => shell.showItemInFolder(normalize(path)),
         }]
       : [];
@@ -4460,13 +4460,16 @@ app.whenReady().then(() => {
 
   // To the Recycle Bin or Trash here, where it can come back from. A node
   // has neither, so there it is gone -- which the question says first.
-  ipcMain.handle(channels.deleteEntry, async (event, nodeId: string, path: string): Promise<{ ok: boolean }> => {
+  ipcMain.handle(channels.deleteEntry, async (event, nodeId: string, path: string, isDirectory: boolean): Promise<{ ok: boolean }> => {
     const node = requireNode(nodeId);
     if (typeof path !== "string" || !containingRepo(node.repos, path)) return entryFailed(t("files.outside"));
     const ask = {
       type: "warning" as const,
-      message: t("files.deleteAsk", { name: path.slice(path.lastIndexOf("/") + 1) }),
-      detail: t(node.kind === "local" ? "files.deleteToTrash" : "files.deleteForever"),
+      message: t(isDirectory ? "files.deleteFolderAsk" : "files.deleteAsk", { name: path.slice(path.lastIndexOf("/") + 1) }),
+      // A folder in the tree looks much like one on the list, so its question says the files go, and how to take one off the list instead.
+      detail: isDirectory
+        ? `${t(node.kind === "local" ? "files.deleteFolderToTrash" : "files.deleteFolderForever")}\n\n${t("files.deleteFolderListOnly")}`
+        : t(node.kind === "local" ? "files.deleteToTrash" : "files.deleteForever"),
       buttons: [t("files.delete"), t("common.cancel")],
       defaultId: 1,
       cancelId: 1,
@@ -4553,7 +4556,7 @@ app.whenReady().then(() => {
       const from = requireNode(source.nodeId);
       const path = typeof source.path === "string" ? source.path.replace(/\/+$/, "") : "";
       // Another PC's entry comes from its tree, so from a registered folder; this PC's may come from Explorer.
-      if (path === "" || (from.kind !== "local" && !containingRepo(from.repos, path))) return entryFailed(t("files.outside"));
+      if (path === "" || (from.kind !== "local" && !(move ? containingRepo : insideRepo)(from.repos, path))) return entryFailed(t("files.outside"));
       if (from.id === to.id && (into === path || into.startsWith(`${path}/`))) return entryFailed(t("files.intoItself"));
       const name = path.slice(path.lastIndexOf("/") + 1).normalize("NFC");
       if (move && taken.has(name)) return entryFailed(t("files.nameTaken"));
@@ -4635,7 +4638,7 @@ app.whenReady().then(() => {
   ipcMain.handle(channels.prepareDragOut, async (_event, nodeId: string, path: string): Promise<boolean> => {
     dragReady = undefined;
     const node = requireNode(nodeId);
-    if (typeof path !== "string" || containingRepo(node.repos, path) === undefined) return false;
+    if (typeof path !== "string" || insideRepo(node.repos, path) === undefined) return false;
     let file = path;
     if (node.kind !== "local") {
       const ready = await machineOf(node).ready();

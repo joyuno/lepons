@@ -194,6 +194,9 @@ interface DemoSession {
   subagents?: PhoneSubagent[];
   /** A worktree's: its original folder; its folder is the task's name. */
   worktreeOf?: string;
+  /** The AI and model picked in the demo; Claude Code on Opus until then. */
+  ai?: string;
+  model?: string;
   /** A bot's session: the bot's name. The 봇 tab opens it; the sessions tab leaves it out. */
   bot?: string;
 }
@@ -418,11 +421,11 @@ export function createDemo(emit: <E extends keyof PhoneEvents>(name: E, data: Ph
   /** The pretend PC's folders with nothing open: one tap opens a fresh session there, as the PC would. */
   const closed: Array<{ id: string; folder: string; worktreeOf?: string }> = [{ id: "de0000000000000f", folder: "landing-page" }];
   const state = (): ReplyOf<"GET /api/state"> => ({
-    sessions: sessions.map(({ id, pc, folder, mood, agent, preview, pane, events, summary, subagents, worktreeOf, bot }) => {
+    sessions: sessions.map(({ id, pc, folder, mood, agent, preview, pane, events, summary, subagents, worktreeOf, bot, ai }) => {
       const steps = events.flatMap((event): StepKind[] => (event.kind === "note" ? [] : [event.kind])).slice(-5);
       return {
         id, pc: pc ?? words.pc, folder, mood, agent, preview, ...(pane ? { pane } : {}), ...(steps.length ? { steps } : {}),
-        ...(summary ? { summary } : {}), ...(subagents ? { subagents } : {}), ...(agent ? { agentName: "Claude Code" } : {}),
+        ...(summary ? { summary } : {}), ...(subagents ? { subagents } : {}), ...(agent ? { agentName: ai ?? "Claude Code", switchable: true as const } : {}),
         ...(worktreeOf ? { worktreeOf, worktree: folder } : {}),
         ...(bot ? { bot } : {}),
       };
@@ -665,6 +668,29 @@ export function createDemo(emit: <E extends keyof PhoneEvents>(name: E, data: Ph
       } else if (typeof fields.text === "string") {
         answer(target, pieces[0], fmt(words.echo, { text: pieces[0]! }));
       }
+      return ok(at, { ok: true });
+    }
+    if (at === "GET /api/switch") {
+      if (!session?.agent) return fail(404, "session");
+      const now = session.ai ?? "Claude Code";
+      const claude = now === "Claude Code";
+      return ok(at, {
+        agent: now,
+        models: (claude ? ["Fable", "Opus", "Sonnet", "Haiku"] : ["GPT-6.1", "GPT-6.1 mini"]).map((label, i) => ({ id: label, label, ...((session.model ?? (claude ? "Opus" : "GPT-6.1")) === label ? { on: true as const } : {}) })),
+        accounts: [],
+        ais: [claude ? { id: "Codex", label: "Codex" } : { id: "Claude Code", label: "Claude Code" }],
+        blocked: session.mood === "waiting" ? { model: "question", ai: "question" } : session.mood === "working" ? { ai: "working" } : {},
+      });
+    }
+    if (at === "POST /api/switch") {
+      const fields = typeof body === "object" && body !== null ? (body as Unproven<typeof at>) : {};
+      const target = find(fields.s);
+      if (!target?.agent || typeof fields.id !== "string") return fail(404, "session");
+      if (fields.kind === "ai") {
+        target.ai = fields.id;
+        delete target.model;
+      } else target.model = fields.id;
+      emit("state", state());
       return ok(at, { ok: true });
     }
     if (at === "GET /api/accounts") return ok(at, { pcs: accounts });

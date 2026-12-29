@@ -12,9 +12,9 @@ import { scratchDir } from "../scratch-dir.ts";
 // must move with anything a patch does not carry -- and not with the version,
 // which every patch changes.
 test("the runtime fingerprint follows dependencies, build config and build/, not the version", () => {
-  const tree = ({ version = "1.6.4", electron = "43.7.9", asarUnpack = "**/*.node", icon = "png bytes", extra = {} as Record<string, string> } = {}) => {
+  const tree = ({ version = "1.6.4", electron = "43.7.9", asarUnpack = "**/*.node", icon = "png bytes", linux = {}, extra = {} as Record<string, string> } = {}) => {
     const root = scratchDir("lepons-fp-");
-    writeFileSync(join(root, "package.json"), JSON.stringify({ name: "lepons-cockpit", version, build: { asarUnpack: [asarUnpack] } }));
+    writeFileSync(join(root, "package.json"), JSON.stringify({ name: "lepons-cockpit", version, build: { asarUnpack: [asarUnpack], ...linux } }));
     writeFileSync(join(root, "package-lock.json"), JSON.stringify({
       name: "lepons-cockpit", version, lockfileVersion: 3,
       packages: { "": { name: "lepons-cockpit", version }, "node_modules/electron": { version: electron } },
@@ -30,6 +30,7 @@ test("the runtime fingerprint follows dependencies, build config and build/, not
   assert.match(base, /^[0-9a-f]{12}$/);
   assert.equal(tree({ version: "1.6.5" }), base, "a new version alone");
   assert.equal(tree({ extra: { ".DS_Store": "finder" } }), base, "a dotfile in build/");
+  assert.equal(tree({ linux: { linux: { target: "deb" }, deb: { packageName: "lepons" } } }), base, "the Linux package's config");
   assert.notEqual(tree({ electron: "43.8.0" }), base, "another Electron");
   assert.notEqual(tree({ asarUnpack: "**/*.dll" }), base, "another build config");
   assert.notEqual(tree({ icon: "new png bytes" }), base, "another icon");

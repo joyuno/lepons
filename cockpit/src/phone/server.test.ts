@@ -49,6 +49,11 @@ const deps: PhoneDeps = {
     if (pieces[0] === "kept for later") return Promise.resolve({ queued: "held-1" });
     return key !== "local::C:/work/api";
   },
+  switchMenu: async (key) => (key === "local::C:/work/api" ? { error: "timeout" } : switching),
+  switchTo: async (key, kind, id) => {
+    switched.push([key, kind, id]);
+    return kind === "ai" ? { error: "working" } : kind === "account" ? { later: true } : {};
+  },
   answer: async (key, form, answers) => {
     answered.push([key, form, answers]);
     if (form === "decision-paused" || form === "decision-empty" || form === "decision-failed") return form.slice("decision-".length) as "paused";
@@ -153,6 +158,8 @@ const botSources: BotSource[] = [
 const botCalls: unknown[][] = [];
 const writes: Array<[string, string[]]> = [];
 const answered: Array<[string, string, unknown]> = [];
+const switched: Array<[string, string, string]> = [];
+const switching = { agent: "Claude Code", models: [{ id: "opus", label: "Opus", on: true as const }], accounts: [], ais: [{ id: "codex", label: "Codex" }], blocked: { ai: "working" as const } };
 const kept: string[] = [];
 let cameToFront = 0;
 const uploads: Array<[string, string, number]> = [];
@@ -493,6 +500,34 @@ test("the phone closes a session, and says when its PC could not be told", async
   assert.equal((await post("/api/close", { s: "nope" }, token)).status, 404);
   assert.equal((await post("/api/close", { s: sessionId("local::C:/work/web") })).status, 401);
   assert.equal(closed.length, 2);
+});
+
+test("the phone reads what a session can be changed to, and picks one", async () => {
+  const token = await signIn();
+  const web = sessionId("local::C:/work/web");
+  const shell = sessionId("local::C:/work/web::terminal");
+  switched.length = 0;
+  assert.deepEqual((await get(`/api/switch?s=${web}`, token)).body, switching);
+  assert.equal((await get(`/api/switch?s=${web}`)).status, 401);
+  assert.equal((await get("/api/switch?s=nope", token)).status, 404);
+  assert.equal((await get(`/api/switch?s=${shell}`, token)).status, 403);
+  assert.equal((await get(`/api/switch?s=${sessionId("local::C:/work/api")}`, token)).status, 504);
+
+  assert.deepEqual((await post("/api/switch", { s: web, kind: "model", id: "opus" }, token)).body, { ok: true });
+  assert.deepEqual((await post("/api/switch", { s: web, kind: "account", id: "a" }, token)).body, { ok: true, later: true });
+  const refused = await post("/api/switch", { s: web, kind: "ai", id: "codex" }, token);
+  assert.deepEqual([refused.status, refused.body], [409, { error: "working" }]);
+  assert.deepEqual(switched, [["local::C:/work/web", "model", "opus"], ["local::C:/work/web", "account", "a"], ["local::C:/work/web", "ai", "codex"]]);
+
+  for (const body of [{ s: web, kind: "theme", id: "x" }, { s: web, kind: "model", id: "" }, { s: web, kind: "model", id: 3 }, { s: web, kind: "model", id: "x".repeat(201) }]) {
+    assert.equal((await post("/api/switch", body, token)).status, 400);
+  }
+  assert.equal((await post("/api/switch", { s: shell, kind: "model", id: "opus" }, token)).status, 403);
+  assert.equal((await post("/api/switch", { s: web, kind: "model", id: "opus" })).status, 401);
+  assert.equal(switched.length, 3);
+  // The phone shows the button by this; a plain terminal has none.
+  const list = ((await get("/api/state", token)).body as { sessions: Array<{ id: string; switchable?: true }> }).sessions;
+  assert.deepEqual([web, shell].map((id) => list.find((one) => one.id === id)?.switchable), [true, undefined]);
 });
 
 test("the workflow and listed .md files are readable, nothing else", async () => {

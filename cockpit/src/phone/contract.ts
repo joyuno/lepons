@@ -52,6 +52,8 @@ export interface PhoneSessionView {
   bot?: string;
   /** 자리 비움 기본 답: when the PC answers the question on screen by itself (epoch ms), and with which option. POST /api/auto-keep holds it. */
   auto?: { at: number; n: number; option: string };
+  /** Its model, account and AI can be changed from the phone (GET and POST /api/switch); absent from a PC older than that. */
+  switchable?: true;
   /** The phone's lines the PC kept (POST /api/input `id`) and then dropped, newest last: the phone gives their words back. */
   dropped?: string[];
 }
@@ -222,6 +224,25 @@ export type WorkflowChange = { same: true } | (PhoneWorkflow & { v: string; afte
 
 export type WorkflowReply = ({ ok: true } & PhoneWorkflow) | Extract<SessionWorkflowResult, { ok: false }> | WorkflowChange;
 
+/** What of a session's AI is changed: its model, the account it runs on, or the AI itself. */
+export type PhoneSwitchKind = "model" | "account" | "ai";
+/** Why a change cannot go now: the session takes no typing, a question is on its screen, its AI is at work, or the person at the PC has words there not sent yet (starting it again would lose them). */
+export type PhoneSwitchBlock = "offline" | "question" | "working" | "typing";
+/** `on`: the one it is on. `detail`: an account's usage. `terminal`: an AI with no chat, only its terminal. `reset`: no account, but back to the PC's own order of them. */
+export interface PhoneSwitchChoice { id: string; label: string; detail?: string; on?: true; terminal?: true; reset?: true }
+/** What the PC's chat chip offers for a session, each list empty when there is nothing to pick. */
+export interface PhoneSwitchMenu {
+  /** The AI it runs, as the PC names it ("Claude"). */
+  agent: string;
+  models: PhoneSwitchChoice[];
+  /** The model picked becomes the default for new sessions too (Claude's /model). */
+  alsoDefault?: true;
+  accounts: PhoneSwitchChoice[];
+  ais: PhoneSwitchChoice[];
+  /** The ones that cannot be changed now. An account picked while the AI works is moved to once its turn is over. */
+  blocked: { [K in PhoneSwitchKind]?: PhoneSwitchBlock };
+}
+
 export interface PhoneScreen { data: string; cols: number; rows: number }
 
 export interface PhoneFailure { error: string }
@@ -290,6 +311,13 @@ export interface PhoneRoutes {
    * be reached, so only Lepons let go of it and it may still run there.
    */
   "POST /api/close": { body: { s: string }; reply: { ok: true; here?: true } };
+  /** What `s`'s model, account and AI can be changed to. A PC older than this answers 404. */
+  "GET /api/switch": { query: "s"; reply: PhoneSwitchMenu };
+  /**
+   * One of those picked (`id` a choice's). `later`: done once the AI's turn is over, or the person at the PC stops typing there.
+   * 409 with a PhoneSwitchBlock, or "gone" for a choice no longer there; 504 "timeout" when the PC's window did not answer.
+   */
+  "POST /api/switch": { body: { s: string; kind: PhoneSwitchKind; id: string }; reply: Ok & { later?: true } };
   /** A photo or file for `s`'s AI: the bytes in the message's `bin`, `n` its name on the phone; where the PC saved it. */
   "POST /api/upload": { query: "s&n"; reply: { path: string } };
   /** The PC's bots, as its 자동화 view lists them. A PC older than this answers 404 "not found". */

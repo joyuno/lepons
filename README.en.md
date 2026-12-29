@@ -23,6 +23,7 @@
 |---|---|
 | Windows 10/11 | the `.exe` installer on the [latest release](https://github.com/joyuno/lepons/releases/latest) |
 | macOS (Apple Silicon, M1 or later) | the `.dmg` on the [latest release](https://github.com/joyuno/lepons/releases/latest) |
+| Ubuntu 24.04, Debian 12 or later (x64, beta) | the `.deb` on the [latest release](https://github.com/joyuno/lepons/releases/latest) |
 | iPhone | Get it on the [App Store](https://apps.apple.com/app/id6829282468). |
 | Android | Get it on [Google Play](https://play.google.com/store/apps/details?id=app.lepons.mobile). |
 
@@ -30,6 +31,7 @@
 
 - **Windows**: run the `.exe`. The installer can be shown in Korean, English or Chinese. If "Windows protected your PC" appears, choose **More info → Run anyway**; the app has no code-signing certificate, which is what triggers the warning. If your browser blocks the download, choose **Keep**.
 - **macOS**: open the `.dmg` and drag Lepons into Applications. From 1.10.9 on, new versions install from the in-app update and folder permissions stay. The app is signed and notarized by Apple, so it opens without a warning. From 1.9.6 the in-app update opens the new `.dmg`; drag the new app over the old one and its folder permissions stay.
+- **Ubuntu and Debian (beta)**: in the folder you downloaded to, run `sudo apt install ./Lepons-*-amd64.deb`. When a new version is out, the app tells you; get it from the download page and install it the same way.
 
 ## What it does
 
@@ -139,7 +141,7 @@ On the first launch a short guide walks through the main buttons. To see it agai
 
 ### Requirements
 
-- **This PC**: Windows 10/11 or macOS (Apple Silicon)
+- **This PC**: Windows 10/11, macOS (Apple Silicon), or Ubuntu and Debian (beta)
 - **Remote machines**: SSH access (password or key); tmux recommended
 - **AI agents**: the agents you use, installed and signed in. If one is missing, Lepons offers to install it and types the official installer into that machine's terminal.
 - **Phone (optional)**: the Lepons app. It does not have to be on the same network as the PC. When the PC wakes or its network comes back, it reconnects to the phone at once. One phone connects to a PC, and one phone can keep several PCs paired.
@@ -162,7 +164,7 @@ Not Lepons. SSH is enough, and tmux is recommended so work survives a dropped co
 Yes. Windows has its SSH server off, so in that PC's Lepons turn on the **Allow other PCs to connect** switch under **⚙ Settings → Remote PCs**. It turns on the OpenSSH server and opens the firewall only to SSH from the same network (LAN), on Private and Domain networks. It stays closed on Public networks such as a café's. Under the switch you see the current firewall and SSH state, and how to set it up yourself. On a work PC, ask your IT team first.
 
 **How do updates work?**
-Lepons checks for a new version when it starts and tells you. **Update now** downloads and installs it inside the app. For macOS releases that cannot update in place, it opens the download page. Your machines and settings stay.
+Lepons checks for a new version when it starts and tells you. **Update now** downloads and installs it inside the app. For macOS releases that cannot update in place, and on Ubuntu and Debian, it opens the download page. Your machines and settings stay.
 
 **How long does a phone sign-in last?**
 Ten hours. The phone cannot reach a PC that is asleep, so turn off sleep in the PC's power settings.

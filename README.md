@@ -23,6 +23,7 @@
 |---|---|
 | Windows 10/11 | [최신 릴리스](https://github.com/joyuno/lepons/releases/latest)의 `.exe` 설치 파일 |
 | macOS (Apple Silicon, M1 이상) | [최신 릴리스](https://github.com/joyuno/lepons/releases/latest)의 `.dmg` |
+| Ubuntu 24.04, Debian 12 이상 (x64, 베타) | [최신 릴리스](https://github.com/joyuno/lepons/releases/latest)의 `.deb` |
 | iPhone | [App Store](https://apps.apple.com/app/id6829282468)에서 받습니다. |
 | Android | [Google Play](https://play.google.com/store/apps/details?id=app.lepons.mobile)에서 받습니다. |
 
@@ -30,6 +31,7 @@
 
 - **Windows**: 받은 `.exe`를 실행합니다. 설치 화면은 한국어·영어·중국어 중에서 고를 수 있습니다. "Windows의 PC 보호" 창이 뜨면 **추가 정보 → 실행**을 누릅니다. 코드 서명 인증서가 없는 앱이라 뜨는 경고입니다. 브라우저가 다운로드를 막으면 **유지**를 고릅니다.
 - **macOS**: `.dmg`를 열고 Lepons를 응용 프로그램 폴더로 끌어다 놓습니다. 1.10.9부터는 앱 안의 업데이트로 새 버전을 받고, 폴더 접근 권한도 그대로 유지됩니다. Apple 서명과 공증을 받은 앱이라 경고 없이 열립니다. 1.9.6부터는 앱 안의 업데이트가 새 `.dmg`를 열어 주고, 새 앱을 같은 자리에 끌어다 놓으면 폴더 권한도 그대로 남습니다.
+- **Ubuntu·Debian (베타)**: 받은 폴더에서 `sudo apt install ./Lepons-*-amd64.deb`를 실행합니다. 새 버전이 나오면 앱이 알려 주고, 다운로드 페이지에서 받아 같은 방법으로 설치합니다.
 
 ## 무엇을 하나요
 
@@ -139,7 +141,7 @@
 
 ### 필요한 것
 
-- **이 PC**: Windows 10/11 또는 macOS(Apple Silicon)
+- **이 PC**: Windows 10/11, macOS(Apple Silicon) 또는 Ubuntu·Debian(베타)
 - **원격 PC**: SSH 접속(비밀번호 또는 키). tmux 권장
 - **AI 에이전트**: 쓸 에이전트의 설치와 로그인. 없으면 Lepons가 지금 설치할지 묻고 그 PC의 터미널에 공식 설치 명령을 넣어 줍니다.
 - **폰(선택)**: Lepons 앱. PC와 같은 네트워크에 있지 않아도 됩니다. PC가 잠자기에서 깨거나 네트워크가 돌아오면 폰 연결을 바로 다시 잇습니다. PC 한 대에는 폰 하나가 연결되고, 폰 하나에는 PC를 여러 대 연결해 둘 수 있습니다.
@@ -162,7 +164,7 @@ Lepons는 설치하지 않습니다. SSH만 되면 되고 끊겨도 작업이 �
 네. Windows는 SSH 서버가 꺼져 있으니, 그 PC의 Lepons에서 **⚙ 설정 → 원격 PC 관리**의 **다른 PC의 연결 허용** 스위치를 켭니다. OpenSSH 서버를 켜고 방화벽은 개인·도메인 네트워크에서 같은 네트워크(LAN)의 SSH만 엽니다. 카페 같은 공용 네트워크에서는 열리지 않습니다. 스위치 아래에 지금 방화벽·SSH 상태와 직접 설정하는 방법이 나옵니다. 회사 PC라면 먼저 IT 담당자에게 승인을 받아 주세요.
 
 **업데이트는 어떻게 하나요?**
-Lepons를 켤 때 새 버전을 확인하고 알려 줍니다. **지금 업데이트**를 누르면 앱 안에서 받아 설치합니다. 앱 안 업데이트가 안 되는 macOS 릴리스는 다운로드 페이지를 엽니다. 등록한 PC와 설정은 그대로 남습니다.
+Lepons를 켤 때 새 버전을 확인하고 알려 줍니다. **지금 업데이트**를 누르면 앱 안에서 받아 설치합니다. 앱 안 업데이트가 안 되는 macOS 릴리스와 Ubuntu·Debian에서는 다운로드 페이지를 엽니다. 등록한 PC와 설정은 그대로 남습니다.
 
 **폰 로그인은 얼마나 유지되나요?**
 한 번 로그인하면 10시간 동안 유지됩니다. PC가 잠자기에 들어가면 폰에서 접속할 수 없으니, 전원 설정에서 잠자기를 꺼 두세요.

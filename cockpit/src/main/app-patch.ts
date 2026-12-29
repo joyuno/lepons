@@ -20,14 +20,15 @@ import { createGunzip } from "node:zlib";
  * What a patch must not change, read from the source tree at build time:
  * the locked dependencies (Electron and the native modules among them), the
  * electron-builder config and build/ -- but not the app's own version, which
- * is exactly what a patch changes. From the lockfile rather than the built
+ * is exactly what a patch changes, nor the Linux package's config: Linux has no
+ * patches, and a change there must not cost Windows its own. From the lockfile rather than the built
  * files, so a rebuild of the same native modules (npm ci) still matches.
  */
 export function runtimeFingerprint(root: string): string {
   const lock = JSON.parse(readFileSync(join(root, "package-lock.json"), "utf8"));
   delete lock.version;
   delete lock.packages?.[""]?.version;
-  const { build } = JSON.parse(readFileSync(join(root, "package.json"), "utf8"));
+  const { linux: _linux, deb: _deb, ...build } = JSON.parse(readFileSync(join(root, "package.json"), "utf8")).build;
   const hash = createHash("sha256").update(JSON.stringify([lock, build]));
   // Dotfiles are not part of the build -- a .DS_Store Finder leaves, say.
   // Folders too (mac-strings/<lang>.lproj), by path with forward slashes.

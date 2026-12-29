@@ -8,7 +8,7 @@ import { reflow } from "./copied.ts";
 import { menuFrom } from "./menu.ts";
 import { statusFrom } from "./status.ts";
 import { lampState, moods, sessionGlyph, type PhoneBot } from "./types.ts";
-import { accountsOf, commandsOf, filesOf, screenOf, stateOf, workflowChangeOf, workflowOf } from "./validate.ts";
+import { accountsOf, commandsOf, filesOf, screenOf, stateOf, switchMenuOf, workflowChangeOf, workflowOf } from "./validate.ts";
 import { createDemo } from "../demo.ts";
 import { decisionAsk } from "../../../cockpit/src/main/phone-host.ts";
 import { heldAsk } from "../../../cockpit/src/phone/held.ts";
@@ -254,6 +254,32 @@ test("demo: usage card, AI accounts and a PC to reconnect, with the PC's limit",
     assert.equal((await reconnect("ffffffffffffffff")).status, 404);
     assert.equal((await reconnect(off.id)).status, 200);
     assert.equal((await reconnect(off.id)).status, 429);
+  } finally {
+    demo.stop();
+  }
+});
+
+test("a switch menu is checked: a bad choice is dropped, a bad frame is no menu", () => {
+  assert.deepEqual(switchMenuOf({
+    agent: "Codex", models: [{ id: "m", label: "M", on: true, secret: "x" }, { id: "", label: "none" }, { id: 3, label: "n" }], alsoDefault: "yes",
+    accounts: [], ais: [{ id: "grok", label: "Grok", terminal: true }], blocked: { model: "question", ai: "soon", other: "working" },
+  }), { agent: "Codex", models: [{ id: "m", label: "M", on: true }], accounts: [], ais: [{ id: "grok", label: "Grok", terminal: true }], blocked: { model: "question" } });
+  assert.equal(switchMenuOf({ agent: "Codex", models: [], accounts: [] }), undefined);
+  assert.equal(switchMenuOf(null), undefined);
+});
+
+test("demo: a session's model and AI change, and the header says so", async () => {
+  const demo = createDemo(() => undefined);
+  try {
+    const session = async () => stateOf((await demo.request("GET", "/api/state")).body)!.sessions.find((one) => one.switchable)!;
+    const { id } = await session();
+    const menu = async () => switchMenuOf((await demo.request("GET", `/api/switch?s=${id}`)).body)!;
+    assert.equal((await menu()).models.find((one) => one.on)?.label, "Opus");
+    await demo.request("POST", "/api/switch", { body: { s: id, kind: "model", id: "Haiku" } });
+    assert.equal((await menu()).models.find((one) => one.on)?.label, "Haiku");
+    await demo.request("POST", "/api/switch", { body: { s: id, kind: "ai", id: "Codex" } });
+    assert.equal((await menu()).agent, "Codex");
+    assert.equal(stateOf((await demo.request("GET", "/api/state")).body)!.sessions.find((one) => one.id === id)?.agentName, "Codex");
   } finally {
     demo.stop();
   }

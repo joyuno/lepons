@@ -467,6 +467,7 @@ for (const adapter of adapters) {
       assert.ok(!existsSync(path("note.md")));
       assert.deepEqual(await machine.remove(path("docs")), { ok: true });
       assert.ok(!existsSync(path("docs")));
+      assert.deepEqual(await machine.remove(path("docs")), { ok: true }, "already gone is not an error");
       // Here it went to the Trash, where it can come back from; there is none over SSH.
       assert.equal(trashed.includes(path("docs")), !isSsh);
     });
@@ -841,7 +842,8 @@ test("a local machine goes to the Trash it was given, and says when that fails",
     ...unreachable,
     trash: async () => { throw new Error("bin is full"); },
   });
-  assert.deepEqual(await machine.remove("/x"), { ok: false, reason: "failed", detail: "bin is full" });
+  // A file that is there: one already gone counts as removed.
+  assert.deepEqual(await machine.remove(import.meta.filename), { ok: false, reason: "failed", detail: "bin is full" });
 });
 
 test("a PC over SSH answers for its tmux sessions in one command, and silence says nothing", async () => {

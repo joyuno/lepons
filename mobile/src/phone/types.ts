@@ -14,8 +14,9 @@ import type { PhonePc as PcPhonePc, PhoneState as PcPhoneState, PhoneUsage, Phon
  *   MAX_INPUT, matchFiles, reflow), run against the originals.
  */
 export type { PhoneSubagent, PhoneSummary, SessionWorkflow, WorkflowItem } from "../../../cockpit/src/shared/ipc.ts";
-export type { CommandSuggestion, PcAccounts, PhoneApproval, PhoneApprovalAnswer, PhoneBot, PhoneExecutor, PhoneFeedItem, PhoneFolder, PhoneJob, PhoneRoomItem, PhoneSessionView, PhoneTemplate, When } from "../../../cockpit/src/phone/contract.ts";
+export type { CommandSuggestion, PcAccounts, PhoneApproval, PhoneApprovalAnswer, PhoneBot, PhoneExecutor, PhoneFeedItem, PhoneFolder, PhoneJob, PhoneRoomItem, PhoneSessionView, PhoneSwitchBlock, PhoneSwitchChoice, PhoneSwitchKind, PhoneSwitchMenu, PhoneTemplate, When } from "../../../cockpit/src/phone/contract.ts";
 
+export const switchBlocks = ["offline", "question", "working", "typing"] as const;
 export const moods = ["waiting", "failed", "working", "done", "idle"] as const;
 export type Mood = (typeof moods)[number];
 /** What a session's lamp and word show: its mood, or a terminal its AI has left. */

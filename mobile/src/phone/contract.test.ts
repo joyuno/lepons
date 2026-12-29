@@ -7,7 +7,7 @@ import { PhoneAuth } from "../../../cockpit/src/phone/auth.ts";
 import { createPhoneApi, usageSummary, type PhoneDeps } from "../../../cockpit/src/phone/server.ts";
 import { folderLister } from "./folder-list.ts";
 import { tokenStatsOf } from "./token-stats.ts";
-import { accountsOf, botPlacesOf, botsOf, commandsOf, filesOf, memoryOf, roomOf, screenOf, stateOf, workflowOf } from "./validate.ts";
+import { accountsOf, botPlacesOf, botsOf, commandsOf, filesOf, memoryOf, roomOf, screenOf, stateOf, switchMenuOf, workflowOf } from "./validate.ts";
 
 const path =(relative: string) => fileURLToPath(new URL(relative, import.meta.url)).replaceAll("\\", "/");
 const contract = path("../../../cockpit/src/phone/contract.ts");
@@ -115,9 +115,15 @@ test("what the real server sends, every optional field filled, the phone's reade
     { kind: "handoff" as const, at: 9, from: "정리", to: "리뷰어", text: "봐 줘" },
   ];
 
+  const switching = {
+    agent: "Claude Code", models: [{ id: "opus", label: "Opus", on: true as const }], alsoDefault: true as const,
+    accounts: [{ id: "a", label: "업무", detail: "5h 92%" }, { id: "=unpin", label: "기본 순서로", reset: true as const }], ais: [{ id: "grok", label: "Grok", terminal: true as const }], blocked: { model: "question" as const, account: "offline" as const, ai: "working" as const },
+  };
+
   const auth = new PhoneAuth();
   const token = auth.open(Date.now(), 0);
   const api = createPhoneApi({
+    switchMenu: async () => switching,
     sessions: () => [{ key, nodeId, repoId, terminal, ...view }],
     isAgent: () => true,
     screen: () => screen,
@@ -157,7 +163,7 @@ test("what the real server sends, every optional field filled, the phone's reade
   try {
     const state = await body("/api/state");
     const id = (state.sessions as Array<{ id: string }>)[0]!.id;
-    assert.deepEqual(state.sessions, [{ id, agent: true, ...view }], "the server sends each field under its name");
+    assert.deepEqual(state.sessions, [{ id, agent: true, switchable: true, ...view }], "the server sends each field under its name");
     assert.deepEqual(state.usage, usage);
     assert.deepEqual(state.approval, approval);
     assert.deepEqual(stateOf(state), state);
@@ -168,6 +174,7 @@ test("what the real server sends, every optional field filled, the phone's reade
 
     const accounts = await body("/api/accounts");
     assert.deepEqual(accountsOf(accounts), [{ pc: "이 PC", agents: [{ name: "Claude Code", state: "in" }] }]);
+    assert.deepEqual(switchMenuOf(await body(`/api/switch?s=${id}`)), switching);
     assert.deepEqual(commandsOf(await body(`/api/commands?s=${id}`)), [{ name: "/compact", description: "d" }]);
     assert.deepEqual(filesOf(await body(`/api/docs?s=${id}`)), ["a.md"]);
     assert.deepEqual(filesOf(await body(`/api/files?s=${id}`)), ["a.ts"]);

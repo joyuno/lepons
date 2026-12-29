@@ -288,7 +288,7 @@ const api: CockpitApi = {
       handler(action, nodeId, path, isDirectory),
     );
   },
-  deleteEntry: (nodeId: string, path: string) => ipcRenderer.invoke(channels.deleteEntry, nodeId, path),
+  deleteEntry: (nodeId: string, path: string, isDirectory: boolean) => ipcRenderer.invoke(channels.deleteEntry, nodeId, path, isDirectory),
   moveEntry: (nodeId: string, from: string, to: string) => ipcRenderer.invoke(channels.moveEntry, nodeId, from, to),
   copyEntry: (nodeId: string, from: string, to: string) => ipcRenderer.invoke(channels.copyEntry, nodeId, from, to),
   placeEntries: (toNodeId: string, dir: string, sources: Array<{ nodeId: string; path: string }>, move: boolean): Promise<{ ok: boolean }> =>
@@ -448,6 +448,10 @@ const api: CockpitApi = {
   onPhoneAnswer: (handler) => {
     ipcRenderer.on(channels.phoneAnswer, (_event, requestId: string, key: string, form: PhoneAskForm, answers: PhoneAnswer[]) => handler(requestId, key, form, answers));
   },
+  onPhoneSwitch: (handler) => {
+    ipcRenderer.on(channels.phoneSwitch, (_event, requestId: string, key: string, pick?: { kind: "model" | "account" | "ai"; id: string }) => handler(requestId, key, pick));
+  },
+  replyPhoneSwitch: (requestId, reply) => ipcRenderer.send(channels.phoneSwitchReply, requestId, reply),
   replyPhoneAnswer: (requestId, result) => ipcRenderer.send(channels.phoneAnswerReply, requestId, result),
   onAskForm: (handler) => {
     ipcRenderer.on(channels.askForm, (_event, key: string, form: PhoneAskForm | undefined) => handler(key, form));

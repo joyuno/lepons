@@ -1344,3 +1344,36 @@ test("a push still held back (60 s since the last) is not swallowed when a held 
   assert.equal(bodies.length, 2, "the held-back push goes, now for the held card");
   assert.deepEqual(bodies[1]!.data, { session: sessionId(KEY) });
 });
+
+test("a switch from the phone is asked of the window, and Claude's model line goes in as the phone's words do", async (t) => {
+  const written: string[] = [];
+  const { deps, snapshot, on, sent, reply } = setup(t, { overrides: {
+    sessionExecutor: new Map([[KEY, "claude"]]),
+    sessions: new Map([[KEY, { state: { kind: "ready" }, write: (data: string) => void written.push(data) }]]) as never,
+  } });
+  snapshot([session("idle")]);
+  const asked = () => sent.findLast(([channel]) => channel === channels.phoneSwitch)!;
+  const answer = (value: unknown) => on.get(channels.phoneSwitchReply)!({}, asked()[1], value);
+  const menu = { agent: "Claude Code", models: [], accounts: [], ais: [], blocked: {} };
+  const read = deps.switchMenu(KEY);
+  assert.deepEqual(asked().slice(2), [KEY, undefined]);
+  answer(menu);
+  assert.deepEqual(await read, menu);
+
+  const refused = deps.switchTo(KEY, "ai", "codex");
+  assert.deepEqual(asked().slice(2), [KEY, { kind: "ai", id: "codex" }]);
+  answer({ error: "question" });
+  assert.deepEqual(await refused, { error: "question" });
+  const account = deps.switchTo(KEY, "account", "a");
+  answer({ ok: true, later: true });
+  assert.deepEqual(await account, { later: true });
+  assert.deepEqual(written, []);
+
+  const model = deps.switchTo(KEY, "model", "opus");
+  answer({ ok: true, line: "/model opus" });
+  await new Promise((done) => setImmediate(done));
+  assert.deepEqual(sent.findLast(([channel]) => channel === channels.phoneInputWait)?.[2], KEY, "the window still guards the person typing there");
+  reply("go");
+  assert.deepEqual(await model, {});
+  await until(() => written.join("").includes("/model opus"));
+});

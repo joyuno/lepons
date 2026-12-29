@@ -8,11 +8,27 @@ import { posixQuote } from "../session/state.ts";
 export type EntryAction = "openToSide" | "newFile" | "newFolder" | "cut" | "copy" | "paste" | "rename" | "delete";
 
 /**
- * The registered folder a path lies strictly inside -- never the folder
- * itself, which is the registration and the rail's to change, and never by
- * climbing out of one with `..`.
+ * The registered folder a path lies strictly inside -- never a registered
+ * folder itself, which is the rail's to change even where it lies inside
+ * another (Downloads and Downloads/app both listed: "delete" on app's row
+ * must not mean its files), and never by climbing out of one with `..`.
  */
 export function containingRepo<T extends { path: string }>(repos: T[], path: string): T | undefined {
+  return registeredAt(repos, path) ? undefined : insideRepo(repos, path);
+}
+
+/** One spelling for one folder, as read/sessions.ts `within` has it (Node's own there; the window loads this file). */
+const spelled = (path: string): string => {
+  const composed = path.normalize("NFC").replace(/\/+$/, "");
+  return /^[A-Za-z]:/.test(composed) ? composed.toLowerCase() : composed;
+};
+
+/** The folder registered at this very path, however its case (Windows) or Hangul (a Mac) is spelled. */
+export const registeredAt = <T extends { path: string }>(repos: T[], path: string): T | undefined =>
+  repos.find((repo) => spelled(repo.path) === spelled(path));
+
+/** As containingRepo, a registered folder inside another counted too: for what only reads it (a drag out, a copy to another PC). */
+export function insideRepo<T extends { path: string }>(repos: T[], path: string): T | undefined {
   if (path.split(/[\\/]/).includes("..")) return undefined;
   return repos.find((repo) => {
     const root = repo.path.replace(/\/+$/, "");

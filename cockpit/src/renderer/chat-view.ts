@@ -912,6 +912,10 @@ export interface ChatView {
   subsRunning(): number;
   /** Words or chips in the composer, or a line sent from here not in the record yet: a restart (dropChat) would lose them. */
   hasDraft(): boolean;
+  /** The model on now: the pick on its way (picked), else the one last read of the record. */
+  model(): string | undefined;
+  /** A model picked for this session elsewhere (the phone), its line typed: shown as the chip's own pick is. */
+  picked(name: string): void;
   /** Lets go of what it watches: the view is not used again. */
   dispose(): void;
 }
@@ -3127,7 +3131,18 @@ export function createChatView(deps: ChatViewDeps): ChatView {
       input.focus();
     },
     subsRunning: () => runningSubs(chatRows(events), runningNow()).length,
-    hasDraft: () => input.value.trim() !== "" || attached.length > 0 || pending.length > 0,
+    // One typed but not entered is in the prompt itself (typedRows), its words perhaps deleted there since.
+    hasDraft: () => input.value.trim() !== "" || attached.length > 0 || pending.some((one) => !one.typed),
+    model() {
+      const kind = deps.agent();
+      return kind === undefined ? undefined : modelPick?.kind === kind ? modelPick.name : shownModel(modelRead, kind);
+    },
+    picked(name) {
+      const kind = deps.agent();
+      if (kind === undefined) return;
+      modelPick = { kind, name, at: Date.now() };
+      syncChip();
+    },
     dispose() {
       // Its gone-card look (goneLater) is cleared below: a card left up would stay until the pane is redrawn.
       disposed = true;

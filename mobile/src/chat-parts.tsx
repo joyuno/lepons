@@ -40,7 +40,7 @@ const BLOCK_DELAY_MAX = 160;
  * A chat's header, drawn here, not by the stack: a native header centres its title on iOS. Back, a picture, the title
  * and a dim line under it (`lamp` before it). `onOpen`: what a tap on the title opens. `children`: under it (the tabs).
  */
-export function ChatHeader({ title, picture, lamp, sub, onOpen, openHint, fallback, children }: { title: string; picture?: ReactNode; lamp?: ReactNode; sub?: string; onOpen?: () => void; openHint?: string; fallback: Href; children?: ReactNode }) {
+export function ChatHeader({ title, picture, lamp, sub, onOpen, openHint, fallback, end, children }: { title: string; end?: ReactNode; picture?: ReactNode; lamp?: ReactNode; sub?: string; onOpen?: () => void; openHint?: string; fallback: Href; children?: ReactNode }) {
   const c = useConnection();
   const { c: p, s } = useSessionTheme();
   return (
@@ -76,6 +76,7 @@ export function ChatHeader({ title, picture, lamp, sub, onOpen, openHint, fallba
             ) : null}
           </View>
         </Pressable>
+        {end}
       </View>
       {children}
     </View>
