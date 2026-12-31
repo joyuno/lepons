@@ -1,8 +1,8 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, symlinkSync, truncateSync, utimesSync, writeFileSync } from "node:fs";
-import { homedir } from "node:os";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, statSync, symlinkSync, truncateSync, utimesSync, writeFileSync } from "node:fs";
+import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, before, describe, test, type TestContext } from "node:test";
 
@@ -451,6 +451,22 @@ for (const adapter of adapters) {
       assert.ok(!missing.ok);
       assert.equal(missing.reason, "failed");
       assert.ok(missing.detail);
+    });
+
+    test("a move to another drive copies, then takes the original away", { skip: isSsh }, async (t) => {
+      const { path } = tree("machine-drive");
+      // Another device by the same machine's own means: a RAM disk on Linux, the drive's share on Windows (admins only).
+      const base = process.platform === "linux" ? "/dev/shm" : process.platform === "win32" ? tmpdir().replace(/^([A-Z]):/i, "\\\\localhost\\$1$$") : "";
+      if (base === "" || !existsSync(base)) return t.skip("no second device here");
+      const away = mkdtempSync(join(base, "lepons-drive-"));
+      try {
+        const to = join(away, "docs").replaceAll("\\", "/");
+        assert.deepEqual(await machine.transfer(path("docs"), to, true), { ok: true });
+        assert.equal(readFileSync(join(to, "deep.md"), "utf8"), "deep\n");
+        assert.ok(!existsSync(path("docs")));
+      } finally {
+        rmSync(away, { recursive: true, force: true });
+      }
     });
 
     test("a dangling link is a name taken too", async (t) => {

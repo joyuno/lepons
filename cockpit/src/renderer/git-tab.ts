@@ -9,6 +9,7 @@ import { createDiffView } from "./git-diff-view.ts";
 import { attachHover } from "./hover.ts";
 import { lucide, lucideIcon } from "./lucide.ts";
 import type { ChangesView, PaneChanges } from "./workspace.ts";
+import { takePlace } from "./motion.ts";
 
 /**
  * A folder's Git tab: a head line (branch, upstream, ⟳), then the branches,
@@ -577,12 +578,7 @@ export function createChangesView(changes: PaneChanges, deps: ChangesDeps): Chan
     if (read && !read.ok && !last) body.append(paneMessage(read.reason));
     else if (last) drawSections(last);
     else if (firstRead(read, loading)) drawSkeleton();
-    for (const [box, mark] of slots) {
-      const parent = mark.parentNode as (ParentNode & { moveBefore?(node: Node, child: Node | null): void }) | null;
-      if (parent?.moveBefore && box.isConnected) parent.moveBefore(box, mark);
-      else mark.replaceWith(box);
-      mark.remove();
-    }
+    for (const [box, mark] of slots) takePlace(box, mark);
     for (const n of old) n.remove();
     scrollers.forEach((e, i) => { e.scrollTop = tops[i]!; });
     showDiff();

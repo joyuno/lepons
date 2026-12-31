@@ -24,7 +24,7 @@ export type DesktopBarView = DesktopBarState & { text: string; stop: string; rec
 
 /** main → renderer: what the browser hub needs from the pane's web tabs (pane-browser.ts drive). */
 export type DriveRequest = { op: "tabs"; project: string } | { op: "open"; project: string; url: string; newTab: boolean; tab?: string } | { op: "close"; tab: string }
-  | { op: "focus"; tab: string; on: boolean };
+  | { op: "typing" } | { op: "sharpen"; tab: string; on: boolean };
 
 export type { AgentKind, Executor, Resume };
 
@@ -853,7 +853,7 @@ export interface CockpitApi {
   /** The pane layout, written down as it changes so a crash can offer it back. */
   saveLayout(layout: string): void;
   /** The layout the last run left, and whether that run closed properly. */
-  lastLayout(): Promise<{ layout?: string; clean: boolean }>;
+  lastLayout(): Promise<{ layout?: string; clean: boolean; resume?: boolean }>;
   /** Of these folders of this PC (their keys), the conversation a Claude in a terminal there was on when Lepons closed. */
   cutOffTalks(keys: string[]): Promise<Record<string, string>>;
   /** Moves the window to where a drag has taken it: dx, dy from where it started. */
@@ -991,8 +991,9 @@ export interface CockpitApi {
    * folder's own row. `canPaste` when something cut or copied on the same
    * machine is waiting. Choices the page has to carry out come back through
    * onFileAction. `pinned` says which pin choice a folder's own row offers.
+   * `count`: that many are picked, this one among them, and the menu is theirs.
    */
-  fileMenu(nodeId: string, path: string, isDirectory: boolean, canPaste: boolean, pinned?: boolean): Promise<void>;
+  fileMenu(nodeId: string, path: string, isDirectory: boolean, canPaste: boolean, pinned?: boolean, count?: number): Promise<void>;
   onRepoAction(handler: (action: RepoAction, nodeId: string, repoId: string) => void): void;
   /**
    * A new worktree of a folder for one more AI, after main asked whatever it had to.
@@ -1163,6 +1164,8 @@ export interface CockpitApi {
   onWebPopup(handler: (contentsId: number, url: string) => void): void;
   /** An app shortcut pressed while a guest page had focus. */
   onWebKey(handler: (key: { key: string; code: string; ctrlKey: boolean; shiftKey: boolean; altKey: boolean; metaKey: boolean }) => void): void;
+  /** A newer Lepons came out while this one was running. */
+  onUpdateOut(handler: (latest: string, current: string) => void): void;
   /** A guest download started (saving to `dir` without asking), was saved as `name` in `dir`, failed, or was refused (a save dialog was open). */
   onWebDownloaded(handler: (state: "started" | "completed" | "interrupted" | "refused", name: string, dir: string) => void): void;
   /** The browser hub asks about the web tabs; the answer goes back through driveAnswer with the same id. */
@@ -1198,15 +1201,17 @@ export interface CockpitApi {
   /** `account:<id>`: the account picked in that menu; else one of TerminalMenuMore's actions by name. */
   onTerminalAction(handler: (action: string, key: string) => void): void;
   onFileAction(handler: (action: EntryAction, nodeId: string, path: string, isDirectory: boolean) => void): void;
-  /** Asks, then deletes: to the Recycle Bin or Trash here, for good on a node. */
-  deleteEntry(nodeId: string, path: string, isDirectory: boolean): Promise<{ ok: boolean }>;
+  /** Asks once, then deletes: to the Recycle Bin or Trash here, for good on a node. The paths that went. */
+  deleteEntries(nodeId: string, entries: Array<{ path: string; isDirectory: boolean }>): Promise<string[]>;
   /** Moves or renames; never onto a name already taken. */
   moveEntry(nodeId: string, from: string, to: string): Promise<{ ok: boolean }>;
-  copyEntry(nodeId: string, from: string, to: string): Promise<{ ok: boolean }>;
-  /** Into `dir` of `toNodeId` from any PC, or from this one's Explorer; a move only from another PC's tree. */
-  placeEntries(toNodeId: string, dir: string, sources: Array<{ nodeId: string; path: string }>, move: boolean): Promise<{ ok: boolean }>;
-  /** A tree entry about to be dragged out to Explorer or Finder; another PC's is fetched here first. False if it cannot be. */
-  prepareDragOut(nodeId: string, path: string): Promise<boolean>;
+  /**
+   * Into `dir` of `toNodeId` from any PC's tree, or a copy from this one's Explorer. A copy takes a free name; a move
+   * keeps its own, and nothing moves when one of the names is taken there. What got there, from where.
+   */
+  placeEntries(toNodeId: string, dir: string, sources: Array<{ nodeId: string; path: string }>, move: boolean): Promise<Array<{ from: string; to: string }>>;
+  /** Tree entries about to be dragged out to Explorer or Finder; another PC's are fetched here first. Their files on this PC; none if they cannot be. */
+  prepareDragOut(nodeId: string, paths: string[]): Promise<string[]>;
   /** The OS drag of what `prepareDragOut` made ready; only while the mouse button is still down. */
   startDragOut(): void;
   /** A printed path checked before it opens: the file or folder there, or why not (missing, too big). `folder`: it looked like one, for the message. */
@@ -1548,6 +1553,7 @@ export const channels = {
   agentLoginDone: "settings:agent-login-done",
   agentLoginInput: "settings:agent-login-input",
   settingsAction: "settings:action",
+  updateOut: "update:out",
   shareSuggestions: "map:suggestions",
   openLink: "link:open",
   closeForward: "link:close-forward",
@@ -1710,9 +1716,8 @@ export const channels = {
   gitDeleteBranch: "git:branchDelete",
   terminalMenu: "terminal:menu",
   terminalAction: "terminal:action",
-  deleteEntry: "files:delete",
+  deleteEntries: "files:delete",
   moveEntry: "files:move",
-  copyEntry: "files:copy",
   placeEntries: "files:place",
   prepareDragOut: "files:prepareDragOut",
   startDragOut: "files:startDragOut",

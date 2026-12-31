@@ -1,6 +1,7 @@
 import { chmod, lstat, mkdir, readdir } from "node:fs/promises";
 import { join } from "node:path";
 
+import { t } from "../i18n/i18n.ts";
 import { connect, type ConnectOptions } from "./connect.ts";
 
 type Attrs = { mode: number; isDirectory(): boolean; isFile(): boolean };
@@ -21,6 +22,11 @@ export type Skipped = string[];
 const call = <T = void>(start: (done: (error?: Error | null, value?: T) => void) => void) =>
   new Promise<T>((resolve, reject) => start((error, value) => (error ? reject(error) : resolve(value as T))));
 
+/** A name taken is refused, however it was missed (a list that failed, A.txt over a.txt): fastPut and fastGet replace. */
+const refuseTaken = async (there: Promise<unknown>): Promise<void> => {
+  if (await there.then(() => true, () => false)) throw new Error(t("files.nameTaken"));
+};
+
 /**
  * A file or folder of this PC to `remote`, which must not be there yet: a
  * folder is made new (mkdir refuses one already there), so nothing inside it
@@ -29,14 +35,19 @@ const call = <T = void>(start: (done: (error?: Error | null, value?: T) => void)
  * every file and folder, and a folder without x on a Mac or Linux PC cannot be
  * entered or written into. The other PC's own defaults (umask) apply instead.
  */
-export async function putWith(sftp: TreeSftp, local: string, remote: string, skipped: Skipped = [], carryModes = process.platform !== "win32"): Promise<Skipped> {
+export async function putWith(sftp: TreeSftp, local: string, remote: string, carryModes = process.platform !== "win32"): Promise<Skipped> {
+  await refuseTaken(call<Attrs>((done) => sftp.lstat(remote, (error, attrs) => done(error, attrs))));
+  return put(sftp, local, remote, [], carryModes);
+}
+
+async function put(sftp: TreeSftp, local: string, remote: string, skipped: Skipped, carryModes: boolean): Promise<Skipped> {
   const info = await lstat(local);
   if (info.isDirectory()) {
     await call((done) => sftp.mkdir(remote, done));
     // NFC: a Mac's decomposed Korean names would show as loose jamo on Windows.
-    for (const name of await readdir(local)) await putWith(sftp, join(local, name), `${remote}/${name.normalize("NFC")}`, skipped, carryModes);
+    for (const name of await readdir(local)) await put(sftp, join(local, name), `${remote}/${name.normalize("NFC")}`, skipped, carryModes);
   } else if (info.isFile()) {
-    // fastPut replaces: the top name was picked free, and below it every folder is new.
+    // fastPut replaces: the top name was looked at first, and below it every folder is new.
     await call((done) => sftp.fastPut(local, remote, done));
   } else {
     skipped.push(local);
@@ -47,7 +58,12 @@ export async function putWith(sftp: TreeSftp, local: string, remote: string, ski
 }
 
 /** The other way: a PC's file or folder to `local` on this one, new as above. */
-export async function getWith(sftp: TreeSftp, remote: string, local: string, skipped: Skipped = []): Promise<Skipped> {
+export async function getWith(sftp: TreeSftp, remote: string, local: string): Promise<Skipped> {
+  await refuseTaken(lstat(local));
+  return get(sftp, remote, local, []);
+}
+
+async function get(sftp: TreeSftp, remote: string, local: string, skipped: Skipped): Promise<Skipped> {
   const info = await call<Attrs>((done) => sftp.lstat(remote, (error, attrs) => done(error, attrs)));
   if (info.isDirectory()) {
     await mkdir(local);
@@ -56,7 +72,7 @@ export async function getWith(sftp: TreeSftp, remote: string, local: string, ski
       if (filename === "." || filename === "..") continue;
       // The other PC names these: one that is a path here (a\..\x on Windows) would land outside the copy.
       if (/[\\/:]/.test(filename)) throw new Error(`unsafe name: ${filename}`);
-      await getWith(sftp, `${remote}/${filename}`, join(local, filename), skipped);
+      await get(sftp, `${remote}/${filename}`, join(local, filename), skipped);
     }
   } else if (info.isFile()) {
     await call((done) => sftp.fastGet(remote, local, done));

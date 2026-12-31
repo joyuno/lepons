@@ -1,7 +1,8 @@
-import { test } from "node:test";
+import { mock, test } from "node:test";
 import assert from "node:assert/strict";
 
 import { createBrowserHub, type BrowserHub, type Drive, type DriveBand, type TabInfo, type ToolResult } from "./browser-drive.ts";
+import type { PageKey } from "../shared/keys.ts";
 import { ONCE } from "./delegate-approval.ts";
 import { createToolGate, type ToolGate, type TrustSet } from "./tool-gate.ts";
 
@@ -24,12 +25,15 @@ function fakeDrive() {
   const opened: unknown[][] = [];
   const closed: string[] = [];
   const detached: string[] = [];
-  const focused: Array<[string, boolean]> = [];
+  const keys: Array<[number, PageKey]> = [];
   const refocused: string[] = [];
+  const sized: Array<[string, boolean]> = [];
   let next = 3;
   const f = {
-    calls, bands, opened, closed, detached, tabs, focused, refocused,
-    /** The ref'd field: what execCommand and Input.insertText type into, when each works. */
+    calls, bands, opened, closed, detached, tabs, keys, refocused, sized,
+    /** The person is typing in Lepons. */
+    typing: false,
+    /** The ref'd field: what execCommand and the guest's insertText type into, when each works. */
     field: { value: "", exec: true, insert: true },
     loader: "L1",
     /** The AX tree's backend node ids, per contentsId. */
@@ -40,10 +44,9 @@ function fakeDrive() {
         : method === "Page.getFrameTree" ? { frameTree: { frame: { id: "F1", loaderId: f.loader } } }
           : method === "Accessibility.getFullAXTree" ? { nodes: [{ nodeId: "root", role: { value: "RootWebArea" }, childIds: (f.nodes[id] ?? []).map(String) },
             ...(f.nodes[id] ?? []).map((n) => ({ nodeId: String(n), role: { value: "button" }, name: { value: `n${n}` }, backendDOMNodeId: n }))] }
-            : method === "Runtime.evaluate" ? (String(params?.expression).includes("readyState") ? { result: { value: true } } : PAGE)
+            : method === "Runtime.evaluate" ? (/readyState|innerWidth/.test(String(params?.expression)) ? { result: { value: true } } : PAGE)
               : method === "Runtime.callFunctionOn" ? { result: { value: f.fieldCall(String(params?.functionDeclaration), (params?.arguments as Array<{ value: string }>)[0]?.value) } }
-                : method === "Input.insertText" ? void (f.field.insert && (f.field.value += String(params?.text)))
-                  : {},
+                : {},
     fieldCall: (fn: string, text?: string): unknown =>
       fn.includes("execCommand") ? (f.field.exec ? ((f.field.value += text), true) : false)
         : fn.includes("getSelection") ? JSON.stringify([f.field.value, null, null]) : undefined,
@@ -67,8 +70,11 @@ function fakeDrive() {
     loadError: (id) => f.failed[id],
     band: (id, band) => void bands.push([id, band && structuredClone(band)]),
     detach: (id) => void detached.push(id),
-    focus: async (id, on) => void focused.push([id, on]),
+    key: async (id, key) => void keys.push([id, key]),
+    insert: async (_id, text) => void (f.field.insert && (f.field.value += text)),
     refocus: (id) => void refocused.push(id),
+    sharpen: async (id, on) => void sized.push([id, on]),
+    typing: async () => f.typing,
   };
   return f;
 }
@@ -189,18 +195,13 @@ test("a ref from before a navigation, from another tab, or gone is stale_ref", a
   assert.equal(f.calls.filter((c) => c.method === "Input.dispatchMouseEvent").length, 0);
 });
 
-test("type: execCommand in an isolated world, Enter on submit with the keyboard lent; the audit keeps only the length", async () => {
+test("type: execCommand in an isolated world, Enter on submit given to the page itself; the audit keeps only the length", async () => {
   const { f, hub: h } = hub();
   const ref = await snap(h, f);
   assert.ok((await h.run(A, "browser_type", { ref: ref(7), element: "이름", text: "kim", submit: true })).ok);
   assert.equal(f.field.value, "kim");
-  assert.ok(!methods(f).includes("Input.insertText"), "no keyboard focus needed");
   assert.deepEqual(methods(f).slice(1, 4), ["Page.getFrameTree", "Page.createIsolatedWorld", "DOM.resolveNode"]);
-  assert.deepEqual(f.calls.filter((c) => c.method === "Input.dispatchKeyEvent").map((c) => c.params), [
-    { type: "keyDown", key: "Enter", code: "Enter", windowsVirtualKeyCode: 13, modifiers: 0, text: "\r" },
-    { type: "keyUp", key: "Enter", code: "Enter", windowsVirtualKeyCode: 13, modifiers: 0 },
-  ]);
-  assert.deepEqual(f.focused, [["t1", true], ["t1", false]], "lent for the key alone");
+  assert.deepEqual(f.keys, [[11, { keyCode: "Enter", modifiers: [], char: true }]]);
   const band = f.bands.at(-1)![1]!;
   assert.deepEqual(band.recent[0], { at: 1000, tool: "browser_type", what: "이름 · 3자" });
   assert.ok(!JSON.stringify(f.bands).includes("kim"));
@@ -230,13 +231,13 @@ test("type: a detach (stop, DevTools) drops the isolated world; the next type ma
   assert.equal(worlds(), 0, "kept while nothing detached");
 });
 
-test("type: Input.insertText when execCommand types nothing; nothing in at all is an error, never a success", async () => {
+test("type: the guest's insertText when execCommand types nothing; nothing in at all is an error, never a success", async () => {
   const { f, hub: h } = hub();
   const ref = await snap(h, f);
   f.field.exec = false;
   assert.ok((await h.run(A, "browser_type", { ref: ref(7), element: "이름", text: "lee" })).ok);
   assert.equal(f.field.value, "lee");
-  assert.deepEqual(f.calls.filter((c) => c.method === "DOM.focus" || c.method === "Input.insertText").map((c) => c.method), ["DOM.focus", "Input.insertText"]);
+  assert.ok(methods(f).includes("DOM.focus"));
   f.field.insert = false;
   assert.deepEqual(await h.run(A, "browser_type", { ref: ref(7), element: "이름", text: "park" }),
     { ok: false, error: "browser_failed: the text did not go in; click the field first" });
@@ -263,22 +264,82 @@ test("press_key with an unknown name is an error without CDP", async () => {
   assert.ok(!r.ok && r.error.startsWith("bad_key: "), JSON.stringify(r));
   assert.equal(f.calls.length, 0);
   await h.run(A, "browser_press_key", { key: "Control+a" });
-  assert.deepEqual(f.calls.slice(0, 2).map((c) => c.params), [
-    { type: "rawKeyDown", key: "a", code: "KeyA", windowsVirtualKeyCode: 65, modifiers: 2 },
-    { type: "keyUp", key: "a", code: "KeyA", windowsVirtualKeyCode: 65, modifiers: 2 },
-  ]);
+  assert.deepEqual(f.keys, [[11, { keyCode: "a", modifiers: ["control"], char: false }]]);
 });
 
-test("screenshot: JPEG under 1280 and the scale line", async () => {
+test("screenshot: JPEG under 1920 and the scale line", async () => {
   const { f, hub: h } = hub();
-  f.capture = { jpeg: Buffer.from("jpeg!"), width: 2560, height: 1600 };
+  f.capture = { jpeg: Buffer.from("jpeg!"), width: 3840, height: 2160 };
   const r = await h.run(A, "browser_screenshot", {});
   assert.deepEqual(r, { ok: true, content: [
     { type: "image", data: Buffer.from("jpeg!").toString("base64"), mimeType: "image/jpeg" },
-    { type: "text", text: "1280×800, 배율 0.5" },
+    { type: "text", text: "1920×1080, 배율 0.5" },
   ] });
+  assert.deepEqual(f.sized, [["t1", true], ["t1", false]], "drawn at full scale for the shot alone");
   f.capture = undefined;
   assert.deepEqual(await h.run(A, "browser_screenshot", {}), { ok: false, error: "tab_hidden: ask the user to show the tab" });
+  assert.deepEqual(f.sized.at(-1), ["t1", false], "put back with no picture too");
+});
+
+test("screenshot: the page is laid out wide first, until the user takes the tab, a stop, or a minute with no call", async () => {
+  mock.timers.enable({ apis: ["setTimeout"] });
+  try {
+    const { f, hub: h } = hub();
+    f.capture = { jpeg: Buffer.from("j"), width: 1920, height: 1080 };
+    const wide = () => f.bands.at(-1)![1]?.wide;
+    await h.run(A, "browser_snapshot", {});
+    assert.equal(wide(), false, "a page opened to be read keeps the pane's size");
+    f.calls.length = 0;
+    await h.run(A, "browser_screenshot", {});
+    assert.equal(wide(), true);
+    assert.match(String(f.calls[0]?.params?.expression), /innerWidth - 1920/);
+    mock.timers.tick(59_000);
+    await h.run(A, "browser_snapshot", {});
+    mock.timers.tick(59_000);
+    assert.equal(wide(), true, "each call starts the minute over");
+    mock.timers.tick(1000);
+    assert.equal(wide(), false);
+    await h.run(A, "browser_screenshot", {});
+    h.userInput("t1", "mouse");
+    assert.deepEqual([f.bands.at(-1)![1]!.paused, wide()], [true, false]);
+    h.resume("t1");
+    await h.run(A, "browser_screenshot", {});
+    h.stop("t1");
+    assert.equal(f.bands.at(-1)![1], undefined);
+    await h.run(A, "browser_snapshot", {});
+    assert.equal(wide(), false);
+  } finally {
+    mock.timers.reset();
+  }
+});
+
+test("screenshot: a stop while the page is being drawn for it puts the page back", async () => {
+  const { f, hub: h } = hub();
+  let drawing = () => undefined as void;
+  const begun = new Promise<void>((r) => (drawing = r));
+  const plain = f.drive.sharpen;
+  f.drive.sharpen = (id, on) => on ? (drawing(), new Promise(() => undefined)) : plain(id, on);
+  const run = h.run(A, "browser_screenshot", {});
+  await begun;
+  h.stop("t1");
+  assert.equal((await run).ok, false);
+  assert.deepEqual(f.sized, [["t1", false]]);
+});
+
+test("while the person types a click is made inside the page, with no mouse press to take the keyboard, and no wait", async () => {
+  const { f, hub: h } = hub();
+  const ref = await snap(h, f);
+  f.typing = true;
+  const said = textOf(await h.run(A, "browser_click", { ref: ref(5), element: "저장", double: true }));
+  assert.match(said, /clicked from inside the page/);
+  assert.ok(!methods(f).includes("Input.dispatchMouseEvent"));
+  const press = f.calls.find((c) => c.method === "Runtime.callFunctionOn")!.params!;
+  assert.deepEqual([press.arguments, press.userGesture], [[{ value: 2 }], true]);
+  assert.deepEqual(f.refocused, []);
+  f.calls.length = 0;
+  f.typing = false;
+  assert.doesNotMatch(textOf(await h.run(A, "browser_click", { ref: ref(5), element: "저장" })), /inside the page/);
+  assert.ok(methods(f).includes("Input.dispatchMouseEvent"));
 });
 
 test("takeover: a user's mouse or key pauses the tab, even mid-run; only the AI's own mouse event is ignored; resume clears it", async () => {
@@ -309,7 +370,7 @@ test("takeover: a user's mouse or key pauses the tab, even mid-run; only the AI'
   assert.deepEqual(await waiting, took);
   h.resume("t1");
 
-  // CDP keys never fire the guest's key event: a key always counts, even while a press is in flight.
+  // The AI's own keys never come here (pane-browser): a key always counts, even while a press is in flight.
   const slow = hold(f, "Input.dispatchMouseEvent");
   const again = h.run(A, "browser_click", { ref: ref(5), element: "저장" });
   await tick(); await tick();
@@ -409,7 +470,7 @@ test("calls on one tab run one after another", async () => {
   assert.deepEqual(methods(f), ["Page.getFrameTree", "Accessibility.getFullAXTree"], "the key waits for the snapshot");
   held.release();
   assert.ok((await first).ok && (await second).ok);
-  assert.equal(methods(f)[2], "Input.dispatchKeyEvent");
+  assert.equal(f.keys.length, 1);
 });
 
 test("a tab the user closes ends its running step", async () => {

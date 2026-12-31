@@ -83,6 +83,34 @@ export function draftGone(words: string | undefined, keyAt: number | undefined, 
 export const mayType = (state: { ask: string; aimed: string; keyAt: number | undefined; now: number; rows: ReadonlyArray<{ text: string; typed: string }>; drafted: boolean }): boolean =>
   state.ask === state.aimed && keysQuiet(state.keyAt, state.now) && (state.ask !== "" || !(state.drafted && promptHasWords(state.rows)));
 
+/** Claude Code's mark while a prompt is stashed (Ctrl+S), at the right end of its row above or below the prompt. */
+const STASHED = /(?:^|·|\s{2})\s*draft stashed\s*$/;
+export const draftStashed = (rows: ReadonlyArray<{ text: string }>): boolean => rows.some(({ text }) => STASHED.test(text));
+
+/**
+ * The keys that put the person's draft aside so a phone line can go in, and those that bring it back (tried on Claude
+ * Code 2.1.358, Codex 0.180.0). Claude's stash comes back by itself once a line is sent, except one starting with "/" or
+ * "!"; a second stash drops the first, so none while one is there. Codex cuts and pastes one line: a draft with anything
+ * on the row under it stays, and the phone's line waits as before. Any other CLI: undefined, likewise.
+ */
+export function asideKeys(agent: string | undefined, rows: ReadonlyArray<{ text: string }>): { away: string; back: string } | undefined {
+  if (agent === "claude") return draftStashed(rows) ? undefined : { away: "\x13", back: "\x13" };
+  if (agent !== "codex") return undefined;
+  const at = rows.findLastIndex(({ text }) => PROMPT.test(text) && !MENU_ROW.test(text));
+  // Codex draws a line under its prompt: a blank row with that line further down is the draft's own second line.
+  const under = rows.slice(at + 1, at + 9).map(({ text }) => text.trim());
+  return at >= 0 && (/^─+$/.test(under[0] ?? "") || ((under[0] ?? "") === "" && !under.some((text) => /^─{10,}$/.test(text)))) ? { away: "\x05\x15", back: "\x19" } : undefined;
+}
+
+/**
+ * Whether a draft put aside is to be brought back now ("go": press its key), later, or is back already ("gone"). Not
+ * over a question, a key just pressed, no prompt on screen, or words in it -- there Claude brings its own back with that line.
+ */
+export const asideStep = (state: { claude: boolean; ready: boolean; menu: boolean; keyAt: number | undefined; now: number; rows: ReadonlyArray<{ text: string; typed: string }> }): "go" | "wait" | "gone" =>
+  !state.ready || state.menu ? "wait"
+    : state.claude && !draftStashed(state.rows) ? "gone"
+      : !keysQuiet(state.keyAt, state.now) || promptWords(state.rows) !== "" ? "wait" : "go";
+
 /**
  * Whether a Claude cut off from lepons may be restarted now (main.ts restartWhenIdle): up, not at work, no question on
  * screen, nobody typing (keys, or words left in its prompt or the chat's composer: `draft`), no phone line waiting to

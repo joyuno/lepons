@@ -5,7 +5,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-import { containingRepo, freeCopyName, insideRepo, registeredAt, removeScript, transferProblem, transferScript } from "./entry-ops.ts";
+import { containingRepo, freeCopyName, insideRepo, listedInside, registeredAt, removeScript, topmost, transferProblem, transferScript } from "./entry-ops.ts";
 
 const repos = [{ path: "/srv/api" }, { path: "C:/work/web/" }];
 
@@ -35,6 +35,19 @@ test("a folder cannot be copied or moved into itself, nor anything out of reach"
   assert.equal(transferProblem(repos, "/srv/api/src", "/srv/api/src copy"), undefined, "a name that merely starts the same is fine");
   assert.equal(transferProblem(repos, "/srv/api/a.txt", "/etc/a.txt"), "outside");
   assert.equal(transferProblem(repos, "/srv/api/a.txt", "C:/work/web/a.txt"), undefined, "between two folders on one machine");
+});
+
+test("a folder that holds a registered one is known before it moves", () => {
+  const nested = [{ path: "C:/work" }, { path: "c:/work/apps/web/" }];
+  assert.equal(listedInside(nested, "C:/work/apps"), true);
+  assert.equal(listedInside(nested, "C:/work/app"), false, "a name that merely starts the same");
+  assert.equal(listedInside(nested, "C:/work/apps/web"), true);
+  assert.equal(listedInside(nested, "C:/work/apps/web/src"), false);
+});
+
+test("what is picked inside a picked folder goes along with it", () => {
+  const picked = ["/r/a", "/r/a/b.txt", "/r/ab", "/r/c/d"].map((path) => ({ path }));
+  assert.deepEqual(topmost(picked).map((each) => each.path), ["/r/a", "/r/ab", "/r/c/d"]);
 });
 
 test("a pasted copy takes a free name the way VS Code names it", () => {

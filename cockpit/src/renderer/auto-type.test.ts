@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 
-import { ASK_GONE_MS, DRAFT_FORGET_MS, draftGone, KEYS_QUIET_MS, keysQuiet, mayRestart, mayType, personTyping, PHONE_HOLD_MAX, phoneInput, phoneLine, phoneStep, promptHasWords, promptWords, startsDraft, typeWhenFree, untilFree } from "./auto-type.ts";
+import { asideKeys, asideStep, ASK_GONE_MS, DRAFT_FORGET_MS, draftGone, KEYS_QUIET_MS, keysQuiet, mayRestart, mayType, personTyping, PHONE_HOLD_MAX, phoneInput, phoneLine, phoneStep, promptHasWords, promptWords, startsDraft, typeWhenFree, untilFree } from "./auto-type.ts";
 
 /** Rows as the screen shows them; `typed` defaults to the text (every cell plain). */
 const rows = (...lines: Array<string | [string, string]>) => lines.map((line) => (typeof line === "string" ? { text: line, typed: line } : { text: line[0], typed: line[1] }));
@@ -184,6 +184,40 @@ test("a line main gave up on (and gave back to the phone) is gone at its next lo
     dropped: (why) => void said.push(why),
   }, 1000, async (ms) => void (clock += ms), () => clock);
   assert.deepEqual([end, ...said], ["gone", "queued", "gone"]);
+});
+
+test("the person's draft is put aside for a phone line: Claude's stash, never over one there; Codex's cut, one line only", () => {
+  const rows = (...texts: string[]) => texts.map((text) => ({ text, typed: text }));
+  const line = "─".repeat(40);
+  assert.deepEqual(asideKeys("claude", rows("● done", "      ◐ medium · /effort", line, "❯ half a thought", line)), { away: "\x13", back: "\x13" });
+  // As Claude Code 2.1.358 draws it: above the prompt, or below it in a narrow pane. A second stash would drop the first.
+  assert.equal(asideKeys("claude", rows("      ◐ medium · /effort · draft stashed", line, "❯ new words", line)), undefined);
+  assert.equal(asideKeys("claude", rows(line, "❯ new words", line, "                 draft stashed")), undefined);
+  // Said in the talk, it is no mark.
+  assert.ok(asideKeys("claude", rows("● Your draft stashed earlier is back", line, "❯ x", line)));
+  assert.deepEqual(asideKeys("codex", rows("› half a thought", "", "  ? for shortcuts")), { away: "\x05\x15", back: "\x19" });
+  assert.ok(asideKeys("codex", rows(line, "› half a thought", line)));
+  assert.equal(asideKeys("codex", rows("› one", "  two", "")), undefined);
+  // A draft with a blank second line: Codex's own line comes only after it.
+  assert.equal(asideKeys("codex", rows(line, "› one", "", "  three", line)), undefined);
+  assert.equal(asideKeys("codex", rows("no prompt")), undefined);
+  assert.equal(asideKeys("opencode", rows("> x", "")), undefined);
+});
+
+test("a draft put aside comes back once the prompt is free, and not a second time when Claude brought it back itself", () => {
+  const now = 100_000;
+  const rows = (...texts: string[]) => texts.map((text) => ({ text, typed: text }));
+  const look = { claude: true, ready: true, menu: false, keyAt: undefined, now, rows: rows("  · draft stashed", "❯ ") };
+  assert.equal(asideStep(look), "go");
+  assert.equal(asideStep({ ...look, rows: rows("❯ half a thought") }), "gone");
+  assert.equal(asideStep({ ...look, menu: true }), "wait");
+  assert.equal(asideStep({ ...look, ready: false }), "wait");
+  assert.equal(asideStep({ ...look, keyAt: now - 100 }), "wait");
+  assert.equal(asideStep({ ...look, rows: rows("  · draft stashed", "❯ new words") }), "wait");
+  assert.equal(asideStep({ ...look, claude: false, rows: rows("› ") }), "go");
+  // No prompt on screen (a picker, a screen just attached): its key would go elsewhere.
+  assert.equal(asideStep({ ...look, claude: false, rows: rows("  Select a model") }), "wait");
+  assert.equal(asideStep({ ...look, claude: false, rows: rows("› new words") }), "wait");
 });
 
 test("typeWhenFree types at once or as the person stops, else holds back with a note; nothing once it is gone", async () => {

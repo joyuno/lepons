@@ -46,7 +46,8 @@ const TOOLS: Record<BrowserTool, { title: string; description: string; inputSche
   },
   browser_screenshot: {
     title: "Take a screenshot",
-    description: "A JPEG of the tab (longest side 1280 px at most), or of one element with ref.",
+    description: "A JPEG of the tab, or of one element with ref. The page is laid out on a 1920x1080 screen for it, whatever size the user's pane is, " +
+      "and stays so for your next calls; it goes back to the pane's size when the user takes the tab or a minute after your last call.",
     inputSchema: { ref: ref.optional(), tab },
   },
   browser_click: {

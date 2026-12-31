@@ -36,6 +36,14 @@ export function insideRepo<T extends { path: string }>(repos: T[], path: string)
   });
 }
 
+/** `path` is a registered folder or holds one: moved or renamed, the list would point at a folder no longer there. */
+export const listedInside = (repos: Array<{ path: string }>, path: string): boolean =>
+  repos.some((repo) => `${spelled(repo.path)}/`.startsWith(`${spelled(path)}/`));
+
+/** Without the entries that already go along inside another one of them. */
+export const topmost = <T extends { path: string }>(entries: T[]): T[] =>
+  entries.filter((entry) => !entries.some((other) => entry.path.startsWith(`${other.path}/`)));
+
 /** Why a copy or move cannot happen; undefined when it can. */
 export function transferProblem(repos: Array<{ path: string }>, from: string, to: string): "outside" | "into_itself" | undefined {
   if (!containingRepo(repos, from) || !containingRepo(repos, to)) return "outside";
@@ -46,7 +54,7 @@ export function transferProblem(repos: Array<{ path: string }>, from: string, to
  * A name for a pasted copy that takes none already there, the way VS Code
  * names them: `a.txt`, then `a copy.txt`, `a copy 2.txt`.
  */
-export function freeCopyName(name: string, taken: Set<string>, isDirectory: boolean): string {
+export function freeCopyName(name: string, taken: Pick<Set<string>, "has">, isDirectory: boolean): string {
   if (!taken.has(name)) return name;
   const dot = isDirectory ? -1 : name.lastIndexOf(".");
   const stem = dot > 0 ? name.slice(0, dot) : name;

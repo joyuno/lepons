@@ -12,9 +12,13 @@ const handlers = new Map<string, (...args: unknown[]) => unknown>();
 const sent: unknown[][] = [];
 const sessions = new Map<string, EventEmitter>();
 const guests = new Map<number, Guest>();
+/** The pixels a picture was made a JPEG from, and the picture they came from. */
+let flat: number[] = [];
+let toFlat: Image | undefined;
 const fake = {
   app: { getPath: () => tmpdir(), on() {}, once() {} },
   dialog: {},
+  nativeImage: { createFromBitmap: (pixels: Buffer) => ((flat = [...pixels]), toFlat) },
   ipcMain: { handle: (channel: string, fn: (...args: unknown[]) => unknown) => void handlers.set(channel, fn) },
   session: {
     fromPartition(partition: string) {
@@ -28,14 +32,14 @@ const fake = {
 (globalThis as Record<string, unknown>).fakeElectron = fake;
 registerHooks({
   resolve: (specifier, context, next) => specifier === "electron"
-    ? { url: `data:text/javascript,const f = globalThis.fakeElectron; export const { app, dialog, ipcMain, session, webContents } = f;`, shortCircuit: true }
+    ? { url: `data:text/javascript,const f = globalThis.fakeElectron; export const { app, dialog, ipcMain, nativeImage, session, webContents } = f;`, shortCircuit: true }
     : next(specifier, context),
 });
 const { registerPaneBrowser } = await import("./pane-browser.ts");
 const { channels } = await import("../shared/ipc.ts");
 const { partitionFor } = await import("../shared/web-url.ts");
 
-type Image = { isEmpty(): boolean; getSize(): { width: number; height: number }; resize(o: { width: number; height: number }): Image; toJPEG(q: number): Buffer };
+type Image = { isEmpty(): boolean; getSize(): { width: number; height: number }; resize(o: { width: number; height: number }): Image; toJPEG(q: number): Buffer; toBitmap(): Buffer };
 /** A captured picture: its JPEG is `bytes(quality)` long, and it remembers what it was resized to. */
 function image(width: number, height: number, bytes: (quality: number) => number = () => 10): Image & { resized?: { width: number; height: number } } {
   const img: Image & { resized?: { width: number; height: number } } = {
@@ -43,6 +47,8 @@ function image(width: number, height: number, bytes: (quality: number) => number
     getSize: () => ({ width, height }),
     resize: (o) => Object.assign(image(o.width, o.height, bytes), { resized: o }),
     toJPEG: (q) => Buffer.alloc(bytes(q), q),
+    // One see-through pixel, one half see-through black, one solid.
+    toBitmap: () => ((toFlat = img), Buffer.from([0, 0, 0, 0, 0, 0, 0, 128, 10, 20, 30, 255])),
   };
   return img;
 }
@@ -74,6 +80,11 @@ class Guest extends EventEmitter {
   capturePage(clip?: unknown) { this.clips.push(clip); return this.shot; }
   setWindowOpenHandler() {}
   setWebRTCIPHandlingPolicy() {}
+  sentKeys: Array<{ type: string; keyCode: string }> = [];
+  onSend: (event: { type: string }) => void = () => undefined;
+  sendInputEvent(event: { type: string; keyCode: string }) { this.sentKeys.push(event); this.onSend(event); }
+  inserted = "";
+  async insertText(text: string) { this.inserted += text; }
 }
 
 const pane = registerPaneBrowser({
@@ -103,7 +114,8 @@ const drive: Drive = pane.drive({
   tabs: async () => listed,
   open: async (_project, _url, _newTab, tab) => info(tab ?? "web-new", 999),
   close: async () => undefined,
-  focus: async () => undefined,
+  typing: async () => false,
+  sharpen: async () => undefined,
 }, () => ({ userInput: (tab, kind) => void inputs.push([tab, kind]), closed: (tab) => void closedTabs.push(tab) }));
 
 test("cdp attaches once with focus emulation, and refuses while DevTools is open", async () => {
@@ -118,14 +130,15 @@ test("cdp attaches once with focus emulation, and refuses while DevTools is open
   await assert.rejects(drive.cdp(12345, "Page.getFrameTree"), "not one of our guests");
 });
 
-test("capture shrinks to 1280, drops to quality 60 over 1 MB, and gives up after 3 s", async () => {
+test("capture shrinks to 1920, drops to quality 60 over 1 MB, and gives up after 3 s", async () => {
   const g = guest();
-  g.shot = Promise.resolve(image(2560, 1600, (q) => (q === 80 ? 2 << 20 : 300_000)));
+  g.shot = Promise.resolve(image(3840, 2160, (q) => (q === 80 ? 2 << 20 : 300_000)));
   const shot = await drive.capture(g.id, { x: 1, y: 2, width: 3, height: 4 });
-  assert.equal(shot?.width, 2560);
-  assert.equal(shot?.height, 1600);
+  assert.equal(shot?.width, 3840);
+  assert.equal(shot?.height, 2160);
   assert.equal(shot?.jpeg.length, 300_000);
   assert.equal(shot?.jpeg[0], 60);
+  assert.deepEqual(flat, [255, 255, 255, 255, 127, 127, 127, 255, 10, 20, 30, 255], "white behind a page with no background");
   assert.deepEqual(g.clips, [{ x: 1, y: 2, width: 3, height: 4 }]);
 
   g.shot = Promise.resolve(image(800, 600));
@@ -154,6 +167,18 @@ test("guest input, detach and the guest's end reach the hub under the renderer's
   g.emit("before-input-event", { preventDefault() {} }, { type: "keyUp", key: "a" });
   g.emit("before-input-event", { preventDefault() {} }, { type: "keyDown", key: "a" });
   assert.deepEqual(inputs, [["web-3", "mouse"], ["web-3", "key"]]);
+  assert.equal(await drive.typing(), true, "the person's keys in a page count as typing");
+
+  // The AI's own key: before-input-event fires inside sendInputEvent, and never as the person's, nor as an app shortcut.
+  let kept = false;
+  g.onSend = (event) => void (event.type === "keyDown" && g.emit("before-input-event", { preventDefault() { kept = true; } }, { type: "keyDown", key: "p", code: "KeyP", control: true, shift: true }));
+  await drive.key(g.id, { keyCode: "p", modifiers: ["control", "shift"], char: false });
+  await drive.key(g.id, { keyCode: "Enter", modifiers: [], char: true });
+  assert.deepEqual(g.sentKeys.map((key) => key.type), ["keyDown", "keyUp", "keyDown", "char", "keyUp"]);
+  assert.equal(inputs.length, 2);
+  assert.equal(kept, false);
+  await drive.insert(g.id, "한글");
+  assert.equal(g.inserted, "한글");
 
 
   await drive.cdp(g.id, "Page.getFrameTree");

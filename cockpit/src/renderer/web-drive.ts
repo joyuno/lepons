@@ -4,7 +4,7 @@
  */
 import type { TabInfo } from "../main/browser-drive.ts";
 import type { DriveRequest } from "../shared/ipc.ts";
-import { lendFocus, nextDomReady, webContentsIdOf, webTabId } from "./web-tab.ts";
+import { nextDomReady, sharpen, typingHere, webContentsIdOf, webTabId } from "./web-tab.ts";
 import type { PaneLeaf, PaneWeb } from "./workspace.ts";
 
 export interface WebDriveDeps {
@@ -29,7 +29,8 @@ export async function answerDrive(deps: WebDriveDeps, request: DriveRequest): Pr
     if (found?.kind === "web") deps.close(found.web);
     return undefined;
   }
-  if (request.op === "focus") return void lendFocus(request.tab, request.on);
+  if (request.op === "typing") return typingHere();
+  if (request.op === "sharpen") return sharpen(request.tab, request.on);
   if (request.op === "tabs") return tabsOf(deps.leaves(), request.project).map(({ info }) => info);
   const old = request.newTab ? undefined : tabsOf(deps.leaves(), request.project).find(({ info }) => info.tab === request.tab)?.web;
   // The tab to navigate is gone (closed meanwhile): never a new one in its place, which the hub would drive without a band.

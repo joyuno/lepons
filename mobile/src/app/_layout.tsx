@@ -32,6 +32,7 @@ function ToSignInWhenSignedOut() {
     if (was.current && !signedIn && c.pairing) {
       if (router.canDismiss()) router.dismissAll();
       router.replace("/login");
+      void askToUpdate(true);
     }
     was.current = signedIn;
   }, [signedIn, c.pairing]);
@@ -40,8 +41,12 @@ function ToSignInWhenSignedOut() {
 
 export default function Layout() {
   const { c } = useTheme();
-  // Once per open: a newer store version asks (update.ts).
-  useEffect(() => { void askToUpdate(); }, []);
+  // On open, and on a return a day later: a newer store version asks (update.ts).
+  useEffect(() => {
+    void askToUpdate();
+    const listener = AppState.addEventListener("change", (state) => { if (state === "active") void askToUpdate(); });
+    return () => listener.remove();
+  }, []);
   return (
     // The gesture handler's root: the 봇 tab's empty group leans with a drag (bot-group.tsx).
     <GestureHandlerRootView style={{ flex: 1 }}>

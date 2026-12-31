@@ -1,7 +1,7 @@
 // The main-process side of a pane's web tab: one session partition per PC, a remote PC's partition behind
 // its own SOCKS proxy (web-route.ts), and the rules every <webview> guest lives by (web-guest-policy.ts).
 // Only this file and renderer web-tab.ts touch <webview>.
-import { app, dialog, ipcMain, session as sessions, webContents, type BrowserWindow, type Session, type WebContents, type WebPreferences } from "electron";
+import { app, dialog, ipcMain, nativeImage, session as sessions, webContents, type BrowserWindow, type Session, type WebContents, type WebPreferences } from "electron";
 import { randomUUID } from "node:crypto";
 import { existsSync } from "node:fs";
 import { copyFile, readdir, rename, rm, stat } from "node:fs/promises";
@@ -12,6 +12,7 @@ import { connect, type ConnectOptions } from "../ssh/connect.ts";
 import { forwardKeepalive } from "../ssh/tunnel.ts";
 import { FILE_SCHEME } from "../shared/file-address.ts";
 import { channels, localNodeId, machineLabel, type NodeConfig, type PickedElement } from "../shared/ipc.ts";
+import { TYPED_MS } from "../shared/keys.ts";
 import { partitionFor, withoutCredentials, type RouteFailure } from "../shared/web-url.ts";
 import { t } from "../i18n/i18n.ts";
 import type { BrowserHub, Drive, TabInfo } from "./browser-drive.ts";
@@ -19,7 +20,7 @@ import { shrinkTo } from "./browser-snapshot.ts";
 import { startSocksServer } from "./socks5.ts";
 import { createWebRoute, type WebRoute } from "./web-route.ts";
 import {
-  admitAttach, allowNavigate, allowPermission, appShortcut, captureRect, CertGrants, cutText, dangerousDownload, freeDownloadPath, hardenGuestPrefs, pickedShape, popupDue, popupUrl, SaveDialogGate,
+  admitAttach, allowNavigate, allowPermission, appShortcut, captureRect, CertGrants, cutText, dangerousDownload, freeDownloadPath, hardenGuestPrefs, pickedShape, popupDue, popupUrl, SaveDialogGate, savedName, saveFilters,
   PICK_HTML_MAX, PICK_SELECTOR_MAX, PICK_STYLE_MAX, PICK_STYLES,
 } from "./web-guest-policy.ts";
 
@@ -102,7 +103,7 @@ const CAPTURE_MS = 3000;
 const CDP_METHODS = new Set([
   "Emulation.setFocusEmulationEnabled", "Page.getFrameTree", "Page.getLayoutMetrics", "Page.createIsolatedWorld", "Page.getNavigationHistory",
   "Page.navigateToHistoryEntry", "Accessibility.getFullAXTree", "DOM.scrollIntoViewIfNeeded", "DOM.getBoxModel", "DOM.focus",
-  "Input.dispatchMouseEvent", "Input.dispatchKeyEvent", "Input.insertText", "Runtime.evaluate", "DOM.resolveNode", "Runtime.callFunctionOn",
+  "Input.dispatchMouseEvent", "Runtime.evaluate", "DOM.resolveNode", "Runtime.callFunctionOn",
 ]);
 /** A screenshot JPEG over this is made again at a lower quality, once. */
 const JPEG_MAX = 1 << 20;
@@ -126,7 +127,7 @@ export interface PaneBrowser {
    * answers, and a TabInfo keeps its contentsId only for a pane guest of its own PC. `hub` is read when a guest's input
    * or end comes, so the hub may be made from this Drive.
    */
-  drive(renderer: Pick<Drive, "tabs" | "open" | "close" | "focus">, hub: () => Pick<BrowserHub, "userInput" | "closed"> | undefined): Drive;
+  drive(renderer: Pick<Drive, "tabs" | "open" | "close" | "typing" | "sharpen">, hub: () => Pick<BrowserHub, "userInput" | "closed"> | undefined): Drive;
 }
 
 export function registerPaneBrowser(deps: {
@@ -195,9 +196,9 @@ export function registerPaneBrowser(deps: {
       const temp = join(tempDir(), `${TEMP_PREFIX}${randomUUID()}`);
       item.setSavePath(temp);
       const window = deps.mainWindow();
-      const options = { defaultPath: path };
+      const options = { defaultPath: path, filters: saveFilters(path) };
       const asked = (window && !window.isDestroyed() ? dialog.showSaveDialog(window, options) : dialog.showSaveDialog(options))
-        .then((r) => (r.canceled || !r.filePath ? undefined : r.filePath), () => undefined)
+        .then((r) => (r.canceled || !r.filePath ? undefined : savedName(r.filePath, path, existsSync)), () => undefined)
         .finally(() => saveDialogs.closed(id, Date.now()));
       void asked.then((to) => {
         if (!to) item.cancel();
@@ -305,6 +306,10 @@ export function registerPaneBrowser(deps: {
   // The renderer's tab id ("web-N") of each guest the hub was told of, from the TabInfo it got.
   const tabOfGuest = new Map<number, string>();
   let driven: (() => Pick<BrowserHub, "userInput" | "closed"> | undefined) | undefined;
+  /** An AI's key is on its way to a page: before-input-event fires inside sendInputEvent, and that one is not the person's. */
+  let sending = false;
+  /** When the person last typed in any page of a pane: their keys there never reach the renderer. */
+  let guestTypedAt = -Infinity;
   const guestInput = (id: number, kind: "mouse" | "key") => {
     const tab = tabOfGuest.get(id);
     if (tab !== undefined) driven?.()?.userInput(tab, kind);
@@ -327,9 +332,8 @@ export function registerPaneBrowser(deps: {
     const id = [...tabOfGuest].find(([, t]) => t === tab)?.[0];
     return id === undefined ? undefined : guestFor(id);
   };
-  /** One debugger per guest, attached on first use and kept; none while DevTools holds the guest. Only the hub's methods. */
-  const cdp = async (contentsId: number, method: string, params?: Record<string, unknown>): Promise<unknown> => {
-    if (!CDP_METHODS.has(method)) throw new Error(`CDP method not allowed: ${method}`);
+  /** One debugger per guest, attached on first use and kept; none while DevTools holds the guest. */
+  const attached = async (contentsId: number): Promise<WebContents> => {
     const guest = guestFor(contentsId);
     if (!guest) throw new Error("the tab is gone");
     if (guest.isDevToolsOpened()) throw { devtools: true };
@@ -343,7 +347,18 @@ export function registerPaneBrowser(deps: {
           throw err;
         });
       }
-      return await debug.sendCommand(method, params);
+      return guest;
+    } catch (err) {
+      if (!guest.isDestroyed() && guest.isDevToolsOpened()) throw { devtools: true };
+      throw err;
+    }
+  };
+  /** Only the hub's methods. */
+  const cdp = async (contentsId: number, method: string, params?: Record<string, unknown>): Promise<unknown> => {
+    if (!CDP_METHODS.has(method)) throw new Error(`CDP method not allowed: ${method}`);
+    const guest = await attached(contentsId);
+    try {
+      return await guest.debugger.sendCommand(method, params);
     } catch (err) {
       // DevTools opened meanwhile and took the guest from us.
       if (!guest.isDestroyed() && guest.isDevToolsOpened()) throw { devtools: true };
@@ -372,8 +387,15 @@ export function registerPaneBrowser(deps: {
     const { width, height } = image.getSize();
     const size = shrinkTo(width, height);
     const small = size.scale < 1 ? image.resize({ width: size.width, height: size.height, quality: "good" }) : image;
-    const jpeg = small.toJPEG(80);
-    return { jpeg: jpeg.length > JPEG_MAX ? small.toJPEG(60) : jpeg, width, height };
+    // A page with no background of its own is see-through here, white on screen (the webview's), and came out black in the JPEG.
+    const pixels = small.toBitmap();
+    for (let i = 0; i < pixels.length; i += 4) {
+      const lack = 255 - pixels[i + 3]!;
+      if (lack) for (let c = i; c < i + 4; c++) pixels[c]! += lack; // premultiplied
+    }
+    const solid = nativeImage.createFromBitmap(pixels, small.getSize());
+    const jpeg = solid.toJPEG(80);
+    return { jpeg: jpeg.length > JPEG_MAX ? solid.toJPEG(60) : jpeg, width, height };
   };
 
   const closeRoute = (entry: { route?: WebRoute; socks?: { close(): void } }) => {
@@ -489,7 +511,11 @@ export function registerPaneBrowser(deps: {
         if (mouse.type === "mouseDown") guestInput(id, "mouse");
       });
       guest.on("before-input-event", (event, input) => {
-        if (input.type === "keyDown") guestInput(id, "key");
+        if (sending) return;
+        if (input.type === "keyDown") {
+          guestTypedAt = Date.now();
+          guestInput(id, "key");
+        }
         const kind = appShortcut(input, mac);
         if (!kind) return;
         event.preventDefault();
@@ -540,7 +566,27 @@ export function registerPaneBrowser(deps: {
           return "error" in opened ? opened : learn(opened);
         },
         close: (tab) => renderer.close(tab),
-        focus: (tab, on) => renderer.focus(tab, on),
+        async key(contentsId, { keyCode, modifiers, char }) {
+          const guest = await attached(contentsId);
+          sending = true;
+          try {
+            for (const type of char ? ["keyDown", "char", "keyUp"] as const : ["keyDown", "keyUp"] as const) guest.sendInputEvent({ type, keyCode, modifiers });
+          } finally {
+            sending = false;
+          }
+        },
+        insert: async (contentsId, text) => (await attached(contentsId)).insertText(text),
+        typing: async () => Date.now() - guestTypedAt < TYPED_MS || renderer.typing(),
+        sharpen: async (tab, on) => {
+          await renderer.sharpen(tab, on);
+          // Minimized, Lepons draws nothing, and the page never heard of its new scale: a picture of the window draws it once.
+          if (on && deps.mainWindow()?.isMinimized()) {
+            await Promise.race([
+              deps.mainWindow()?.webContents.capturePage({ x: 0, y: 0, width: 1, height: 1 }, { stayHidden: false }).catch(() => undefined),
+              new Promise((resolve) => setTimeout(resolve, 500)),
+            ]);
+          }
+        },
         cdp,
         capture,
         loadError: (contentsId) => loadErrors.get(contentsId),

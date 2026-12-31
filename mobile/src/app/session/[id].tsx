@@ -1307,7 +1307,12 @@ function Composer({ id, session, atSubmit, menu, tabs, question, tab, list, afte
   }), [id]);
   // Lines the PC kept and then dropped: their words come back to the box (onReturned above), with why.
   const dropped = session.dropped?.join(" ");
-  useEffect(() => sends.dropped(id, session.dropped ?? [], t.heldDropped), [id, dropped]);
+  useEffect(() => {
+    let live = true;
+    // After the ones kept when the app was last closed are back.
+    void sends.restore(id).catch(() => undefined).then(() => { if (live) sends.dropped(id, session.dropped ?? [], t.heldDropped); });
+    return () => { live = false; };
+  }, [id, dropped]);
   useEffect(prepareSend, []);
   useEffect(() => {
     const listener = AppState.addEventListener("change", (state) => {

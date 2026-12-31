@@ -2,7 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { join } from "node:path";
 
-import { admitAttach, allowNavigate, allowPermission, appShortcut, captureRect, CertGrants, cutText, dangerousDownload, freeDownloadPath, hardenGuestPrefs, pickedShape, popupDue, popupUrl, SaveDialogGate } from "./web-guest-policy.ts";
+import { admitAttach, allowNavigate, allowPermission, appShortcut, captureRect, CertGrants, cutText, dangerousDownload, freeDownloadPath, hardenGuestPrefs, pickedShape, popupDue, popupUrl, SaveDialogGate, savedName, saveFilters } from "./web-guest-policy.ts";
 
 test("admitAttach: main window, known partition, http(s) or about:blank only", () => {
   const known = (p: string) => p === "persist:lepons-web-local";
@@ -95,6 +95,26 @@ test("freeDownloadPath picks a free name in the folder", () => {
   assert.equal(freeDownloadPath("D", "../x.txt", () => false), join("D", "x.txt"));
   assert.equal(freeDownloadPath("D", "", () => false), join("D", "download"));
   assert.equal(freeDownloadPath("D", "..", () => false), join("D", "download"));
+});
+
+test("the save dialog knows the file's type, so a name typed anew keeps the extension", () => {
+  assert.deepEqual(saveFilters(join("D", "제안서 v1.2.pptx")), [{ name: "PPTX", extensions: ["pptx"] }]);
+  assert.deepEqual(saveFilters(join("D", "Makefile")), []);
+  assert.deepEqual(saveFilters(join("D", ".env")), []);
+});
+
+test("on Linux a name typed without the extension gets it, never over another file", () => {
+  const at = (name: string) => join("D", name);
+  const named = (to: string, path = "/r/a.pptx", platform = "linux") => savedName(at(to), path, (p) => p === at("taken.pptx"), platform);
+  assert.equal(named("new"), at("new.pptx"));
+  assert.equal(named("taken"), at("taken (1).pptx"));
+  assert.equal(named("taken.pptx"), at("taken.pptx")); // the dialog itself asked about this one
+  assert.equal(named("b.zip"), at("b.zip"));
+  assert.equal(named("회의록 2026.12.31"), at("회의록 2026.12.31.pptx"));
+  assert.equal(named("v1.3 final"), at("v1.3 final.pptx"));
+  assert.equal(named("b.001", "/r/a.001"), at("b.001"));
+  assert.equal(named("new", "/r/Makefile"), at("new"));
+  assert.equal(named("new", "/r/a.pptx", "win32"), at("new"));
 });
 
 test("freeDownloadPath makes the name safe on Windows", () => {

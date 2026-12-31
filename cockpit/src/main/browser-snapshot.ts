@@ -51,7 +51,7 @@ export function refOf(ref: string): number | undefined {
   return m ? Number(m[1]) : undefined;
 }
 
-export function shrinkTo(width: number, height: number, longest = 1280): { width: number; height: number; scale: number } {
+export function shrinkTo(width: number, height: number, longest = 1920): { width: number; height: number; scale: number } {
   const scale = Math.min(1, longest / Math.max(width, height));
   return { width: Math.round(width * scale), height: Math.round(height * scale), scale };
 }

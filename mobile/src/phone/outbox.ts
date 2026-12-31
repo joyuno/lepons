@@ -6,6 +6,7 @@
 export interface OutboxDrafts {
   peek(id: string): string;
   edit(id: string, text: string): void;
+  read(id: string): Promise<string>;
   flush(): Promise<unknown>;
 }
 
@@ -27,6 +28,8 @@ const HELD_MS = 11 * 60_000;
 /** The PC types a message's Enter 300 ms after its words (phone-host.ts): the next one must not land in between. */
 const TYPING_MS = 400;
 const none: Waiting[] = [];
+/** Where a session's lines kept at the PC are saved, beside its draft: the PC may drop one after the app was closed. */
+const keptKey = (id: string) => `kept:${id}`;
 
 /** Spaces left out: the PC types a long message in pieces, and where one piece ends the transcript may add or drop a break. */
 const words = (text: string) => text.replace(/[\x00-\x1f\x7f]/g, "").replace(/\s+/g, "");
@@ -49,7 +52,16 @@ export function outbox(drafts: OutboxDrafts, waitMs = WAIT_MS, queuedMs = QUEUED
   /** Per session, the last text sent that got no answer, and its mark: sent again, the PC knows it for the same one. */
   const unanswered = new Map<string, { text: string; n: string }>();
 
+  /** Each session's read of its saved kept lines (restore). */
+  const restored = new Map<string, Promise<void>>();
+
   const changed = () => listeners.forEach((listener) => listener());
+
+  const saveKept = (id: string) => {
+    const kept = (waiting.get(id) ?? none).filter((one) => one.held !== undefined);
+    drafts.edit(keptKey(id), kept.length ? JSON.stringify(kept.map(({ item, after, held }) => ({ text: item.text, at: item.at, after, held }))) : "");
+    void drafts.flush();
+  };
 
   const take = (id: string, keep: (one: Waiting) => boolean) => {
     const list = waiting.get(id) ?? none;
@@ -58,6 +70,26 @@ export function outbox(drafts: OutboxDrafts, waitMs = WAIT_MS, queuedMs = QUEUED
     for (const one of list) if (!left.includes(one)) clearTimeout(one.timer);
     if (left.length) waiting.set(id, left);
     else waiting.delete(id);
+    if (list.some((one) => one.held !== undefined && !left.includes(one))) saveKept(id);
+    changed();
+  };
+
+  const readKept = async (id: string) => {
+    const text = await drafts.read(keptKey(id));
+    if (text === "") return;
+    let saved: Array<{ text: string; at: number; after: number; held: string }>;
+    try {
+      saved = JSON.parse(text);
+    } catch {
+      return;
+    }
+    const list = waiting.get(id) ?? none;
+    const back = saved.filter((one) => !list.some((other) => other.held === one.held)).map((one) => {
+      const kept: Waiting = { item: { kind: "user", text: one.text, at: one.at }, after: one.after, held: one.held, timer: setTimeout(() => take(id, (other) => other !== kept), Math.max(one.at + HELD_MS + queuedMs - Date.now(), queuedMs)) };
+      return kept;
+    });
+    if (back.length === 0) return;
+    waiting.set(id, [...back, ...list]);
     changed();
   };
 
@@ -120,6 +152,7 @@ export function outbox(drafts: OutboxDrafts, waitMs = WAIT_MS, queuedMs = QUEUED
         clearTimeout(kept.timer);
         kept.timer = setTimeout(() => take(id, (other) => other !== kept), HELD_MS + queuedMs);
         waiting.set(id, [...(waiting.get(id) ?? none)]);
+        saveKept(id);
       }
       setOut(id, out(id).slice(1));
       if (!flying.has(id)) handedBack.delete(id);
@@ -142,6 +175,12 @@ export function outbox(drafts: OutboxDrafts, waitMs = WAIT_MS, queuedMs = QUEUED
       take(id, (one) => one !== gone);
       changed();
       for (const listener of returned.get(id) ?? []) listener(box(id), why);
+    },
+    /** Lines kept at the PC when the app was closed: their bubbles back, so a drop still gives the words back (`dropped`). Once a session. */
+    restore(id: string): Promise<void> {
+      const run = restored.get(id) ?? readKept(id);
+      restored.set(id, run);
+      return run;
     },
     /** Kept lines the PC dropped (its session's `dropped`): their bubbles go, and the box gets their words back before anything typed since. */
     dropped(id: string, ids: readonly string[], why: string) {

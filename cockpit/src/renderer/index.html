@@ -721,6 +721,8 @@
       .fileOverlay[hidden] { visibility: hidden; }
       /* Overlays sit above the panes (z-index 4): see-through while dragging, so the zone marks and messages below show. */
       #terminal.tabDragging ~ .fileOverlay { pointer-events: none; opacity: .4; }
+      /* A page or a viewer under a file dragged out of the list keeps the mouse to itself: the drag stopped there, its ghost left on screen. */
+      body:has(> .dragGhost) :is(.webOverlay, .fileOverlay) { pointer-events: none; }
       #terminal.tabDragging .paneLeaf { position: relative; }
       /* No hover tip mid-drag: the drop rebuilds the head, and a tip whose name is gone never hears the pointer leave. */
       #terminal.tabDragging .paneHeader .name { pointer-events: none; }
@@ -2041,7 +2043,7 @@
         background: var(--ground); color: var(--text); font: 12px var(--sans);
       }
       .webAddress:focus { outline: none; border-color: var(--live); }
-      .webBody { flex: 1; min-height: 0; position: relative; display: flex; }
+      .webBody { flex: 1; min-height: 0; position: relative; display: flex; overflow: hidden; }
       .webBody webview { flex: 1; min-width: 0; background: #fff; }
       .webCard { z-index: 2; }
       /* A file from the internet (web-tab.ts paintNotice): one line over its page, in the band's manner. */
@@ -2062,9 +2064,18 @@
       .webBandList { flex-basis: 100%; max-height: 180px; overflow: auto; display: flex; flex-direction: column; gap: 2px; color: var(--muted); }
       .webBandList button { align-self: flex-start; }
       .webBandList[hidden] { display: none; }
-      /* A back tab an AI drives keeps painting at its pane's size (positionFileOverlays), or it gives no picture:
+      /* A back tab an AI drives keeps painting (positionFileOverlays), or it gives no picture:
          see-through and out of the pointer's way, so only the front tab is seen and clicked. */
-      .webOverlay.underlay { visibility: visible; opacity: 0; pointer-events: none; }
+      .webOverlay.underlay, #terminal[hidden] ~ .webOverlay.underlay { visibility: visible; opacity: 0; pointer-events: none; }
+      /* Laid out on a 1920x1080 screen for the AI's screenshots (browser-drive.ts WIDE), shown whole in the pane. */
+      .webOverlay.wide .webBody { container-type: size; }
+      .webOverlay.wide webview { flex: none; width: 1920px; height: 1080px; transform-origin: 0 0; transform: scale(min(1, 100cqw / 1920px, 100cqh / 1080px)); }
+      /* For the shot itself. Chromium draws a page at the scale its box is shown at, and only as much as is in the window:
+         shrunk, its words blur; at full size it is cut off. This is full scale at the top left corner, which is the one it
+         goes by, and narrows so that x and y never pass the pane's far edges. The picture is taken before the transform. */
+      .webOverlay.wide.underlay webview, .webOverlay.wide.shooting webview { transform: matrix3d(1, 0, 0, calc(1px / 100cqw), 0, 1, 0, calc(1px / 100cqh), 0, 0, 1, 0, 0, 0, 0, 1); }
+      /* The shadow hides the page where it reaches past its shrunk picture. */
+      .webCover { position: absolute; z-index: 1; top: 0; left: 0; box-shadow: 0 0 0 100vmax var(--ground); }
       .paneTab .driveBadge { color: var(--go); margin-right: 3px; }
       .paneTab:not(.shown) .driveBadge { animation: driveBlink 1s steps(2, start) infinite; }
       @keyframes driveBlink { to { visibility: hidden; } }
@@ -3234,6 +3245,13 @@
         padding: 2px 0; cursor: pointer;
       }
       .fileRow:hover { color: var(--text); }
+      .fileRow.picked { background: color-mix(in srgb, var(--live) 16%, transparent); color: var(--text); }
+      .dragGhost {
+        position: fixed; left: 0; top: 0; z-index: 90; pointer-events: none; max-width: 260px;
+        display: flex; flex-direction: column; gap: 1px; padding: 5px 9px; border: 1px solid var(--line); border-radius: 6px;
+        background: var(--raise); color: var(--muted); font: 11px var(--sans); box-shadow: 0 4px 14px rgb(0 0 0 / .28);
+      }
+      .dragGhost b { color: var(--text); font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
       .fileChevron { flex: 0 0 9px; font-size: 10px; text-align: center; }
       .fileChevron.chev::before { width: 4px; height: 4px; }
       .fileIcon { flex: 0 0 16px; width: 16px; height: 16px; }

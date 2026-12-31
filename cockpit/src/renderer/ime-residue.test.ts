@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { mock, test } from "node:test";
 
-import { clearImeResidue } from "./ime-residue.ts";
+import { clearImeResidue, sendCutSyllable } from "./ime-residue.ts";
 
 function field() {
   const on = new Map<string, Array<() => void>>();
@@ -48,6 +48,42 @@ test("the hidden textarea is emptied once the keys stop, never mid-composition o
     box.fire("paste");
     mock.timers.tick(200);
     assert.equal(box.value, "copied text", "a selection parked there for the copy menu stays");
+  } finally {
+    mock.timers.reset();
+  }
+});
+
+test("a syllable cut by the keyboard leaving goes out once, and one xterm has read never twice", () => {
+  mock.timers.enable({ apis: ["setTimeout"] });
+  try {
+    const box = field();
+    const sent: string[] = [];
+    sendCutSyllable(box, (text) => sent.push(text));
+    box.value = "앞";
+    box.fire("compositionstart");
+    box.value = "앞안";
+    box.fire("compositionend");
+    box.fire("blur");
+    assert.deepEqual(sent, ["안"], "committed by the blur itself, before xterm's read");
+    mock.timers.tick(1);
+
+    box.value = "";
+    box.fire("compositionstart");
+    box.value = "녕";
+    box.fire("compositionend");
+    box.fire("compositionstart");
+    box.value = "녕하";
+    mock.timers.tick(1);
+    box.fire("blur");
+    assert.deepEqual(sent, ["안", "하"], "녕 was xterm's; only the one still composing is sent");
+
+    box.value = "";
+    box.fire("compositionstart");
+    box.value = "세";
+    box.fire("compositionend");
+    mock.timers.tick(1);
+    box.fire("blur");
+    assert.deepEqual(sent, ["안", "하"], "all read: nothing to send");
   } finally {
     mock.timers.reset();
   }

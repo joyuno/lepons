@@ -52,7 +52,7 @@ import { cuaDir, exeIntact, installCua, realInstallDeps } from "./cua-install.ts
 import { CUA_PIN } from "./cua-pin.ts";
 import { killTree, spawnCua, startCuaChild } from "./cua-child.ts";
 import { releaseStuckInput } from "./desktop-release.ts";
-import { appShortcut } from "./web-guest-policy.ts";
+import { appShortcut, savedName, saveFilters } from "./web-guest-policy.ts";
 import { openArgs, registerExplorerMenu } from "./open-with.ts";
 import { BotScheduler, nextRunOf } from "./bot-scheduler.ts";
 import { openOnce } from "./open-once.ts";
@@ -61,6 +61,7 @@ import {
   allowChoices, allowSshScript, authorizedKeyLine, disallowSshScript, networkToRestore, networksToChange, oldSshdEdit, upgradeSshScript, errorHint, findGitBash, gitBashCandidates, hostFingerprint, isPerUserGit, runElevated, sshStatus, whoami, type KeyFor,
 } from "./allow-ssh.ts";
 import { leponsIdentityName } from "../ssh/ssh-config.ts";
+import { atClose, type LastLayout } from "./layout-file.ts";
 import { checkForUpdate, type UpdateCheck } from "./update-check.ts";
 import { downloadVerified, installerArgs } from "./self-update.ts";
 import { appBundleOf, macSwapArgs, stageMacApp } from "./mac-update.ts";
@@ -68,7 +69,7 @@ import { authenticodeOf, patchTrusted, runPatchExe, swapArgs, unpackPatch } from
 import { beginOutage, cutOff, failedTry, joinRunning, olderThanTunnel, quietRetry, type Outage } from "./share-outage.ts";
 import { dialogRequest, replyChecks, replyIndex, type AskOptions } from "./app-dialog.ts";
 import { ALWAYS, APPROVAL_WAIT_MS, ONCE, REFUSE, approveDelegation, instructionsPreview } from "./delegate-approval.ts";
-import { containingRepo, freeCopyName, insideRepo, registeredAt, transferProblem, type EntryAction } from "../browse/entry-ops.ts";
+import { containingRepo, freeCopyName, insideRepo, listedInside, registeredAt, transferProblem, type EntryAction } from "../browse/entry-ops.ts";
 import { getTree, putTree } from "../ssh/tree-copy.ts";
 import { openForEdit, saveEdited, type FileStore } from "./edit-file.ts";
 import { folderPath, resolveTarget } from "../browse/target.ts";
@@ -2866,7 +2867,10 @@ app.whenReady().then(() => {
       message: t("edit.unsavedQuit"),
     }).then(({ response }) => {
       askingToLeave = false;
-      if (response !== 0 || window.isDestroyed()) return;
+      if (response !== 0 || window.isDestroyed()) {
+        resuming = false; // a restart into an update was called off: a later close is only a close
+        return;
+      }
       leaving = true;
       window.close();
     });
@@ -2948,7 +2952,8 @@ app.whenReady().then(() => {
       (answer) => isObject(answer) && (typeof answer.error === "string" || typeof answer.tab === "string"),
     ),
     close: (tab) => askRenderer<void>({ op: "close", tab }, undefined),
-    focus: (tab, on) => askRenderer<void>({ op: "focus", tab, on }, undefined),
+    typing: () => askRenderer<boolean>({ op: "typing" }, false, (answer) => typeof answer === "boolean"),
+    sharpen: (tab, on) => askRenderer<void>({ op: "sharpen", tab, on }, undefined),
   }, () => browser);
   // The tabs with a band up: only their stop and resume buttons count.
   const banded = new Set<string>();
@@ -4337,9 +4342,10 @@ app.whenReady().then(() => {
     const picked = await dialog.showSaveDialog({
       title: t("files.download"),
       defaultPath: join(dir,path.split(/[\\/]/).pop() ?? "file"),
+      filters: saveFilters(path),
     });
     if (picked.canceled || !picked.filePath) return undefined;
-    return machineOf(node).saveCopy(path, picked.filePath);
+    return machineOf(node).saveCopy(path, savedName(picked.filePath, path, existsSync));
   };
   ipcMain.handle(channels.downloadFile, (_event, nodeId: string, path: string) => downloadNodeFile(nodeId, path));
   // A file only its own program shows (an Office or 한글 file's card), opened there: another PC's as a copy here.
@@ -4375,7 +4381,7 @@ app.whenReady().then(() => {
 
   // Native rather than drawn in the page: it is the menu the OS already
   // teaches, it cannot be clipped by the rail's edge, and it costs no markup.
-  ipcMain.handle(channels.fileMenu, (event, nodeId: string, path: string, isDirectory: boolean, canPaste: boolean, pinned?: boolean) => {
+  ipcMain.handle(channels.fileMenu, (event, nodeId: string, path: string, isDirectory: boolean, canPaste: boolean, pinned?: boolean, count = 1) => {
     const node = requireNode(nodeId);
     // A registered folder's own row is its top level: things land there,
     // but cutting, renaming or deleting it would act on the registration,
@@ -4398,7 +4404,16 @@ app.whenReady().then(() => {
           click: () => shell.showItemInFolder(normalize(path)),
         }]
       : [];
-    const groups: MenuItemConstructorOptions[][] = [
+    const pickUp: MenuItemConstructorOptions[] = [
+      // Picked up here, so files copied in Explorer before it are not what a paste brings.
+      { label: t("files.cut"), click: () => { forgetClipboardFiles(); send("cut")(); } },
+      { label: t("files.copy"), click: () => { forgetClipboardFiles(); send("copy")(); } },
+    ];
+    const groups: MenuItemConstructorOptions[][] = repo && count > 1 ? [
+      [{ label: t("files.picked", { count }), enabled: false }],
+      pickUp,
+      [{ label: t("files.delete"), click: send("delete") }],
+    ] : [
       root && !root.worktree ? [{ label: t("worktree.add"), click: rail("worktree") }, { label: t("compare.menu"), click: rail("compare") }] : [],
       root ? [{ label: t("rail.openTerminal"), click: rail("terminal") }, { label: t("changes.tab"), click: rail("changes") }, { label: t("lapse.tab"), click: rail("lapse") }] : [],
       isDirectory
@@ -4426,8 +4441,7 @@ app.whenReady().then(() => {
             ...reveal,
           ],
       [
-        // Picked up here, so files copied in Explorer before it are not what a paste brings.
-        ...(repo ? [{ label: t("files.cut"), click: () => { forgetClipboardFiles(); send("cut")(); } }, { label: t("files.copy"), click: () => { forgetClipboardFiles(); send("copy")(); } }] : []),
+        ...(repo ? pickUp : []),
         ...(isDirectory ? [{ label: t("files.paste"), enabled: canPaste === true || clipboard.availableFormats().includes("text/uri-list"), click: send("paste") }] : []),
       ],
       [
@@ -4460,36 +4474,52 @@ app.whenReady().then(() => {
 
   // To the Recycle Bin or Trash here, where it can come back from. A node
   // has neither, so there it is gone -- which the question says first.
-  ipcMain.handle(channels.deleteEntry, async (event, nodeId: string, path: string, isDirectory: boolean): Promise<{ ok: boolean }> => {
+  ipcMain.handle(channels.deleteEntries, async (event, nodeId: string, entries: Array<{ path: string; isDirectory: boolean }>): Promise<string[]> => {
     const node = requireNode(nodeId);
-    if (typeof path !== "string" || !containingRepo(node.repos, path)) return entryFailed(t("files.outside"));
+    if (!Array.isArray(entries) || entries.length === 0) return [];
+    if (!entries.every((entry) => typeof entry?.path === "string" && containingRepo(node.repos, entry.path))) return (entryFailed(t("files.outside")), []);
+    const names = entries.map((entry) => entry.path.slice(entry.path.lastIndexOf("/") + 1));
+    const folder = entries.some((entry) => entry.isDirectory);
+    const local = node.kind === "local";
+    const listed = node.repos.filter((repo) => entries.some((entry) => listedInside([repo], entry.path))).map((repo) => repo.path.slice(repo.path.lastIndexOf("/") + 1));
+    const SHOWN = 8;
     const ask = {
       type: "warning" as const,
-      message: t(isDirectory ? "files.deleteFolderAsk" : "files.deleteAsk", { name: path.slice(path.lastIndexOf("/") + 1) }),
-      // A folder in the tree looks much like one on the list, so its question says the files go, and how to take one off the list instead.
-      detail: isDirectory
-        ? `${t(node.kind === "local" ? "files.deleteFolderToTrash" : "files.deleteFolderForever")}\n\n${t("files.deleteFolderListOnly")}`
-        : t(node.kind === "local" ? "files.deleteToTrash" : "files.deleteForever"),
+      message: entries.length > 1 ? t("files.deleteManyAsk", { count: entries.length }) : t(folder ? "files.deleteFolderAsk" : "files.deleteAsk", { name: names[0]! }),
+      detail: [
+        ...(entries.length > 1 ? [[...names.slice(0, SHOWN), ...(names.length > SHOWN ? [t("files.deleteMore", { count: names.length - SHOWN })] : [])].join("\n")] : []),
+        ...(listed.length > 0 ? [t("files.deleteHoldsListed", { names: listed.join(", ") })] : []),
+        // A folder in the tree looks much like one on the list, so its question says the files go, and how to take one off the list instead.
+        ...(folder
+          ? [t(local ? "files.deleteFolderToTrash" : "files.deleteFolderForever"), t("files.deleteFolderListOnly")]
+          : [t(local ? "files.deleteToTrash" : "files.deleteForever")]),
+      ].join("\n\n"),
       buttons: [t("files.delete"), t("common.cancel")],
       defaultId: 1,
       cancelId: 1,
     };
     const window = BrowserWindow.fromWebContents(event.sender);
     const { response } = await appDialog(window ?? undefined, ask);
-    if (response !== 0) return { ok: false };
-    return entryDone(await machineOf(node).remove(path));
+    const gone: string[] = [];
+    if (response !== 0) return gone;
+    for (const { path } of entries) {
+      if (!entryDone(await machineOf(node).remove(path)).ok) break;
+      gone.push(path);
+    }
+    return gone;
   });
 
-  // Never over a name already taken: a paste picks a free one first, and a
-  // rename onto an existing name is refused rather than replacing it.
-  const transferEntry = async (nodeId: string, from: string, to: string, move: boolean): Promise<{ ok: boolean }> => {
+  /** Moved or renamed, the list would point at a folder no longer there. */
+  const movable = (node: NodeConfig, path: string): boolean => !listedInside(node.repos, path) || entryFailed(t("files.listedInside")).ok;
+  // A rename onto an existing name is refused rather than replacing it.
+  ipcMain.handle(channels.moveEntry, async (_event, nodeId: string, from: string, to: string): Promise<{ ok: boolean }> => {
     const node = requireNode(nodeId);
     if (typeof from !== "string" || typeof to !== "string") return entryFailed(t("files.outside"));
+    if (!movable(node, from)) return { ok: false };
     const problem = transferProblem(node.repos, from, to);
     if (problem) return entryFailed(t(problem === "outside" ? "files.outside" : "files.intoItself"));
-    return entryDone(await machineOf(node).transfer(from, to, move));
-  };
-  ipcMain.handle(channels.moveEntry, (_event, nodeId: string, from: string, to: string) => transferEntry(nodeId, from, to, true));
+    return entryDone(await machineOf(node).transfer(from, to, true));
+  });
 
   /**
    * Files copied in Explorer, for 붙여넣기. Windows only: Electron says files
@@ -4543,42 +4573,55 @@ app.whenReady().then(() => {
    * a free name as a paste on one PC does; a move keeps its name, refused if
    * it is taken, and its source goes only once the copy is whole.
    */
-  ipcMain.handle(channels.placeEntries, async (_event, toNodeId: string, dir: string, sources: Array<{ nodeId: string; path: string }>, move: boolean): Promise<{ ok: boolean }> => {
+  ipcMain.handle(channels.placeEntries, async (_event, toNodeId: string, dir: string, sources: Array<{ nodeId: string; path: string }>, move: boolean): Promise<Array<{ from: string; to: string }>> => {
+    const done: Array<{ from: string; to: string }> = [];
     const to = requireNode(toNodeId);
     const into = typeof dir === "string" ? dir.replace(/\/+$/, "") : "";
     const registered = to.repos.some((repo) => repo.path.replace(/\/+$/, "") === into) || containingRepo(to.repos, into) !== undefined;
-    if (!registered || !Array.isArray(sources)) return entryFailed(t("files.outside"));
+    if (!registered || !Array.isArray(sources)) return (entryFailed(t("files.outside")), done);
     const listing = await machineOf(to).list(into);
+    // Not known what is there: nothing goes over it blind.
+    if (!listing.ok) return (entryFailed(t("reason.unreachable")), done);
     // NFC on both sides: a Mac names Korean files decomposed, which Windows shows as loose jamo,
     // and a Mac disk counts the two forms as one name, so a check in one form would miss the other.
-    const taken = new Set(listing.ok ? listing.entries.map((entry) => entry.name.normalize("NFC")) : []);
+    const taken = new Set(listing.entries.map((entry) => entry.name.normalize("NFC")));
+    // Windows and a Mac take A.txt and a.txt for one name.
+    const oneCase = to.kind === "local" ? process.platform !== "linux" : to.windows === true || to.darwin === true;
+    const spelledAs = (name: string) => (oneCase ? name.toLowerCase() : name);
+    // All looked at before the first one goes: a name taken by the third must not leave two moved.
+    const going: Array<{ from: NodeConfig; path: string; name: string }> = [];
+    const names = new Set([...taken].map(spelledAs));
+    const used = new Set(names);
+    const isTaken = { has: (name: string) => used.has(spelledAs(name)) };
     for (const source of sources) {
       const from = requireNode(source.nodeId);
       const path = typeof source.path === "string" ? source.path.replace(/\/+$/, "") : "";
-      // Another PC's entry comes from its tree, so from a registered folder; this PC's may come from Explorer.
-      if (path === "" || (from.kind !== "local" && !(move ? containingRepo : insideRepo)(from.repos, path))) return entryFailed(t("files.outside"));
-      if (from.id === to.id && (into === path || into.startsWith(`${path}/`))) return entryFailed(t("files.intoItself"));
+      if (move && !movable(from, path)) return done;
+      // Another PC's entry comes from its tree, so from a registered folder, and so does whatever moves; a copy of this PC's may come from Explorer.
+      if (path === "" || ((move || from.kind !== "local") && !(move ? containingRepo : insideRepo)(from.repos, path))) return (entryFailed(t("files.outside")), done);
+      if (from.id === to.id && (into === path || into.startsWith(`${path}/`))) return (entryFailed(t("files.intoItself")), done);
       const name = path.slice(path.lastIndexOf("/") + 1).normalize("NFC");
-      if (move && taken.has(name)) return entryFailed(t("files.nameTaken"));
-      const isDirectory = (await machineOf(from).list(path)).ok;
-      const target = `${into}/${move ? name : freeCopyName(name, taken, isDirectory)}`;
-      taken.add(target.slice(into.length + 1));
+      if (move && names.has(spelledAs(name))) return (entryFailed(`${t("files.nameTaken")}\n${name}`), done);
+      names.add(spelledAs(name));
+      going.push({ from, path, name });
+    }
+    for (const { from, path, name } of going) {
+      const isDirectory = !move && isTaken.has(name) && (await machineOf(from).list(path)).ok;
+      const target = `${into}/${move ? name : freeCopyName(name, isTaken, isDirectory)}`;
+      used.add(spelledAs(target.slice(into.length + 1)));
       // One PC: its own copy or move, links and all.
       if (from.id === to.id) {
-        const done = await machineOf(to).transfer(path, target, move);
-        if (!done.ok) return entryDone(done);
-        continue;
+        if (!entryDone(await machineOf(to).transfer(path, target, move)).ok) return done;
+      } else {
+        const copied = await copyBetween(from, path, to, target);
+        if ("failed" in copied) return (entryFailed(copied.failed), done);
+        // A link did not go along: the original stays, or the move would lose it.
+        if (move && copied.skipped > 0) return (entryFailed(t("files.linksKept", { count: copied.skipped })), done);
+        if (move && !entryDone(await machineOf(from).remove(path)).ok) return done;
       }
-      const copied = await copyBetween(from, path, to, target);
-      if ("failed" in copied) return entryFailed(copied.failed);
-      // A link did not go along: the original stays, or the move would lose it.
-      if (move && copied.skipped > 0) return entryFailed(t("files.linksKept", { count: copied.skipped }));
-      if (move) {
-        const removed = await machineOf(from).remove(path);
-        if (!removed.ok) return entryDone(removed);
-      }
+      done.push({ from: path, to: target });
     }
-    return { ok: true };
+    return done;
   });
 
   /**
@@ -4615,16 +4658,18 @@ app.whenReady().then(() => {
     if (!made.ok) return failed(made.detail ?? made.reason);
     const local = requireNode(localNodeId);
     const placed: string[] = [];
+    const used = new Set<string>();
     for (const path of paths) {
-      // ponytail: two dropped names alike (from a search window) would land on one; a folder per file if that ever matters.
-      const target = `${dir}/${path.slice(path.lastIndexOf("/") + 1).normalize("NFC")}`;
+      // Two dropped names alike (from a search window): the second takes a free one.
+      const name = freeCopyName(path.slice(path.lastIndexOf("/") + 1).normalize("NFC"), { has: (one) => used.has(one.toLowerCase()) }, false);
+      used.add(name.toLowerCase());
+      const target = `${dir}/${name}`;
       const copied = await copyBetween(local, path, node, target);
       if ("failed" in copied) return failed(copied.failed);
       placed.push(target);
     }
     return { ok: true, paths: placed };
   });
-  ipcMain.handle(channels.copyEntry, (_event, nodeId: string, from: string, to: string) => transferEntry(nodeId, from, to, false));
 
   /**
    * Out to Explorer or Finder, which take only a file on this PC: another
@@ -4634,29 +4679,41 @@ app.whenReady().then(() => {
    * ponytail: one staged copy at a time, gone at the next drag; a large folder makes the drag wait for it.
    */
   let dragStage: string | undefined;
-  let dragReady: string | undefined;
-  ipcMain.handle(channels.prepareDragOut, async (_event, nodeId: string, path: string): Promise<boolean> => {
+  let dragReady: string[] | undefined;
+  let dragCall = 0;
+  ipcMain.handle(channels.prepareDragOut, async (_event, nodeId: string, paths: string[]): Promise<string[]> => {
+    const call = ++dragCall;
     dragReady = undefined;
     const node = requireNode(nodeId);
-    if (typeof path !== "string" || insideRepo(node.repos, path) === undefined) return false;
-    let file = path;
-    if (node.kind !== "local") {
-      const ready = await machineOf(node).ready();
-      const source = machineOf(node).connection();
-      if (!ready.ok || !source) return (entryFailed(ready.ok ? t("reason.unreachable") : ready.reason), false);
-      if (dragStage) await rm(dragStage, { recursive: true, force: true });
-      dragStage = await mkdtemp(join(tmpdir(), "lepons-drag-"));
-      file = join(dragStage, path.slice(path.lastIndexOf("/") + 1).normalize("NFC"));
+    if (!Array.isArray(paths) || paths.length === 0 || !paths.every((path) => typeof path === "string" && insideRepo(node.repos, path) !== undefined)) return [];
+    if (node.kind === "local") return (dragReady = paths.map((path) => normalize(path)));
+    const ready = await machineOf(node).ready();
+    const source = machineOf(node).connection();
+    if (!ready.ok || !source) return (entryFailed(ready.ok ? t("reason.unreachable") : ready.reason), []);
+    if (dragStage) await rm(dragStage, { recursive: true, force: true }).catch(() => undefined);
+    const stage = await mkdtemp(join(tmpdir(), "lepons-drag-"));
+    const files: string[] = [];
+    for (const [index, path] of paths.entries()) {
+      // A folder each: two picked from different folders may share a name.
+      const folder = join(stage, String(index));
+      await mkdir(folder);
+      const file = join(folder, path.slice(path.lastIndexOf("/") + 1).normalize("NFC"));
       const got = await getTree(source, path, file);
-      if ("failed" in got) return (entryFailed(got.failed), false);
+      // Let go, and another drag begun since: this one is nobody's any more.
+      if (call !== dragCall || "failed" in got) {
+        await rm(stage, { recursive: true, force: true }).catch(() => undefined);
+        if (call === dragCall && "failed" in got) entryFailed(got.failed);
+        return [];
+      }
+      files.push(normalize(file));
     }
-    dragReady = normalize(file);
-    return true;
+    dragStage = stage;
+    return (dragReady = files);
   });
   ipcMain.on(channels.startDragOut, async (event) => {
-    const file = dragReady;
+    const files = dragReady;
     dragReady = undefined;
-    if (file) event.sender.startDrag({ file, icon: await app.getFileIcon(file) });
+    if (files) event.sender.startDrag({ file: files[0]!, files, icon: await app.getFileIcon(files[0]!) });
   });
 
   /**
@@ -6676,6 +6733,8 @@ app.whenReady().then(() => {
    * to be installed when Lepons closes. One at a time.
    */
   let update: { state: "downloading" } | { state: "ready"; latest: string; restart: () => void; dmg: boolean } | undefined;
+  /** Closing to restart into the update: the next launch reopens the panes unasked. */
+  let resuming = false;
 
   /**
    * Downloads and verifies the new version, then puts it in place as Lepons
@@ -6775,9 +6834,8 @@ app.whenReady().then(() => {
       return;
     }
     const install = apply;
-    let restart = false;
-    app.once("quit", () => install(restart));
-    update = { state: "ready", latest: release.latest, restart: () => { restart = true; window.close(); }, dmg };
+    app.once("quit", () => install(resuming));
+    update = { state: "ready", latest: release.latest, restart: () => { resuming = true; window.close(); }, dmg };
     await offerRestart(window);
   };
 
@@ -6829,6 +6887,17 @@ app.whenReady().then(() => {
 
   // `quiet` is the check made at launch: it speaks only when there is
   // something to install, never to say "up to date" or "could not check".
+  const LOOK_MS = 24 * 60 * 60_000;
+  let nextUpdateLook = Date.now() + LOOK_MS;
+  /** The version its dialog was last shown for: taken or cancelled there, the toast does not ask again. */
+  let offered: string | undefined;
+  const latestUpdate = async (): Promise<UpdateCheck> => {
+    const target = { platform: process.platform, arch: process.arch, fingerprint: __RUNTIME_FINGERPRINT__ };
+    const result = await checkForUpdate(app.getVersion(), undefined, process.platform, app.isPackaged ? target : undefined);
+    // Offline, as just after a sleep: an hour, not a day.
+    nextUpdateLook = Date.now() + (result.kind === "failed" ? 60 * 60_000 : LOOK_MS);
+    return result;
+  };
   const reportUpdate = async (window: BrowserWindow, quiet = false) => {
     if (update?.state === "downloading") {
       await appDialog(window, { type: "info", message: t("update.downloading") });
@@ -6839,9 +6908,9 @@ app.whenReady().then(() => {
       return;
     }
     const current = app.getVersion();
-    const target = { platform: process.platform, arch: process.arch, fingerprint: __RUNTIME_FINGERPRINT__ };
-    const result = await checkForUpdate(current, undefined, process.platform, app.isPackaged ? target : undefined);
+    const result = await latestUpdate();
     if (quiet && result.kind !== "newer") return;
+    if (result.kind === "newer") offered = result.latest;
     if (result.kind === "failed") {
       await appDialog(window, result.resetAt
         ? { type: "warning", message: t("update.rateLimited", { time: formatDate(result.resetAt, { hour: "2-digit", minute: "2-digit" }) }), detail: result.detail }
@@ -6873,11 +6942,23 @@ app.whenReady().then(() => {
       if (response === 0) void shell.openExternal(result.url);
     }
   };
+  // Lepons is often left running for days, so a launch alone misses a release. Looked for as the window is come back
+  // to, once a day at most and never on a timer. Said in a toast: a dialog would take the keys being typed.
+  window.on("focus", () => {
+    if (!app.isPackaged || update || Date.now() < nextUpdateLook) return;
+    nextUpdateLook = Date.now() + LOOK_MS;
+    void latestUpdate().then((result) => {
+      if (result.kind === "newer" && result.latest !== offered && !update && !window.isDestroyed()) window.webContents.send(channels.updateOut, result.latest, app.getVersion());
+    });
+  });
   // Asked once per launch, after the window has drawn, so a new release is
   // offered without the operator having to go looking in the settings window.
   // Not in development: a working copy is usually ahead of every release.
+  // After the question about the last run's panes, which the page answers with its first saveLayout: one at a time.
+  let layoutSaved = (): void => {};
+  const firstLayout = new Promise<void>((resolve) => { layoutSaved = resolve; });
   if (app.isPackaged) {
-    window.webContents.once("did-finish-load", () => void offerMoveToApplications(window, false).then(() => reportUpdate(window, true)));
+    window.webContents.once("did-finish-load", () => void offerMoveToApplications(window, false).then(() => firstLayout).then(() => reportUpdate(window, true)));
   }
 
   // Links in a terminal. Only http(s): a terminal line is whatever a program
@@ -7032,22 +7113,18 @@ app.whenReady().then(() => {
   // between lost it, and a quit could leave the clean flag unwritten and
   // read as a crash. Read once here, before this run writes over it.
   const layoutFile = join(userData, "layout.json");
-  let lastLayout: { layout?: string; clean: boolean } = { clean: true };
+  let lastLayout: LastLayout = { clean: true };
   /** When the last run's window closed properly (it writes this file then); a crash leaves none. */
   let closedAt: number | undefined;
   try {
     lastLayout = JSON.parse(readFileSync(layoutFile, "utf8")) as typeof lastLayout;
-    if (lastLayout.clean) closedAt = statSync(layoutFile).mtimeMs;
+    if (lastLayout.clean) closedAt = lastLayout.at ?? statSync(layoutFile).mtimeMs;
   } catch {
     // First run, or nothing open last time.
   }
   let layoutNow: string | undefined;
-  // Asked once: a reload of the page is not a second chance to restore.
-  ipcMain.handle(channels.lastLayout, () => {
-    const last = lastLayout;
-    lastLayout = { clean: true };
-    return last;
-  });
+  // Until it is answered, which the first saveLayout says: a reload of the page after that is not a second chance to restore.
+  ipcMain.handle(channels.lastLayout, () => (layoutNow === undefined ? lastLayout : { clean: true }));
   // A Claude typed in a Lepons terminal ended with it. Read from what it wrote as it went, so the version that was
   // closed need not have known of this (agent/outside-claude.ts cutOffTalk).
   ipcMain.handle(channels.cutOffTalks, async (_event, keys: unknown): Promise<Record<string, string>> => {
@@ -7080,6 +7157,7 @@ app.whenReady().then(() => {
   ipcMain.on(channels.saveLayout, (_event, layout: string) => {
     layoutNow = layout;
     writeFileSync(layoutFile, JSON.stringify({ layout, clean: false }));
+    layoutSaved();
   });
   ipcMain.handle(channels.hookAnswer, (_event, id: unknown, answer: HookAnswer) => typeof id === "string" && hookCards.answer(id, answer));
   ipcMain.on(channels.hookRelease, (_event, id: unknown) => { if (typeof id === "string") hookCards.release(id); });
@@ -7093,7 +7171,8 @@ app.whenReady().then(() => {
   window.webContents.on("render-process-gone", () => hookCards.views([]));
   window.on("closed", () => {
     hookCards.views([]);
-    if (layoutNow !== undefined) writeFileSync(layoutFile, JSON.stringify({ layout: layoutNow, clean: true }));
+    const kept = atClose(layoutNow, lastLayout, closedAt, resuming);
+    if (kept) writeFileSync(layoutFile, JSON.stringify(kept));
   });
 
   // produck lives in a window of its own so it can leave the cockpit for the
@@ -7719,8 +7798,9 @@ app.whenReady().then(() => {
       filters: [{ name: t("bot.fileFilter"), extensions: [BOT_FILE_EXT.slice(1)] }],
     });
     if (picked.canceled || !picked.filePath) return { ok: false, error: "cancelled" };
-    try { await writeFile(picked.filePath, text); } catch (e) { return { ok: false, error: `write_failed: ${e instanceof Error ? e.message : String(e)}` }; }
-    return { ok: true, path: picked.filePath };
+    const to = savedName(picked.filePath, `bot${BOT_FILE_EXT}`, existsSync);
+    try { await writeFile(to, text); } catch (e) { return { ok: false, error: `write_failed: ${e instanceof Error ? e.message : String(e)}` }; }
+    return { ok: true, path: to };
   });
   ipcMain.handle(channels.botImport, async (_event, nodeId: string, repoId: string): Promise<{ ok: true; id: string; warning?: string } | { ok: false; error: string }> => {
     const node = nodes.list().find((each) => each.id === nodeId);

@@ -26,9 +26,9 @@ test("snapshotText cuts at the limit and says so", () => {
 
 test("refOf and shrinkTo", () => {
   assert.equal(refOf("e812"), 812); assert.equal(refOf("812"), undefined); assert.equal(refOf("e"), undefined); assert.equal(refOf("e-1"), undefined);
-  assert.deepEqual(shrinkTo(2560, 1600), { width: 1280, height: 800, scale: 0.5 });
+  assert.deepEqual(shrinkTo(3840, 2160), { width: 1920, height: 1080, scale: 0.5 });
   assert.deepEqual(shrinkTo(800, 600), { width: 800, height: 600, scale: 1 });
-  assert.deepEqual(shrinkTo(1000, 3000), { width: 427, height: 1280, scale: 1280 / 3000 });
+  assert.deepEqual(shrinkTo(1000, 3000), { width: 640, height: 1920, scale: 0.64 });
 });
 
 test("snapshotText: page text cannot forge lines or refs", () => {

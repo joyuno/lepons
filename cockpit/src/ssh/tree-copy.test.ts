@@ -74,7 +74,7 @@ test("from Windows no mode is sent, so a folder never arrives without x", () => 
   const sftp = fakeSftp(there);
   const modes: number[] = [];
   sftp.chmod = (_path, mode, cb) => (modes.push(mode), cb());
-  await putWith(sftp, join(here, "skill"), "/skill", [], false);
+  await putWith(sftp, join(here, "skill"), "/skill", false);
   assert.deepEqual(modes, []);
   assert.equal(await readFile(join(there, "skill", "SKILL.md"), "utf8"), "s");
 }));
@@ -89,4 +89,14 @@ test("a Mac's decomposed Korean name arrives composed, so Windows does not show 
   sftp.fastPut = (local, remote, cb) => (sent.push(remote), fastPut(local, remote, cb));
   await putWith(sftp, join(here, "src"), "/src");
   assert.deepEqual(sent, ["/src/한글.txt".normalize("NFC")]);
+}));
+
+test("a file never goes over one already there, either way", () => scratch(async (here, there) => {
+  await writeFile(join(here, "a.txt"), "new");
+  await writeFile(join(there, "a.txt"), "old");
+  const sftp = fakeSftp(there);
+  await assert.rejects(putWith(sftp, join(here, "a.txt"), "/a.txt"));
+  assert.equal(await readFile(join(there, "a.txt"), "utf8"), "old");
+  await assert.rejects(getWith(sftp, "/a.txt", join(here, "a.txt")));
+  assert.equal(await readFile(join(here, "a.txt"), "utf8"), "new");
 }));

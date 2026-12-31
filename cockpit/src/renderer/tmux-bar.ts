@@ -40,6 +40,34 @@ export async function chatLine(leave: (() => Promise<boolean>) | undefined, type
   });
 }
 
+/** How long after a leave the pane's screen is drawn again, and how long the leave is still trusted. */
+const REDRAW_MS = 150;
+const LEFT_MS = 2000;
+
+/**
+ * May a line held for the pane go in now (the phone's, looked at again and again: auto-type.ts phoneInput)? `free` is
+ * read only once the pane is out of tmux's copy mode (`leave`; none for any other pane) and drawn again: scrolled up,
+ * the screen is an old view, where an old line of the talk reads as a draft in the prompt, and what is typed goes to
+ * tmux and is lost. Left before the first read (`leftAt`: the caller just did), and once more right before a yes that comes later; a person reading
+ * there while the line is held is left alone. No view read (unreachable, an odd tmux): taken as out.
+ */
+export function copyModeGate(leave: (() => Promise<TmuxView | undefined>) | undefined, now: () => number = Date.now, leftAt?: number): (free: () => boolean) => boolean {
+  if (!leave) return (free) => free();
+  let askedAt = -Infinity;
+  return (free) => {
+    const since = leftAt === undefined ? undefined : now() - leftAt;
+    if (since !== undefined && (since < REDRAW_MS || !free())) return false;
+    if (since !== undefined && since < LEFT_MS) return true;
+    if (now() - askedAt >= LEFT_MS) {
+      askedAt = now();
+      void leave().then((view) => {
+        if (view?.inMode !== true) leftAt = now();
+      });
+    }
+    return false;
+  };
+}
+
 /** A chat line's end: sent with its Enter; nothing typed; or typed into the prompt with its Enter held back (a menu came up). */
 export type SendResult = "sent" | "notSent" | "typed";
 

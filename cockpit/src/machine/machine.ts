@@ -5,6 +5,7 @@ import { homedir, tmpdir } from "node:os";
 import { dirname, join, normalize } from "node:path";
 
 import { listLocalDirectory } from "../browse/local.ts";
+import { t } from "../i18n/i18n.ts";
 import { checkExecutor, localLaunch, localProbe, runDelegatedTask } from "../agent/delegate.ts";
 import { programOf, type AgentKind } from "../agent/agents.ts";
 import { askHookDir } from "../agent/usage.ts";
@@ -508,8 +509,27 @@ export function localMachine(trash: MachineReach["trash"]): Machine {
       try {
         // lstat, not exists: a dangling link is a name taken all the same.
         if (await lstat(to).then(() => true, () => false)) return { ok: false, reason: "name_taken" };
-        if (move) await rename(from, to);
-        else await cp(from, to, { recursive: true, errorOnExist: true, force: false, verbatimSymlinks: true });
+        const copy = (extra = {}) => cp(from, to, { recursive: true, errorOnExist: true, force: false, verbatimSymlinks: true, ...extra });
+        if (!move) await copy();
+        else {
+          try {
+            await rename(from, to);
+          } catch (error) {
+            if ((error as NodeJS.ErrnoException).code !== "EXDEV") throw error;
+            // Another drive: a rename cannot reach it. The original goes only once its copy is whole.
+            try {
+              await copy({ preserveTimestamps: true });
+            } catch (failed) {
+              await rm(to, { recursive: true, force: true }).catch(() => undefined);
+              throw failed;
+            }
+            // To the Trash, as a delete is: what was written into it during a long copy is not lost.
+            // A drive without one (a network drive) keeps the original: both stay, and it says so.
+            await trash(from).catch((failed) => {
+              throw new Error(`${t("files.originalKept")}\n${message(failed)}`);
+            });
+          }
+        }
         return { ok: true };
       } catch (error) {
         return { ok: false, reason: "failed", detail: message(error) };

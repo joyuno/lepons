@@ -4,7 +4,7 @@ import { readFileSync } from "node:fs";
 import { stripTypeScriptTypes } from "node:module";
 import { runInNewContext } from "node:vm";
 
-import { positionAt, thumbOf } from "./tmux-bar.ts";
+import { copyModeGate, positionAt, thumbOf } from "./tmux-bar.ts";
 import { tmuxAtLeast } from "../shared/ipc.ts";
 
 test("a tmux pane's thumb: at the bottom when not scrolled, at the top at the oldest line, none with no history", () => {
@@ -72,3 +72,48 @@ for (const initial of ["1.8", undefined, "3.3a"]) {
     assert.equal(visible(), false, "a supported tmux with no history has no bar");
   });
 }
+
+test("a held line goes into a tmux pane only once it is out of copy mode, never judged by the old view", async () => {
+  let now = 10_000;
+  let inMode = true;
+  let leaves = 0;
+  const view = () => ({ history: 100, position: inMode ? 10 : 0, height: 40, inMode });
+  const gate = copyModeGate(async () => { leaves++; inMode = false; return view(); }, () => now);
+  // Scrolled up, an old line of the talk reads as a draft: not free, though the prompt below is empty.
+  const free = () => !inMode;
+  assert.equal(gate(free), false, "left first, nothing typed yet");
+  await Promise.resolve();
+  assert.equal(gate(() => assert.fail("read before the screen was drawn again")), false);
+  now += 250;
+  assert.equal(gate(free), true);
+  assert.equal(leaves, 1);
+  // Held a while by the person's own draft: they may scroll up and read, and are not pulled down until it can go.
+  now += 60_000;
+  inMode = true;
+  assert.equal(gate(() => false), false);
+  assert.equal(leaves, 1, "left alone while it is held");
+  assert.equal(gate(() => true), false, "free now: out of copy mode once more before it goes");
+  await Promise.resolve();
+  now += 250;
+  assert.equal(gate(() => true), true);
+  assert.equal(leaves, 2);
+});
+
+test("a pane that would not leave copy mode is asked again, not typed into; one that cannot be read is taken as out", async () => {
+  let now = 10_000;
+  let leaves = 0;
+  const stuck = copyModeGate(async () => { leaves++; return { history: 1, position: 1, height: 40, inMode: true }; }, () => now);
+  for (let i = 0; i < 10; i++) {
+    assert.equal(stuck(() => true), false);
+    await Promise.resolve();
+    now += 250;
+  }
+  assert.equal(leaves, 2, "every two seconds, not every look");
+  const unread = copyModeGate(async () => undefined, () => now);
+  assert.equal(unread(() => true), false);
+  await Promise.resolve();
+  now += 250;
+  assert.equal(unread(() => true), true);
+  assert.equal(copyModeGate(undefined)(() => true), true, "a local pane has no copy mode");
+  assert.equal(copyModeGate(async () => assert.fail("left already"), () => now, now - 200)(() => true), true, "just left by the caller");
+});

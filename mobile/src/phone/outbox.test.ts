@@ -320,3 +320,38 @@ test("words sent again after no answer go with the same mark, so the PC types th
   assert.notEqual(sends.mark("s", "계속"), other, "the PC answered: the same words again are a new send");
   assert.match(first, /^[\w-]{1,64}$/);
 });
+
+test("a line kept at the PC outlives the app: closed and opened again, a drop still gives its words back, once", async (t) => {
+  const { disk, sends } = setUp(t);
+  sends.begin("s1", "원격으로 보낸 글", 5);
+  sends.accepted("s1", "held-1");
+  await settle();
+  const storage: DraftStorage = {
+    get: async (key) => disk.saved.get(key) ?? null,
+    set: async (key, value) => void disk.saved.set(key, value),
+    del: async (key) => void disk.saved.delete(key),
+  };
+  const again = outbox(draftBook(storage));
+  assert.equal(again.waiting("s1").length, 0);
+  await again.restore("s1");
+  assert.deepEqual(again.waiting("s1").map((one) => [one.item.text, one.held, one.after]), [["원격으로 보낸 글", "held-1", 5]]);
+  const heard: string[] = [];
+  again.onReturned("s1", (box) => heard.push(box));
+  again.dropped("s1", ["held-1"], "why");
+  assert.deepEqual(heard, ["원격으로 보낸 글"]);
+  await settle();
+  const third = outbox(draftBook(storage));
+  await third.restore("s1");
+  assert.equal(third.waiting("s1").length, 0, "given back already");
+});
+
+test("a kept line the transcript shows is not kept on disk any more", async (t) => {
+  const { disk, sends } = setUp(t);
+  sends.begin("s1", "들어간 글", 5);
+  sends.accepted("s1", "held-1");
+  await settle();
+  assert.match(disk.written(), /held-1/);
+  sends.landed("s1", [{ kind: "user", text: "들어간 글", at: 9 }]);
+  await settle();
+  assert.doesNotMatch(disk.written(), /held-1/);
+});

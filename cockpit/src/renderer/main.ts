@@ -3,7 +3,7 @@ import { Terminal, type IBufferLine, type ITheme } from "@xterm/xterm";
 import { FitAddon } from "@xterm/addon-fit";
 import { SearchAddon } from "@xterm/addon-search";
 import { renderMarkdown, selectionSource } from "./markdown.ts";
-import { clearImeResidue } from "./ime-residue.ts";
+import { clearImeResidue, sendCutSyllable } from "./ime-residue.ts";
 
 import { fileLinkPath, resolvePath, typedPaths } from "../shared/term-paths.ts";
 import { mentionsClaude } from "../shared/claude-line.ts";
@@ -20,7 +20,7 @@ import { base64Bytes, decodeText, fileKind, imageMime, parseTable, webTabKinds }
 import { addressName } from "../shared/file-address.ts";
 import { chatImagePath, localPath } from "../shared/image-path.ts";
 import { hostLabel, isDevAddress, withoutCredentials } from "../shared/web-url.ts";
-import { driveBand, drivenWeb, driveRefocus, dropWeb, lentWeb, focusWeb, initWebTabs, mountWebTab, toolbarOf, wakeWebTabs, webByContentsId, webTabId } from "./web-tab.ts";
+import { driveBand, drivenWeb, driveRefocus, dropWeb, focusWeb, initWebTabs, mountWebTab, takenOver, toolbarOf, wakeWebTabs, webByContentsId, webTabId } from "./web-tab.ts";
 import { answerDrive } from "./web-drive.ts";
 import { pickAiSession } from "./web-tab-rules.ts";
 import { renderCode } from "./code-view.ts";
@@ -52,16 +52,16 @@ import { renderMap, type ApplyState, type MapActions } from "./map.ts";
 import { renderGuide } from "./guide.ts";
 import petGuide from "../../../docs/pet-guide.md";
 import { validateRepoLabel } from "../repo/label.ts";
-import { freeCopyName } from "../browse/entry-ops.ts";
+import { registeredAt, topmost } from "../browse/entry-ops.ts";
 import { formatDate, locales, setLocale, t, isLocale, type Locale } from "../i18n/i18n.ts";
 import { runTour, type TourStep } from "./tour.ts";
-import { cellChanges, dividerMove, EASE, FAST, MID, openingBox, paneChange, placeChanges, play, stillWanted, type Box } from "./motion.ts";
+import { cellChanges, dividerMove, EASE, FAST, MID, openingBox, paneChange, placeChanges, play, stillWanted, takePlace, type Box } from "./motion.ts";
 import { newActivity, onMenu, onOutput, onTick, onTurnEnd, petMood, type Activity, type PetMood, type PetSession } from "./pet.ts";
 import { lampGlyph } from "../shared/lamp-glyph.ts";
 import { isTerminalReport, pcFailReason, pcState, sessionStatus, turnMark, turnsEnded, type PcState, type TurnEnd } from "../shared/status.ts";
 import { between, moved } from "./reorder.ts";
-import { chatKey, chatLine, chatStop, positionAt, thumbOf, type SendResult, type TmuxView } from "./tmux-bar.ts";
-import { AUTO_WAIT_MS, draftGone, KEYS_QUIET_MS, keysQuiet, mayRestart, mayType, personTyping, phoneInput, phoneLine, phoneStep, promptWords, startsDraft, untilFree } from "./auto-type.ts";
+import { chatKey, chatLine, chatStop, copyModeGate, positionAt, thumbOf, type SendResult, type TmuxView } from "./tmux-bar.ts";
+import { asideKeys, asideStep, AUTO_WAIT_MS, draftGone, KEYS_QUIET_MS, keysQuiet, mayRestart, mayType, personTyping, PHONE_HOLD_MAX, phoneInput, phoneLine, phoneStep, promptWords, startsDraft, untilFree } from "./auto-type.ts";
 import { cutOff, livePins, looksOffline, pinKey, reattaches, savedPins } from "./pins.ts";
 import { statusFrom } from "../phone/status.ts";
 import { asClaude, layoutOf, leaves, readLayout, restorable, terminalFolders, type SavedLayout } from "./restore.ts";
@@ -363,7 +363,7 @@ function typingHere(key: string): boolean {
 }
 
 /** Words not sent yet at the PC, in the terminal's prompt or the chat's composer: starting the session again loses them. */
-const unsentHere = (key: string): boolean => typingHere(key) || (chatViews.get(key)?.hasDraft() ?? false);
+const unsentHere = (key: string): boolean => aside.has(key) || typingHere(key) || (chatViews.get(key)?.hasDraft() ?? false);
 
 /**
  * The question on the session's screen, read now (as a card's press reads it): "" none; else its menu's labels, or "?"
@@ -373,8 +373,48 @@ function askOnScreen(key: string): string {
   return menuOnScreen(key) ? activityOf(key).menu ?? "?" : "";
 }
 
-/** May automatic typing go into the session now (auto-type.ts mayType), meant for the screen asking `aimed` ("": none)? `ask`: askOnScreen, read already. */
-function mayTypeNow(key: string, aimed = "", ask?: string): boolean {
+/** Sessions with the person's draft put aside for a phone line (auto-type.ts asideKeys), until it is back in the prompt (bringBack). */
+const aside = new Set<string>();
+/** Codex sessions whose draft did not come back: still what its Ctrl+Y holds, so no other draft there is cut over it. */
+const stranded = new Set<string>();
+/**
+ * The draft put aside, back in its prompt: looked for from 1.5 s on (Claude does it itself), its key pressed if not --
+ * Claude's only after 3 s, or on a slow screen it would put the draft away again. Until its words are seen there, no
+ * other line goes in (mayTypeNow) and nothing restarts the session (unsentHere); a stop and an answer do go.
+ */
+async function bringBack(key: string, sent: number, back: string, claude: boolean): Promise<void> {
+  const from = Date.now();
+  const here = () => (findByKey(key) !== undefined && (sessionInstance.get(key) ?? 0) === sent ? terminals.get(key) : undefined);
+  await new Promise((done) => setTimeout(done, 1500));
+  const step = await untilFree(() => {
+    const entry = here();
+    if (!entry) return "gone";
+    const ready = states.get(key)?.kind === "ready" && tmuxBars.get(key)?.view?.inMode !== true;
+    const step = asideStep({ claude, ready, menu: menuOnScreen(key), keyAt: keyAt.get(key), now: Date.now(), rows: typedRows(entry.term) });
+    return step === "go" && claude && Date.now() - from < 3000 ? "wait" : step;
+  }, PHONE_HOLD_MAX);
+  if (step === "go") typeInto(key, back);
+  const seen = step !== "late" && await untilFree(() => {
+    const entry = here();
+    return !entry || promptWords(typedRows(entry.term)) ? "gone" : "wait";
+  }, 3000) !== "late";
+  if (here()) {
+    // Claude's comes back with the next line sent there.
+    if (!seen && !claude) {
+      stranded.add(key);
+      phoneSaid(key, "phone.draftCut");
+    }
+    markDraft(key);
+    checkDraft(key);
+  }
+}
+
+/**
+ * May automatic typing go into the session now (auto-type.ts mayType), meant for the screen asking `aimed` ("": none)?
+ * `ask`: askOnScreen, read already. `mine`: the phone line the draft there was put aside for; any other waits for it back.
+ */
+function mayTypeNow(key: string, aimed = "", ask?: string, mine = false): boolean {
+  if (aimed === "" && !mine && aside.has(key)) return false;
   const entry = terminals.get(key);
   // None open here: nobody types in it, and no screen to read.
   if (!entry) return aimed === "";
@@ -662,6 +702,20 @@ function togglePin(nodeId: string, repoId: string): void {
 const listings = new Map<string, BrowseResult>();
 /** Remote ports forwarded to this PC from a session's links, by session key: shown in its pane header. */
 const sessionForwards = new Map<string, Set<number>>();
+function readDir(node: NodeConfig, key: string, path: string): void {
+  void cockpit.browse(node, path).then((result) => {
+    listings.set(key, result);
+    if (openTrees.has(key)) renderRail();
+  });
+}
+/**
+ * Reads a listing again: an open folder shows what it had until the new one is in. Emptied meanwhile, the list got
+ * shorter than where it was scrolled to and jumped to the top.
+ */
+function rereadDir(node: NodeConfig, key: string, path: string): void {
+  if (openTrees.has(key) && listings.has(key)) readDir(node, key, path);
+  else listings.delete(key);
+}
 /**
  * The folder's contents, one level at a time, reusing the same `browse` call
  * the folder picker already makes -- so a remote machine's tree comes over
@@ -679,10 +733,7 @@ function fileTree(node: NodeConfig, repo: RepoConfig, path: string, key: string,
     loading.className = "fileNote";
     loading.textContent = t("rail.loadingFiles");
     box.append(loading);
-    void cockpit.browse(node, path).then((result) => {
-      listings.set(key, result);
-      if (openTrees.has(key)) renderRail();
-    });
+    readDir(node, key, path);
     return box;
   }
   if (!listing.ok) {
@@ -722,35 +773,36 @@ function fileTree(node: NodeConfig, repo: RepoConfig, path: string, key: string,
     const fullName = () => (label.scrollWidth > label.clientWidth ? entry.name : "");
     if (entry.isDirectory) {
       attachHover(item, fullName);
-      item.addEventListener("click", () => {
+      item.addEventListener("click", (event) => {
+        if (pickEntry(node, childPath, true, item, event)) return;
         if (expanded) openTrees.delete(childKey);
         else openTrees.add(childKey);
         renderRail();
       });
     } else {
       attachHover(item, () => [fullName(), t("files.preview")].filter(Boolean).join(" · "));
-      item.addEventListener("click", () => openFileInPane(node, childPath, entry.name, repo));
+      item.addEventListener("click", (event) => void (pickEntry(node, childPath, false, item, event) || openFileInPane(node, childPath, entry.name, repo)));
     }
+    // A folder listed itself is the list's to move, so never picked here.
+    const listed = registeredAt(node.repos, childPath);
+    if (!listed) item.dataset.path = childPath;
+    item.dataset.pcNode = node.id;
+    if (entry.isDirectory) item.dataset.treeKey = childKey;
+    item.classList.toggle("picked", treePick?.nodeId === node.id && treePick.paths.has(childPath));
     item.addEventListener("contextmenu", (event) => {
       event.preventDefault();
+      const picked = entriesAt(node.id, childPath, entry.isDirectory);
+      if (treePick && picked.length === 1) dropTreePick();
       // A folder listed itself, seen in its parent's tree: its own row's menu, its pin included.
-      const listed = node.repos.find((one) => one.path === childPath);
-      void cockpit.fileMenu(node.id, childPath, entry.isDirectory, fileClip !== undefined, listed && pins.includes(pinKey(node.id, listed.id)));
+      void cockpit.fileMenu(node.id, childPath, entry.isDirectory, fileClip !== undefined, listed && pins.includes(pinKey(node.id, listed.id)), picked.length);
     });
     // From Explorer: into the folder, or the folder a file sits in.
     filesDrop(item, node, entry.isDirectory ? childPath : path);
-    // Out to Explorer or Finder: the OS drag, which only main can start.
     item.draggable = true;
     item.addEventListener("dragstart", (event) => {
       event.preventDefault();
       event.stopPropagation();
-      draggedOut = { nodeId: node.id, path: childPath };
-      draggingOut = true;
-      let held = true;
-      window.addEventListener("mouseup", () => (held = false), { once: true });
-      void cockpit.prepareDragOut(node.id, childPath).then((ready) => {
-        if (ready && held) cockpit.startDragOut();
-      });
+      startEntryDrag(node, entriesAt(node.id, childPath, entry.isDirectory), event);
     });
     box.append(item);
     if (childKey === revealKey) {
@@ -803,8 +855,8 @@ function treeBar(node: NodeConfig, repo: RepoConfig, treeKey: string): HTMLEleme
   button(treeIcons.newFolder, t("files.newFolder"), () => newFolderIn(node, repo.path));
   button(treeIcons.refresh, t("rail.refreshFiles"), () => {
     treeFileLists.delete(treeKey);
-    listings.delete(treeKey);
-    for (const key of [...listings.keys()]) if (under(key)) listings.delete(key);
+    rereadDir(node, treeKey, repo.path);
+    for (const key of [...listings.keys()]) if (under(key)) rereadDir(node, key, key.slice(key.indexOf("\0") + 1));
     renderRail();
   });
   button(treeIcons.collapse, t("rail.collapseFolders"), () => {
@@ -1361,6 +1413,7 @@ ${t("status.shellOnlyHint")}` : ""));
   // land there.
   const menu = () => (wt ? worktreeMenu(node, repo) : cockpit.fileMenu(node.id, repo.path, true, fileClip !== undefined, pins.includes(pinKey(node.id, repo.id))));
   if (!wt) filesDrop(row, node, repo.path);
+  row.dataset.treeKey = `${node.id}\0${repo.id}`;
   row.addEventListener("contextmenu", (event) => {
     event.preventDefault();
     void menu();
@@ -2754,7 +2807,7 @@ function restartWhenIdle(key: string): void {
       keyAt: keyAt.get(key),
       now: Date.now(),
       rows: typedRows(entry.term),
-      draft: chatViews.get(key)?.hasDraft() ?? false,
+      draft: aside.has(key) || (chatViews.get(key)?.hasDraft() ?? false),
       phoneWaiting: (phoneWaits.get(key)?.length ?? 0) > 0,
       subs: chatViews.get(key)?.subsRunning() ?? 0,
     });
@@ -3342,7 +3395,10 @@ function terminalFor(key: string) {
   // Korean begun with the IME: its first keys may never reach the handler above as keydowns.
   term.textarea?.addEventListener("compositionstart", () => term.clearSelection());
   // What was typed or pasted before, sent again by xterm's IME path: its leftover is cleared once the keys stop.
-  if (term.textarea) clearImeResidue(term.textarea);
+  if (term.textarea) {
+    clearImeResidue(term.textarea);
+    sendCutSyllable(term.textarea, (text) => term.input(text));
+  }
   // A copied image, with no text beside it, into an agent. Both read
   // the clipboard themselves on Alt+V (checked on Windows: Claude Code
   // 2.1 attaches it only on Alt+V, Codex 0.154 on either), so a session
@@ -3434,6 +3490,10 @@ function bandKey(projectKey: string): string {
   return project?.repo.worktree ? sessionKey(project.node.id, project.repo.worktree.of) : projectKey;
 }
 
+/** During renderPanes: the terminal or chat being typed in, and the mark the new panes hold in its place. */
+let heldBox: { box: HTMLElement; mark: HTMLElement } | undefined;
+const spotOf = (element: HTMLElement): HTMLElement => (heldBox?.box === element ? heldBox.mark : element);
+
 /**
  * Rebuilds #terminal from workspace.tree. Every pane has its header, a lone one
  * too: the header is where a session is named and restarted (splitting is
@@ -3448,11 +3508,18 @@ function renderPanes(): void {
   const carried = settlePanes?.(false);
   // Taken out and put back, the field being typed in loses focus to the body: keys went nowhere until a click.
   const typing = document.activeElement instanceof HTMLElement && terminalPanel.contains(document.activeElement) ? document.activeElement : null;
-  terminalPanel.replaceChildren();
+  // Never taken out while typed in: the IME would drop the Hangul syllable it is composing, and xterm empties its field
+  // on the blur. The new panes go in beside the old, and that box moves across (takePlace).
+  const box = typing?.closest<HTMLElement>(".chatView") ?? [...terminals.values()].find((view) => view.element.contains(typing))?.element;
+  heldBox = box && { box, mark: document.createElement("div") };
+  const old = [...terminalPanel.childNodes];
   const multiPane = workspace.leaves().length > 1;
   terminalPanel.classList.toggle("zoomed", workspace.zoomed !== null);
   paneBands = bands(workspace.leaves().flatMap((leaf) => (leaf.project ? [bandKey(leaf.project)] : [])), keptBands);
   terminalPanel.append(renderPaneNode(workspace.tree, multiPane));
+  if (heldBox?.mark.isConnected) takePlace(heldBox.box, heldBox.mark);
+  heldBox = undefined;
+  for (const each of old) each.remove();
   for (const key of workspace.visibleSessions()) sessionSeenAt.set(key, Date.now());
   // A terminal whose tab is hidden is left out of the new tree: back off-screen.
   for (const view of terminals.values()) if (!view.element.isConnected) park(view.element);
@@ -3694,7 +3761,16 @@ function movePanes(was: PanesBefore, change: { added?: string; gone?: string }, 
   }
 }
 
+/** Off until the last run's panes are back or declined: the empty screen behind that question must not be saved over them. */
+let layoutSaves = false;
+function startLayoutSaves(): void {
+  if (layoutSaves) return;
+  layoutSaves = true;
+  saveLayout();
+}
+
 function saveLayout(): void {
+  if (!layoutSaves) return;
   // Every session this run opened and the operator has not stopped: a stop
   // forgets its state, while one that dropped (or is torn down by a quit)
   // keeps it, so it still comes back.
@@ -4054,6 +4130,7 @@ function renderPaneNode(node: PaneNode, multiPane: boolean): HTMLElement {
     // tree, and with no terminal here no keystroke can reach one unseen.
   } else if (key) {
     const view = terminalFor(key);
+    const spot = spotOf(view.element);
     // Open on the bot page's 대화 tab: the page holds its chat (or a chatless AI's terminal), and the pane says so.
     const onPage = key === botPageChatKey();
     const note = sessionNotes.get(key);
@@ -4061,7 +4138,7 @@ function renderPaneNode(node: PaneNode, multiPane: boolean): HTMLElement {
       view.element.style.position = "relative";
       view.element.style.left = "";
       view.element.style.top = "";
-      slot.append(view.element);
+      slot.append(spot);
     }
     // Over a session that is not running, the note is the pane: centred, as the empty pane is. Over a running one its
     // lines lie on top of the terminal, taking no room from it: a terminal made shorter and taller again has its
@@ -4092,20 +4169,20 @@ function renderPaneNode(node: PaneNode, multiPane: boolean): HTMLElement {
     // The chat goes over the terminal, which stays laid out at its size underneath (never display:none: a terminal
     // measured at nothing resizes the session, and the phone reads its menus off that screen).
     const chatting = !onPage && showsChat(key);
-    if (view.element.parentElement === slot) view.element.inert = chatting || onPage;
+    if (spot.parentElement === slot) view.element.inert = chatting || onPage;
     if (onPage) {
       const cover = document.createElement("div");
       cover.className = "chatCover";
       cover.append(paneMessage(t("bots.onPage"), [], false));
-      if (view.element.parentElement === slot) view.element.before(cover);
+      if (spot.parentElement === slot) spot.before(cover);
       else slot.append(cover);
     } else if (chatting) {
       const cover = document.createElement("div");
       cover.className = "chatCover";
       // The notes stay readable over the chat, above it: it gives them room (.chatCover > .paneNotes).
       if (notes.childElementCount > 0) cover.append(notes);
-      cover.append(chatFor(key).element);
-      view.element.before(cover);
+      cover.append(spotOf(chatFor(key).element));
+      spot.before(cover);
     }
   } else {
     slot.append(paneMessage(t("pane.empty"), [[t("guide.open"), () => void openGuide()]], false));
@@ -4728,7 +4805,9 @@ function closeTerminalsFor(nodeId: string): void {
 /** The same teardown for one stopped session as for a whole removed machine. */
 function forgetSessions(matches: (key: string) => boolean): void {
   // The phone's lines waiting there were the closed session's: they go with it, never into one opened again later.
-  for (const key of phoneWaits.keys()) if (matches(key)) sessionInstance.set(key, (sessionInstance.get(key) ?? 0) + 1);
+  // So does a draft on its way back (bringBack).
+  for (const key of new Set([...phoneWaits.keys(), ...aside])) if (matches(key)) sessionInstance.set(key, (sessionInstance.get(key) ?? 0) + 1);
+  for (const key of [...stranded]) if (matches(key)) stranded.delete(key);
   for (const key of [...mcpRestart.keys()]) if (matches(key)) mcpRestart.delete(key);
   for (const key of [...droppedUp]) if (matches(key)) droppedUp.delete(key);
   for (const key of [...staleLines.keys()]) if (matches(key)) staleLines.delete(key);
@@ -6398,8 +6477,8 @@ function showView(view: View): void {
   updateSplitLimits();
   // Files open in panes stay open across views, as terminals do: their
   // overlays hide with the terminal panel (CSS) and only need lining up
-  // again when it comes back.
-  if (view === "terminal") positionFileOverlays();
+  // again when it comes back. A web tab an AI drives goes on painting under the other view.
+  positionFileOverlays();
   el<HTMLButtonElement>("openMap").classList.toggle("on", view === "map");
   el<HTMLButtonElement>("openWorkflow").classList.toggle("on", view === "workflow");
   el<HTMLButtonElement>("openBots").classList.toggle("on", view === "bots");
@@ -7147,22 +7226,26 @@ const overlayHost = terminalPanel.parentElement!;
  * tab, without its frame reloading.
  */
 function positionFileOverlays(): void {
-  if (terminalPanel.hidden) return;
+  const away = terminalPanel.hidden !== false;
   const row = overlayHost.getBoundingClientRect();
   for (const leaf of workspace.leaves()) {
     leaf.tabs.forEach((tab, index) => {
-      const overlay = tab.kind === "file" ? tab.file.overlay : tab.kind === "changes" ? tab.changes.overlay : tab.kind === "web" ? tab.web.overlay : tab.kind === "lapse" ? tab.lapse.overlay : undefined;
+      const overlay = overlayOf(tab);
       if (!overlay) return;
+      const driven = tab.kind === "web" && drivenWeb(tab.web);
+      if (away && !driven) return overlay.classList.remove("underlay");
       const wasHidden = overlay.hidden;
-      // A back tab an AI drives stays painting under the front one, or it gives no picture (spike A).
-      const under = index !== leaf.active && tab.kind === "web" && drivenWeb(tab.web);
-      overlay.classList.toggle("underlay", under);
-      // Never read out or reached by Tab: the user's keys in it would count as taking the tab back.
-      if (!(tab.kind === "web" && lentWeb(tab.web))) overlay.inert = under;
-      const slot = index === leaf.active || under
+      const slot = index === leaf.active || driven
         ? terminalPanel.querySelector<HTMLElement>(`.paneLeaf[data-pane-id="${CSS.escape(leaf.id)}"] .paneSlot`)
         : null;
-      const rect = slot?.getBoundingClientRect();
+      const seen = slot?.getBoundingClientRect();
+      // A tab an AI drives stays painting out of sight -- behind the front tab, a zoomed pane, another view -- or it
+      // gives no picture (spike A). With no pane to measure, the whole area stands in.
+      const under = driven && (index !== leaf.active || !seen?.width);
+      const rect = under && !seen?.width ? row : seen;
+      overlay.classList.toggle("underlay", under);
+      // Never read out or reached by Tab: the user's keys in it would count as taking the tab back.
+      overlay.inert = under;
       // A hidden tab, or behind a zoomed pane: hidden with it.
       overlay.hidden = !rect?.width;
       if (!rect?.width) return;
@@ -7204,6 +7287,10 @@ function dropTab(tab: PaneTab): void {
     tab.lapse.view = tab.lapse.overlay = undefined;
   }
 }
+
+/** What a tab shows outside its pane; a session's is in it. */
+const overlayOf = (tab: PaneTab): HTMLElement | undefined =>
+  tab.kind === "file" ? tab.file.overlay : tab.kind === "changes" ? tab.changes.overlay : tab.kind === "web" ? tab.web.overlay : tab.kind === "lapse" ? tab.lapse.overlay : undefined;
 
 /** Makes a file tab's overlay and starts filling it. */
 function mountFileTab(file: PaneFile): void {
@@ -7463,24 +7550,32 @@ initWebTabs({
   },
 });
 
+/** A web tab opened by an AI. The keyboard stays where it is: a pane being typed in keeps its tab in front, the new one opens behind. */
+function openBehind(web: PaneWeb, place: () => boolean): boolean {
+  // Files and web pages are shown in overlays outside their pane. A page the AI itself drives is not the person's typing.
+  const held = workspace.leaves().find((leaf) => {
+    const shown = leaf.tabs[leaf.active];
+    return terminalPanel.querySelector(`.paneLeaf[data-pane-id="${CSS.escape(leaf.id)}"]`)?.contains(document.activeElement)
+      || (shown !== undefined && !(shown.kind === "web" && drivenWeb(shown.web) && !takenOver(shown.web)) && overlayOf(shown)?.contains(document.activeElement));
+  });
+  const front = held?.active;
+  const focused = workspace.focused;
+  const typing = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+  if (!place()) return false;
+  mountWebTab(web);
+  if (held && front !== undefined && workspace.ownerOfWeb(web) === held) held.active = front;
+  if (workspace.leaf(focused)) workspace.focus(focused);
+  renderPanes();
+  renderRail();
+  typing?.focus({ preventScroll: true });
+  return true;
+}
 // An AI's browser tools (main/browser-drive.ts): the folder's tabs, and its band on a tab it drives.
 cockpit.onDriveRequest((id, request) => void answerDrive({
   leaves: () => workspace.leaves(),
   open: (project, url) => {
-    // The keyboard stays where it is: a pane being typed in keeps its tab in front, the new one opens behind.
-    const held = workspace.leaves().find((leaf) => terminalPanel.querySelector(`.paneLeaf[data-pane-id="${CSS.escape(leaf.id)}"]`)?.contains(document.activeElement));
-    const front = held?.active;
-    const focused = workspace.focused;
-    const typing = document.activeElement instanceof HTMLElement ? document.activeElement : null;
     const web: PaneWeb = { nodeId: findByKey(project)?.node.id ?? project.split("::")[0]!, url };
-    if (!placeTab(project, { kind: "web", web })) return undefined;
-    mountWebTab(web);
-    if (held && front !== undefined && workspace.ownerOfWeb(web) === held) held.active = front;
-    if (workspace.leaf(focused)) workspace.focus(focused);
-    renderPanes();
-    renderRail();
-    typing?.focus({ preventScroll: true });
-    return web;
+    return openBehind(web, () => placeTab(project, { kind: "web", web })) ? web : undefined;
   },
   close: (web) => {
     const leaf = workspace.ownerOfWeb(web);
@@ -7522,12 +7617,23 @@ cockpit.onWebPopup((contentsId, url) => {
     return showToast(t("web.popupFull"), 8000, { label: t("web.external"), run: () => void cockpit.openLink(from.nodeId, url) });
   }
   const web: PaneWeb = { nodeId: from.nodeId, url };
-  workspace.addTab(leaf, leaf.project, { kind: "web", web });
+  const place = () => (workspace.addTab(leaf, leaf.project, { kind: "web", web }), true);
+  // Opened by an AI's click while the person types: behind, as the AI's own new tabs are.
+  if (drivenWeb(from) && !takenOver(from)) return void openBehind(web, place);
+  place();
   mountWebTab(web);
   renderPanes();
 });
 // The app's keys pressed inside a page (Ctrl+Shift+P, Ctrl+`, ...), handled as if pressed here.
 cockpit.onWebKey((key) => window.dispatchEvent(new KeyboardEvent("keydown", { ...key, bubbles: true, cancelable: true })));
+// A release while Lepons runs: said again an hour on until it is taken or closed.
+let updateLater: string | undefined;
+let updateSaid = -Infinity;
+cockpit.onUpdateOut((latest, current) => {
+  if (latest === updateLater || Date.now() - updateSaid < 3_600_000) return;
+  updateSaid = Date.now();
+  showToast(t("update.newer", { latest, current }), 0, { label: t("update.installNow"), run: () => cockpit.settingsAction("checkUpdate") }, { label: t("common.close"), run: () => (updateLater = latest) });
+});
 // A page's download, started, saved or failed: never silently.
 cockpit.onWebDownloaded((state, name, dir) => {
   if (state === "interrupted" || state === "refused") return showToast(t(state === "refused" ? "web.downloadRefused" : "web.downloadFailed", { name }), 8000);
@@ -8542,15 +8648,94 @@ el<HTMLButtonElement>("fileCreate").addEventListener("click", async () => {
 
 // --- file actions (the tree's right-click menu) -------------------------
 
-/** What 잘라내기 or 복사 last picked up, for 붙여넣기 on the same machine. */
-let fileClip: { nodeId: string; path: string; name: string; isDirectory: boolean; move: boolean } | undefined;
+interface Entry { path: string; isDirectory: boolean }
+
+/** What 잘라내기 or 복사 last picked up, for 붙여넣기 on any PC. */
+let fileClip: { nodeId: string; entries: Entry[]; move: boolean } | undefined;
 
 const baseName = (path: string): string => path.slice(path.lastIndexOf("/") + 1);
 const parentOf = (path: string): string => path.slice(0, path.lastIndexOf("/"));
 const isUnder = (path: string, folder: string): boolean => path === folder || path.startsWith(`${folder}/`);
 
-/** The tree entry last dragged out, so a drag that ends back where it began does nothing. */
-let draggedOut: { nodeId: string; path: string } | undefined;
+/**
+ * Files and folders picked in one PC's trees, as in Explorer: Ctrl/Cmd+click adds or takes one out, Shift+click takes
+ * all rows from the last one clicked. A plain click opens as ever, and lets the pick go.
+ */
+let treePick: { nodeId: string; paths: Map<string, boolean> } | undefined;
+let treeAnchor: { nodeId: string; path: string } | undefined;
+
+function dropTreePick(): void {
+  if (!treePick) return;
+  treePick = undefined;
+  renderRail();
+}
+
+/** Handles a tree row's click as picking, if it is one; false leaves it to open the entry. */
+function pickEntry(node: NodeConfig, path: string, isDirectory: boolean, row: HTMLElement, event: MouseEvent): boolean {
+  // Ctrl+click on a Mac is its right click.
+  const toggle = navigator.platform.startsWith("Mac") ? event.metaKey : event.ctrlKey;
+  const anchor = treeAnchor?.nodeId === node.id ? treeAnchor.path : path;
+  if (row.dataset.path === undefined || (!toggle && !event.shiftKey)) {
+    treeAnchor = { nodeId: node.id, path };
+    dropTreePick();
+    return false;
+  }
+  // Shift alone picks afresh from the anchor; with Ctrl it adds to what is picked.
+  if (treePick?.nodeId !== node.id || !toggle) treePick = { nodeId: node.id, paths: new Map() };
+  const { paths } = treePick;
+  if (event.shiftKey) {
+    const rows = [...(row.closest(".machine, .pinnedGroup") ?? rail).querySelectorAll<HTMLElement>(".fileRow[data-path]")].filter((each) => each.dataset.pcNode === node.id);
+    const folders = new Map(rows.map((each) => [each.dataset.path!, each.dataset.treeKey !== undefined]));
+    for (const each of between([...folders.keys()], anchor, path)) paths.set(each, folders.get(each) ?? isDirectory);
+  } else {
+    if (!paths.delete(path)) paths.set(path, isDirectory);
+    treeAnchor = { nodeId: node.id, path };
+  }
+  if (paths.size === 0) treePick = undefined;
+  renderRail();
+  return true;
+}
+
+/** What an action on this entry is for: everything picked when it is among them, else itself. */
+const entriesAt = (nodeId: string, path: string, isDirectory: boolean): Entry[] =>
+  treePick?.nodeId === nodeId && treePick.paths.has(path)
+    ? topmost([...treePick.paths].map(([each, folder]) => ({ path: each, isDirectory: folder })))
+    : [{ path, isDirectory }];
+
+document.addEventListener("click", (event) => {
+  if (treePick && !(event.target instanceof Element && event.target.closest(".fileRow, dialog"))) dropTreePick();
+});
+
+/**
+ * Copies or moves entries into `dir`, from the same PC or another, and has every tree and open file follow. A move on
+ * one PC can be taken back from its message.
+ */
+async function placeInto(node: NodeConfig, dir: string, fromId: string, paths: string[], move: boolean): Promise<void> {
+  const done = await cockpit.placeEntries(node.id, dir, paths.map((path) => ({ nodeId: fromId, path })), move);
+  const from = nodes.find((candidate) => candidate.id === fromId);
+  if (move && done.length > 0) {
+    treePick = undefined;
+    for (const each of done) entryMoved(fromId, each.from, fromId === node.id ? each.to : undefined);
+    if (from) for (const parent of new Set(done.map((each) => parentOf(each.from)))) refreshDir(from, parent);
+  }
+  refreshDir(node, dir);
+  if (!move || done.length === 0) return;
+  const folder = baseName(dir.replace(/\/+$/, ""));
+  const text = done.length === 1 ? t("files.movedOne", { name: baseName(done[0]!.to), folder }) : t("files.movedMany", { count: done.length, folder });
+  showToast(text, 8000, fromId !== node.id ? undefined : {
+    label: t("files.moveUndo"),
+    run: async () => {
+      for (const each of done) {
+        if (!(await cockpit.moveEntry(node.id, each.to, each.from)).ok) break;
+        entryMoved(node.id, each.to, each.from);
+      }
+      for (const parent of new Set([dir, ...done.map((each) => parentOf(each.from))])) refreshDir(node, parent);
+    },
+  });
+}
+
+/** The tree entries last dragged out to the OS, so a drag that comes back into the list moves them there. */
+let draggedOut: { nodeId: string; entries: Entry[]; files: string[] } | undefined;
 /** While that drag is on: an OS drag of "Files" too, which a terminal must not type as if from Explorer. */
 let draggingOut = false;
 window.addEventListener("pointermove", (event) => {
@@ -8558,10 +8743,132 @@ window.addEventListener("pointermove", (event) => {
 });
 
 /**
+ * Tree entries being dragged. Inside the list it is the page's own drag, so another PC's entries move without being
+ * fetched first; once the mouse leaves the list it becomes the OS drag, which Explorer and Finder take.
+ */
+let entryDrag: { node: NodeConfig; entries: Entry[]; x: number; y: number; copy: boolean; ghost: HTMLElement; row?: HTMLElement; since: number; out?: "asked" | "failed" | string[] } | undefined;
+const EDGE_PX = 28;
+const OPEN_MS = 700;
+const copyHeld = (event: MouseEvent | KeyboardEvent): boolean => (navigator.platform.startsWith("Mac") ? event.altKey : event.ctrlKey);
+
+function endEntryDrag(): void {
+  entryDrag?.ghost.remove();
+  for (const row of rail.querySelectorAll(".filesOver")) row.classList.remove("filesOver");
+  entryDrag = undefined;
+}
+
+function startEntryDrag(node: NodeConfig, entries: Entry[], event: DragEvent): void {
+  endEntryDrag();
+  const ghost = document.createElement("div");
+  ghost.className = "dragGhost";
+  document.body.append(ghost);
+  const drag = (entryDrag = { node, entries, x: event.clientX, y: event.clientY, copy: copyHeld(event), ghost, since: 0 });
+  const frame = () => {
+    if (entryDrag !== drag) return;
+    followEntryDrag();
+    requestAnimationFrame(frame);
+  };
+  frame();
+}
+
+/** Where letting go now would put them, and as what; undefined: nowhere. */
+function entryLanding(): { row: HTMLElement; node: NodeConfig; dir: string; paths: string[]; move: boolean } | undefined {
+  const drag = entryDrag!;
+  const row = document.elementFromPoint(drag.x, drag.y)?.closest<HTMLElement>("[data-drop-dir]");
+  const node = row && nodes.find((candidate) => candidate.id === row.dataset.pcNode);
+  if (!row || !node) return undefined;
+  return { row, node, ...landingIn(node, row.dataset.dropDir!, drag.node.id, drag.entries, drag.copy) };
+}
+
+/** Between PCs it is a copy, as between drives in Explorer. What is in `dir` already, or holds it, stays out. */
+function landingIn(node: NodeConfig, dir: string, fromId: string, entries: Entry[], copy: boolean): { dir: string; paths: string[]; move: boolean } {
+  const same = node.id === fromId;
+  const move = same && !copy;
+  const holds = same && entries.some((entry) => isUnder(dir, entry.path));
+  return { dir, move, paths: holds ? [] : entries.map((entry) => entry.path).filter((path) => !move || parentOf(path) !== dir) };
+}
+
+/** Each frame, so the list also scrolls and a folder opens under a mouse held still. */
+function followEntryDrag(): void {
+  const drag = entryDrag!;
+  const box = rail.getBoundingClientRect();
+  if (drag.x < box.left || drag.x > box.right || drag.y < box.top || drag.y > box.bottom) return leaveEntryDrag(drag);
+  if (drag.y < box.top + EDGE_PX) rail.scrollTop -= 8;
+  else if (drag.y > box.bottom - EDGE_PX) rail.scrollTop += 8;
+  const at = entryLanding();
+  const landing = at && at.paths.length > 0 ? at : undefined;
+  for (const row of rail.querySelectorAll(".filesOver")) if (row !== landing?.row) row.classList.remove("filesOver");
+  landing?.row.classList.add("filesOver");
+  // Held over a closed folder, it opens, to go on into it. Compared by key: a render makes new rows.
+  const key = at?.row.dataset.treeKey;
+  if (key !== drag.row?.dataset.treeKey) drag.since = performance.now();
+  drag.row = at?.row;
+  if (key !== undefined && landing && !openTrees.has(key) && performance.now() - drag.since > OPEN_MS) {
+    openTrees.add(key);
+    renderRail();
+  }
+  const name = drag.entries.length === 1 ? baseName(drag.entries[0]!.path) : t("files.picked", { count: drag.entries.length });
+  const said = landing ? t(landing.move ? "files.dragMove" : "files.dragCopy", { folder: baseName(landing.dir.replace(/\/+$/, "")) }) : "";
+  if (drag.ghost.dataset.said !== said || !drag.ghost.firstChild) {
+    drag.ghost.dataset.said = said;
+    const line = document.createElement("b");
+    line.textContent = name;
+    drag.ghost.replaceChildren(line, ...(said ? [said] : []));
+  }
+  drag.ghost.style.transform = `translate(${Math.min(drag.x + 14, innerWidth - drag.ghost.offsetWidth - 4)}px, ${Math.min(drag.y + 12, innerHeight - drag.ghost.offsetHeight - 4)}px)`;
+}
+
+/** Out of the list: made ready once, then handed to the OS while the mouse is still out there and held. */
+function leaveEntryDrag(drag: NonNullable<typeof entryDrag>): void {
+  for (const row of rail.querySelectorAll(".filesOver")) row.classList.remove("filesOver");
+  if (Array.isArray(drag.out)) {
+    draggedOut = { nodeId: drag.node.id, entries: drag.entries, files: drag.out };
+    draggingOut = true;
+    endEntryDrag();
+    return cockpit.startDragOut();
+  }
+  if (drag.out) return;
+  drag.out = "asked";
+  void cockpit.prepareDragOut(drag.node.id, drag.entries.map((entry) => entry.path)).catch(() => []).then((files: string[]) => (drag.out = files.length > 0 ? files : "failed"));
+}
+
+window.addEventListener("pointermove", (event) => {
+  if (!entryDrag) return;
+  if (!(event.buttons & 1)) return endEntryDrag();
+  Object.assign(entryDrag, { x: event.clientX, y: event.clientY, copy: copyHeld(event) });
+}, true);
+window.addEventListener("pointerup", (event) => {
+  if (!entryDrag) return;
+  Object.assign(entryDrag, { x: event.clientX, y: event.clientY, copy: copyHeld(event) });
+  const landing = entryLanding();
+  const fromId = entryDrag.node.id;
+  endEntryDrag();
+  // Let go over the row it began on, the browser calls it a click: that would open the entry.
+  const swallow = (click: MouseEvent) => (click.preventDefault(), click.stopImmediatePropagation());
+  window.addEventListener("click", swallow, { capture: true, once: true });
+  setTimeout(() => window.removeEventListener("click", swallow, true));
+  if (landing && landing.paths.length > 0) void placeInto(landing.node, landing.dir, fromId, landing.paths, landing.move);
+}, true);
+for (const type of ["keydown", "keyup"] as const) {
+  window.addEventListener(type, (event) => {
+    if (entryDrag) {
+      if (event.key === "Escape") endEntryDrag();
+      else return void (entryDrag.copy = copyHeld(event));
+    } else if (type === "keydown" && event.key === "Escape" && treePick && (document.activeElement === document.body || rail.contains(document.activeElement))) dropTreePick();
+    else return;
+    event.preventDefault();
+    event.stopPropagation();
+  }, true);
+}
+
+/**
  * Files or folders dragged in from Explorer or Finder land in `dir` as
- * copies, on this PC or another; a drag inside Lepons is not one of these.
+ * copies, on this PC or another; the list's own entries come back that way
+ * after leaving it, and are moved as inside it (entryDrag).
  */
 function filesDrop(target: HTMLElement, node: NodeConfig, dir: string): void {
+  target.dataset.pcNode = node.id;
+  target.dataset.dropDir = dir;
   const outside = (event: DragEvent) => event.dataTransfer?.types.includes("Files") === true;
   for (const type of ["dragenter", "dragover"] as const) {
     target.addEventListener(type, (event) => {
@@ -8578,19 +8885,25 @@ function filesDrop(target: HTMLElement, node: NodeConfig, dir: string): void {
     event.preventDefault();
     event.stopPropagation();
     target.classList.remove("filesOver");
-    // An entry dragged out and let go over its own folder, or itself, is no copy anyone asked for.
-    const home = (path: string) =>
-      draggedOut?.nodeId === node.id && baseName(path).normalize("NFC") === baseName(draggedOut.path).normalize("NFC") && (dir === parentOf(draggedOut.path) || isUnder(dir, draggedOut.path));
-    const paths = [...event.dataTransfer!.files].map((file) => cockpit.pathForFile(file)).filter((path) => path !== "" && !home(path));
+    const paths = [...event.dataTransfer!.files].map((file) => cockpit.pathForFile(file)).filter((path) => path !== "");
     if (paths.length === 0) return;
-    void cockpit.placeEntries(node.id, dir, paths.map((path) => ({ nodeId: localNodeId, path })), false).then(() => refreshDir(node, dir));
+    // By whole path: a file of the same name dragged in from elsewhere is not ours to move.
+    const spelled = (list: string[]) => list.map((path) => path.replaceAll("\\", "/").normalize("NFC")).sort().join("\n");
+    if (draggingOut && draggedOut && spelled(paths) === spelled(draggedOut.files)) {
+      draggingOut = false;
+      const { nodeId, entries } = draggedOut;
+      const landing = landingIn(node, dir, nodeId, entries, copyHeld(event));
+      if (landing.paths.length > 0) void placeInto(node, dir, nodeId, landing.paths, landing.move);
+      return;
+    }
+    void placeInto(node, dir, localNodeId, paths, false);
   });
 }
 
-/** Drops a folder's cached listing, so the tree reads it again. */
+/** Has the tree read a folder again. */
 function refreshDir(node: NodeConfig, dir: string): void {
-  listings.delete(`${node.id}\0${dir}`);
-  for (const repo of node.repos) if (repo.path === dir) listings.delete(`${node.id}\0${repo.id}`);
+  rereadDir(node, `${node.id}\0${dir}`, dir);
+  for (const repo of node.repos) if (repo.path === dir) rereadDir(node, `${node.id}\0${repo.id}`, dir);
   renderRail();
 }
 
@@ -8610,7 +8923,10 @@ function entryMoved(nodeId: string, from: string, to: string | undefined): void 
         tab.file.name = baseName(tab.file.path);
       }
     }
-  if (fileClip?.nodeId === nodeId && isUnder(fileClip.path, from)) fileClip = undefined;
+  if (fileClip?.nodeId === nodeId) {
+    fileClip.entries = fileClip.entries.filter((entry) => !isUnder(entry.path, from));
+    if (fileClip.entries.length === 0) fileClip = undefined;
+  }
   renderPanes();
 }
 
@@ -8780,7 +9096,7 @@ cockpit.onFileAction(async (action, nodeId, path, isDirectory) => {
     }
     case "cut":
     case "copy":
-      fileClip = { nodeId, path, name, isDirectory, move: action === "cut" };
+      fileClip = { nodeId, entries: entriesAt(nodeId, path, isDirectory), move: action === "cut" };
       return;
     case "newFile": {
       const repo = node.repos.find((candidate) => isUnder(path, candidate.path));
@@ -8802,42 +9118,20 @@ cockpit.onFileAction(async (action, nodeId, path, isDirectory) => {
         return undefined;
       });
       return;
-    case "delete":
-      if (!(await cockpit.deleteEntry(nodeId, path, isDirectory)).ok) return;
-      entryMoved(nodeId, path, undefined);
-      refreshDir(node, parentOf(path));
+    case "delete": {
+      const gone = await cockpit.deleteEntries(nodeId, entriesAt(nodeId, path, isDirectory));
+      if (gone.length === 0) return;
+      treePick = undefined;
+      for (const each of gone) entryMoved(nodeId, each, undefined);
+      for (const parent of new Set(gone.map(parentOf))) refreshDir(node, parent);
       return;
+    }
     case "paste": {
       // Files copied in Explorer after the last 복사 here: those, from this PC.
       const outside = await cockpit.clipboardFiles();
-      if (outside.length > 0) {
-        await cockpit.placeEntries(nodeId, path, outside.map((from) => ({ nodeId: localNodeId, path: from })), false);
-        refreshDir(node, path);
-        return;
-      }
+      if (outside.length > 0) return void placeInto(node, path, localNodeId, outside, false);
       const clip = fileClip;
-      if (!clip) return;
-      // From another PC's tree: copied across, and a cut goes from there once it has landed.
-      if (clip.nodeId !== nodeId) {
-        const done = await cockpit.placeEntries(nodeId, path, [{ nodeId: clip.nodeId, path: clip.path }], clip.move);
-        const from = nodes.find((candidate) => candidate.id === clip.nodeId);
-        if (done.ok && clip.move) entryMoved(clip.nodeId, clip.path, undefined);
-        if (from && clip.move) refreshDir(from, parentOf(clip.path));
-        refreshDir(node, path);
-        return;
-      }
-      // A copy takes a free name; a move keeps its own, and a clash there is
-      // refused by main rather than renamed.
-      const listing = await cockpit.browse(node, path);
-      const taken = new Set(listing.ok ? listing.entries.map((entry) => entry.name) : []);
-      const to = `${path.replace(/\/+$/, "")}/${clip.move ? clip.name : freeCopyName(clip.name, taken, clip.isDirectory)}`;
-      const done = clip.move ? await cockpit.moveEntry(nodeId, clip.path, to) : await cockpit.copyEntry(nodeId, clip.path, to);
-      if (!done.ok) return;
-      if (clip.move) {
-        entryMoved(nodeId, clip.path, to);
-        refreshDir(node, parentOf(clip.path));
-      }
-      refreshDir(node, path);
+      if (clip) void placeInto(node, path, clip.nodeId, clip.entries.map((entry) => entry.path), clip.move);
       return;
     }
   }
@@ -10545,7 +10839,7 @@ cockpit.onPhoneInput((key) => {
 });
 
 /** Said on the PC about the phone's input: on the session's chat when it has one, and as a toast (its pane may be gone). */
-function phoneSaid(key: string, words: "phone.inputDropped" | "phone.inputDroppedAsk" | "phone.inputDroppedLate" | "phone.inputNoEnter"): void {
+function phoneSaid(key: string, words: "phone.inputDropped" | "phone.inputDroppedAsk" | "phone.inputDroppedLate" | "phone.inputNoEnter" | "phone.draftCut"): void {
   const found = findByKey(key);
   const text = t(words, { name: found ? `${machineLabel(found.node)} · ${found.repo.label}` : key });
   chatViews.get(key)?.notice(text);
@@ -10593,6 +10887,30 @@ cockpit.onPhoneInputWait((requestId, key, pieces) => {
   let late = false;
   let drop = false;
   let offAt: number | undefined;
+  const tmux = tmuxBars.has(key);
+  let outFirst = copyModeGate(tmux ? () => readTmux(key, 0) : undefined);
+  /** The person's draft in the prompt put aside for this line, once at most (a second cut would drop the first): the key that brings it back. */
+  let away: { back: string; claude: boolean } | undefined;
+  /**
+   * Past the draft, when that alone holds this one: a line puts it aside (asideKeys), the next look finds the prompt
+   * empty; a stop of an agent at work leaves it be, and goes at once ("go"). Undefined: neither, it waits.
+   */
+  const pastDraft = (ask: string | undefined): "go" | (() => void) | undefined => {
+    const entry = terminals.get(key);
+    if (!entry || ask !== "" || aimed !== "" || !keysQuiet(keyAt.get(key), Date.now())) return undefined;
+    if (pieces.length === 1) return pieces[0] === "\x1b" && liveLine(screenLines(entry.term).join("\n")) !== undefined ? "go" : undefined;
+    // A line the phone's stop put back is being cleared (clearPutBack), a draft is on its way back, or a shell is up instead.
+    if (!drafted.has(key) || putBackRuns.has(key) || aside.has(key) || stranded.has(key) || away || activityOf(key).agentGone) return undefined;
+    const rows = typedRows(entry.term);
+    const agent = sessionExecutors.get(key) ?? findByKey(key)?.node.agent;
+    const keys = promptWords(rows) ? asideKeys(agent, rows) : undefined;
+    if (!keys) return undefined;
+    return () => {
+      away = { back: keys.back, claude: agent === "claude" };
+      aside.add(key);
+      typeInto(key, keys.away);
+    };
+  };
   let note: { text: string; actions: NoteAction[] } | undefined;
   /** The note over the pane while this one, the oldest, is kept: why, and 버리기 (dropped; the next goes on). */
   const hold = (words: "phone.inputHeld" | "phone.inputHeldAsk" | "phone.inputHeldStopped") => {
@@ -10609,6 +10927,20 @@ cockpit.onPhoneInputWait((requestId, key, pieces) => {
   void phoneLine(phoneWaits, key, requestId, {
     run: async () => {
       aimed = terminals.has(key) ? askOnScreen(key) : "";
+      if (tmux) {
+        // Scrolled up, that was an old view: read again out of copy mode, its screen drawn again (150 ms).
+        const view = await within(readTmux(key, 0), 5000);
+        const leftAt = view?.inMode === true ? undefined : Date.now();
+        await new Promise((done) => setTimeout(done, 150));
+        const seen = aimed;
+        aimed = terminals.has(key) ? askOnScreen(key) : "";
+        outFirst = copyModeGate(() => readTmux(key, 0), Date.now, leftAt);
+        // Words written with a question out of sight, not for it: given back at once, their Enter would answer it.
+        if (pieces.length > 1 && aimed !== "" && !sameAsk(seen, aimed)) {
+          phoneSaid(key, "phone.inputDroppedAsk");
+          return "gone";
+        }
+      }
       return phoneInput({
         step: () => {
           const first = phoneWaits.get(key)?.[0] === requestId;
@@ -10617,9 +10949,13 @@ cockpit.onPhoneInputWait((requestId, key, pieces) => {
           const ready = states.get(key)?.kind === "ready" && !phoneSwitching.has(key) && !(move && !move.up);
           // Only the oldest reads the screen (each read is a capture): the rest wait their turn.
           const ask = first && ready && terminals.has(key) ? askOnScreen(key) : undefined;
-          offAt = aimed !== "" && ask === "" ? offAt ?? Date.now() : undefined;
-          const step = phoneStep({ sent, now: instance(), first, ready, may: first && ready && mayTypeNow(key, aimed, ask), askOff: offAt === undefined ? 0 : Date.now() - offAt, drop: drop || phoneCancelled.has(requestId) || (model !== undefined && notClaude()) });
-          if (late && first && step === "wait") hold(!ready ? "phone.inputHeldStopped" : ask !== undefined && ask !== aimed ? "phone.inputHeldAsk" : "phone.inputHeld");
+          // Scrolled up while it is held: the question is only out of sight.
+          offAt = aimed !== "" && ask === "" && tmuxBars.get(key)?.view?.inMode !== true ? offAt ?? Date.now() : undefined;
+          const may = first && ready && outFirst(() => mayTypeNow(key, aimed, ask, away !== undefined) || pastDraft(ask) !== undefined);
+          const past = may && !mayTypeNow(key, aimed, ask, away !== undefined) ? pastDraft(ask) : undefined;
+          const step = phoneStep({ sent, now: instance(), first, ready, may: may && typeof past !== "function", askOff: offAt === undefined ? 0 : Date.now() - offAt, drop: drop || phoneCancelled.has(requestId) || (model !== undefined && notClaude()) });
+          if (step === "wait" && typeof past === "function") past();
+          else if (late && first && step === "wait") hold(!ready ? "phone.inputHeldStopped" : ask !== undefined && ask !== aimed ? "phone.inputHeldAsk" : "phone.inputHeld");
           return step;
         },
         type: () => {
@@ -10663,6 +10999,8 @@ cockpit.onPhoneInputWait((requestId, key, pieces) => {
       if (note) dropHeld(key, note);
       // The next one waits past this one's Enter (300 ms), or the two would run together on a slow echo.
       if (end === "go") await new Promise((done) => setTimeout(done, 400));
+      // Typed or dropped, the person's own words go back.
+      if (away) void bringBack(key, sent, away.back, away.claude).catch(() => undefined).finally(() => aside.delete(key));
     },
   });
 });
@@ -10688,12 +11026,14 @@ cockpit.onPhoneAnswer((requestId, key, form, answers) => {
   }
   answering.add(key);
   const tabs = [...form.questions.map((question) => question.header), "Submit"];
-  void typeAnswers({
+  // Out of tmux's copy mode first, as the phone's lines are: its keys would go to tmux. Its screen drawn again (150 ms).
+  const leave = leaveCopyMode(key);
+  void (leave ? within(leave(), 5000).then(() => new Promise((done) => setTimeout(done, 150))) : Promise.resolve()).then(() => typeAnswers({
     write: (data) => typeInto(key, data),
     screen: () => askLines(entry.term).lines,
     litTab: () => litTab(entry.term, askLines(entry.term).from, tabs),
     wait: (ms) => new Promise((done) => setTimeout(done, ms)),
-  }, form, answers).catch(() => ({ ok: false as const, step: 0, reason: "stuck" as const })).then((result) => {
+  }, form, answers)).catch(() => ({ ok: false as const, step: 0, reason: "stuck" as const })).then((result) => {
     answering.delete(key);
     cockpit.replyPhoneAnswer(requestId, result);
   });
@@ -11080,8 +11420,9 @@ window.addEventListener("resize", () => {
  * as they were, then reopens each session. A machine that is down or no
  * longer listed costs only its own panes -- the rest still come back, and
  * what did not is named afterwards, its pane left in place to retry from.
+ * `resume`: Lepons restarted into an update, so what was open just carries on.
  */
-async function offerRestore(saved: SavedLayout, clean: boolean): Promise<void> {
+async function offerRestore(saved: SavedLayout, clean: boolean, resume: boolean): Promise<void> {
   const planOf = () => restorable(saved, (key) => findByKey(key) !== undefined, (id) => nodes.some((node) => node.id === id));
   let plan = planOf();
   if (plan.sessions.length === 0 && plan.files === 0) return;
@@ -11110,7 +11451,7 @@ async function offerRestore(saved: SavedLayout, clean: boolean): Promise<void> {
   always.checked = false;
   el<HTMLElement>("restoreAlwaysRow").hidden = !clean;
   dialog.returnValue = "";
-  const choice = clean && localStorage.getItem("restoreAlways") === "1" ? "restore" : await new Promise<string>((resolve) => {
+  const choice = resume || (clean && localStorage.getItem("restoreAlways") === "1") ? "restore" : await new Promise<string>((resolve) => {
     dialog.addEventListener("close", () => resolve(dialog.returnValue), { once: true });
     dialog.showModal();
   });
@@ -11142,6 +11483,7 @@ async function offerRestore(saved: SavedLayout, clean: boolean): Promise<void> {
   for (const web of workspace.webs()) mountWebTab(web);
   renderPanes();
 
+  startLayoutSaves();
   // All at once: one machine timing out should not hold up the others.
   const results = await Promise.all(plan.sessions.filter((key) => !manual(key)).map(async (key) => {
     const found = findByKey(key)!;
@@ -11207,7 +11549,8 @@ cockpit.listNodes().then(async (loaded) => {
   const fileProject = (nodeId: string, path: string) =>
     projectOfFile(nodes.find((node) => node.id === nodeId)?.repos ?? [], nodeId, path);
   const saved = last.layout ? readLayout(last.layout, fileProject) : null;
-  if (saved) await offerRestore(saved, last.clean);
+  if (saved) await offerRestore(saved, last.clean, last.resume === true);
+  startLayoutSaves();
   // See startTour for every case.
   if (nothingSetUp(loaded)) {
     if (localStorage.getItem("tourDone") === null) await startTour();
@@ -11217,4 +11560,4 @@ cockpit.listNodes().then(async (loaded) => {
   }
   // Last, so a restored layout does not replace the pane it opens in.
   openWithLepons(await cockpit.takeOpenWith());
-});
+}).finally(startLayoutSaves);

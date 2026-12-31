@@ -8,6 +8,7 @@ import { t } from "../i18n/i18n.ts";
 import type { DriveBand } from "../main/browser-drive.ts";
 import { FILE_SCHEME, fileAt } from "../shared/file-address.ts";
 import type { RouteFailure } from "../shared/web-url.ts";
+import { TYPED_MS } from "../shared/keys.ts";
 import { fileKind } from "./file-view.ts";
 import { attachHover } from "./hover.ts";
 import { lucideIcon, type lucide } from "./lucide.ts";
@@ -66,13 +67,13 @@ interface Tab {
   wasLive: boolean;
   making: boolean;
   dropped: boolean;
+  /** Counts sharpen calls: one overtaken while it waits does no more. */
+  sharpened?: number;
+  /** Drawn at full scale for a shot now (sharpen). */
+  sharp?: boolean;
   /** An AI drives the tab: its band under the toolbar. */
   driving?: DriveBand;
   band?: HTMLElement;
-  /** The guest has the keyboard for an AI's key, and gives it back after: not the user's focus, so not the pane's. */
-  lent: boolean;
-  /** Where the keyboard goes back to after a lend; null: it was in this page already. */
-  lentFrom: Element | null;
   /** Waiting for the next dom-ready (an AI's open): the guest's id, or undefined if none came. */
   waiters: Array<(contentsId: number | undefined) => void>;
 }
@@ -148,6 +149,8 @@ function pick(tab: Tab): void {
   if (tab.picking) return void window.cockpit.webPickCancel(tab.contentsId).catch(() => undefined);
   if (!deps.hasAi(tab.web)) return;
   setPicking(tab, true);
+  // At the pane's size from here: the click takes the tab from an AI (browser-drive.ts), and the picture is of where it was.
+  tab.web.overlay?.classList.remove("wide");
   // Keys to the page, so its Esc reaches the pick.
   tab.view!.focus();
   void window.cockpit.webPick(tab.contentsId).catch(() => null).then((picked) => {
@@ -156,8 +159,11 @@ function pick(tab: Tab): void {
 }
 
 function shoot(tab: Tab): void {
-  if (tab.contentsId === undefined) return;
-  void window.cockpit.webCapture(tab.contentsId).catch(() => undefined).then((bytes) => {
+  // One shot at a time: the end of one would shrink the page under the other.
+  if (tab.contentsId === undefined || tab.sharp) return;
+  const id = tab.contentsId;
+  void sharpen(tab.id, true).then(() => window.cockpit.webCapture(id)).catch(() => undefined).then((bytes) => {
+    void sharpen(tab.id, false);
     if (bytes && !tab.dropped) deps.handToAi(tab.web, bytes);
   });
 }
@@ -343,9 +349,7 @@ async function makeView(tab: Tab): Promise<void> {
     deps.changed(tab.web);
     void failed(tab, event.errorDescription, event.validatedURL);
   });
-  view.addEventListener("focus", () => {
-    if (!tab.lent) deps.focusOwner(tab.web);
-  });
+  view.addEventListener("focus", () => deps.focusOwner(tab.web));
   tab.view = view;
   tab.body.append(view);
 }
@@ -389,7 +393,7 @@ export function mountWebTab(web: PaneWeb): void {
     edit: barButton("pencil", t("edit.edit"), () => deps.edit(web)),
     notice, hint, picking: false,
     nav: 0, ready: false, loading: false, waiting: false, pcDown: false, wasLive: liveNow(web), making: false, dropped: false,
-    waiters: [], lent: false, lentFrom: null,
+    waiters: [],
   };
   setPicking(tab, false);
   address.addEventListener("focus", () => {
@@ -477,8 +481,8 @@ export function nextDomReady(web: PaneWeb, url?: string): Promise<number | undef
 
 /** An AI drives the tab: band, border, and the tab's badge; also kept painting behind the front tab (positionFileOverlays). */
 export const drivenWeb = (web: PaneWeb): boolean => tabOf(web)?.driving !== undefined;
-/** The guest has the keyboard for an AI's key: its inert waits for the key to end (lendFocus puts it back). */
-export const lentWeb = (web: PaneWeb): boolean => tabOf(web)?.lent === true;
+/** Its person has it for now, until they give it back. */
+export const takenOver = (web: PaneWeb): boolean => tabOf(web)?.driving?.paused === true;
 
 /** The band of web tab `id`, or none. */
 export function driveBand(id: string, band: DriveBand | null): void {
@@ -490,10 +494,53 @@ export function driveBand(id: string, band: DriveBand | null): void {
   tab.band?.remove();
   tab.band = undefined;
   tab.web.overlay?.classList.toggle("driving", band !== null);
+  tab.web.overlay?.classList.toggle("wide", band?.wide === true);
   // The user has the tab now: a focus it gets is theirs.
   if (band?.paused) took = pressed = undefined;
   if (band) tab.bar.after((tab.band = bandRow(tab, band, open)));
   deps.changed(tab.web);
+}
+
+/** Two frames drawn, or 100 ms: a minimized window draws none. */
+const drawn = () => Promise.race([
+  new Promise<void>((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))),
+  new Promise<void>((resolve) => setTimeout(resolve, 100)),
+]);
+
+/**
+ * Drive.sharpen: a page shown shrunk (.wide) is drawn at that few pixels too, so for a shot it is drawn at full scale
+ * (index.html .shooting). The person sees a picture of it as it was, laid over it, not the jump.
+ */
+export async function sharpen(id: string, on: boolean): Promise<void> {
+  const tab = tabs.get(id);
+  const overlay = tab?.web.overlay;
+  if (!tab?.view || !overlay) return;
+  const turn = (tab.sharpened = (tab.sharpened ?? 0) + 1);
+  tab.sharp = on;
+  if (!on) {
+    const covers = tab.body.querySelectorAll(".webCover");
+    overlay.classList.remove("shooting");
+    await drawn();
+    return covers.forEach((cover) => cover.remove());
+  }
+  // Behind the front tab it is drawn so already (index.html).
+  if (!overlay.classList.contains("wide") || overlay.classList.contains("underlay")) return;
+  const cover = document.createElement("img");
+  cover.className = "webCover";
+  cover.alt = "";
+  cover.style.width = `${tab.view.getBoundingClientRect().width}px`;
+  // None in time (a minimized window may give none): shot without it, and nobody is looking.
+  const picture = await Promise.race([tab.view.capturePage().catch(() => undefined), new Promise<undefined>((resolve) => setTimeout(resolve, 500))]);
+  if (picture) {
+    cover.src = picture.toDataURL();
+    await cover.decode().catch(() => undefined);
+    if (tab.sharpened !== turn) return;
+    tab.body.append(cover);
+    await drawn();
+  }
+  if (tab.sharpened !== turn) return;
+  overlay.classList.add("shooting");
+  await drawn();
 }
 
 function bandRow(tab: Tab, band: DriveBand, open: boolean): HTMLElement {
@@ -545,7 +592,7 @@ function bandRow(tab: Tab, band: DriveBand, open: boolean): HTMLElement {
   return row;
 }
 
-/** What had the keyboard before a guest took it: an AI's key or click gives it back there. */
+/** What had the keyboard before a guest took it: an AI's click gives it back there. */
 let lastFocus: Element | null = null;
 document.addEventListener("focusout", (event) => {
   if (event.target instanceof Element && event.target.tagName !== "WEBVIEW") lastFocus = event.target;
@@ -556,26 +603,16 @@ function giveBack(to: Element | null): void {
   else if (document.activeElement instanceof HTMLElement && document.activeElement.tagName === "WEBVIEW") document.activeElement.blur();
 }
 
-/** An AI's key needs the guest to have the keyboard: lent for the dispatch alone (on), then back where it was (off). */
-export function lendFocus(id: string, on: boolean): void {
-  const tab = tabs.get(id);
-  if (!tab?.view) return;
-  const overlay = tab.web.overlay;
-  if (on) {
-    const active = document.activeElement;
-    // Another page's keyboard goes back to what the user had before it, never to that page.
-    tab.lentFrom = active === tab.view ? null : active?.tagName === "WEBVIEW" ? lastFocus : active;
-    tab.lent = true;
-    // An underlay is inert, which no focus enters: lifted for the key alone.
-    if (overlay) overlay.inert = false;
-    tab.view.focus();
-    return;
-  }
-  tab.lent = false;
-  if (overlay) overlay.inert = overlay.classList.contains("underlay");
-  if (tab.lentFrom !== null) giveBack(tab.lentFrom);
-  tab.lentFrom = null;
-}
+/**
+ * The person is typing in Lepons: a key in the last TYPED_MS, or a Hangul syllable still open. An AI's click is then made
+ * inside the page, since a real press takes the keyboard for a moment, which cuts the syllable off.
+ */
+let typedAt = -Infinity;
+let composing = false;
+document.addEventListener("keydown", () => (typedAt = performance.now()), true);
+document.addEventListener("compositionupdate", () => (composing = true), true);
+for (const type of ["compositionend", "focusout"]) document.addEventListener(type, () => (composing = false), true);
+export const typingHere = (): boolean => composing || performance.now() - typedAt < TYPED_MS;
 
 /**
  * An AI's press focuses the guest, which shows here only as the window's blur with the webview as activeElement.
@@ -588,7 +625,7 @@ let pressed: { view: Element; at: number } | undefined;
 const recent = (mark: { view: Element; at: number } | undefined, view: Element) => mark?.view === view && performance.now() - mark.at < REFOCUS_MS;
 window.addEventListener("blur", () => {
   const view = document.activeElement;
-  if (!view || view.tagName !== "WEBVIEW" || [...tabs.values()].some((tab) => tab.view === view && tab.lent)) return;
+  if (!view || view.tagName !== "WEBVIEW") return;
   if (recent(pressed, view)) {
     pressed = undefined;
     giveBack(lastFocus);
@@ -598,7 +635,7 @@ window.addEventListener("blur", () => {
 /** An AI's press on web tab `id` just ended: a keyboard it took into the page goes back to what the user had. */
 export function driveRefocus(id: string): void {
   const view = tabs.get(id)?.view;
-  if (!view || tabs.get(id)?.lent) return;
+  if (!view) return;
   if (document.activeElement === view) {
     // Taken by this press: given back. Already in the page before it: the user's, left alone.
     if (recent(took, view)) giveBack(lastFocus);

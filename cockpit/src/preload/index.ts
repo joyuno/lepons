@@ -245,6 +245,9 @@ const api: CockpitApi = {
   onWebKey: (handler: (key: { key: string; code: string; ctrlKey: boolean; shiftKey: boolean; altKey: boolean; metaKey: boolean }) => void) => {
     ipcRenderer.on(channels.webKey, (_event, key: { key: string; code: string; ctrlKey: boolean; shiftKey: boolean; altKey: boolean; metaKey: boolean }) => handler(key));
   },
+  onUpdateOut: (handler: (latest: string, current: string) => void) => {
+    ipcRenderer.on(channels.updateOut, (_event, latest, current) => handler(latest, current));
+  },
   onWebDownloaded: (handler: (state: "started" | "completed" | "interrupted" | "refused", name: string, dir: string) => void) => {
     ipcRenderer.on(channels.webDownloaded, (_event, state: "started" | "completed" | "interrupted" | "refused", name: string, dir: string) => handler(state, name, dir));
   },
@@ -281,19 +284,18 @@ const api: CockpitApi = {
   onTerminalAction: (handler: (action: string, key: string) => void) => {
     ipcRenderer.on(channels.terminalAction, (_event, action: string, key: string) => handler(action, key));
   },
-  fileMenu: (nodeId: string, path: string, isDirectory: boolean, canPaste: boolean, pinned?: boolean) =>
-    ipcRenderer.invoke(channels.fileMenu, nodeId, path, isDirectory, canPaste, pinned),
+  fileMenu: (nodeId: string, path: string, isDirectory: boolean, canPaste: boolean, pinned?: boolean, count?: number) =>
+    ipcRenderer.invoke(channels.fileMenu, nodeId, path, isDirectory, canPaste, pinned, count),
   onFileAction: (handler: (action: EntryAction, nodeId: string, path: string, isDirectory: boolean) => void) => {
     ipcRenderer.on(channels.fileAction, (_event, action: EntryAction, nodeId: string, path: string, isDirectory: boolean) =>
       handler(action, nodeId, path, isDirectory),
     );
   },
-  deleteEntry: (nodeId: string, path: string, isDirectory: boolean) => ipcRenderer.invoke(channels.deleteEntry, nodeId, path, isDirectory),
+  deleteEntries: (nodeId: string, entries: Array<{ path: string; isDirectory: boolean }>): Promise<string[]> => ipcRenderer.invoke(channels.deleteEntries, nodeId, entries),
   moveEntry: (nodeId: string, from: string, to: string) => ipcRenderer.invoke(channels.moveEntry, nodeId, from, to),
-  copyEntry: (nodeId: string, from: string, to: string) => ipcRenderer.invoke(channels.copyEntry, nodeId, from, to),
-  placeEntries: (toNodeId: string, dir: string, sources: Array<{ nodeId: string; path: string }>, move: boolean): Promise<{ ok: boolean }> =>
+  placeEntries: (toNodeId: string, dir: string, sources: Array<{ nodeId: string; path: string }>, move: boolean): Promise<Array<{ from: string; to: string }>> =>
     ipcRenderer.invoke(channels.placeEntries, toNodeId, dir, sources, move),
-  prepareDragOut: (nodeId: string, path: string): Promise<boolean> => ipcRenderer.invoke(channels.prepareDragOut, nodeId, path),
+  prepareDragOut: (nodeId: string, paths: string[]): Promise<string[]> => ipcRenderer.invoke(channels.prepareDragOut, nodeId, paths),
   startDragOut: (): void => ipcRenderer.send(channels.startDragOut),
   clipboardFiles: (): Promise<string[]> => ipcRenderer.invoke(channels.clipboardFiles),
   locateFile: (nodeId: string, path: string, root: string, folder?: boolean, anySize?: boolean): Promise<{ ok: true; path: string; folder?: true } | { ok: false; error: string }> =>

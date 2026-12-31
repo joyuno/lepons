@@ -5,6 +5,9 @@ export const newerVersion = (a: string, b: string): boolean => {
   return false;
 };
 
+/** The version on Play's page for the app. Play has no public way to ask, so a page that changes shape just says none. */
+export const playVersion = (page: string): string | undefined => /\[\[\["(\d+\.\d+\.\d+)"\]\]/.exec(page)?.[1];
+
 /**
  * Whether opening the app asks to update: the store has a later version than this one, and not the one turned down.
  * A TestFlight build is at or past the store's, so it is never asked.

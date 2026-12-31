@@ -371,15 +371,20 @@ label.ptab:hover { color: var(--ink); }
 .dl h2 { font-size: clamp(2.3rem, 5vw, 4.5rem); }
 .dlsub { margin-top: 10px; margin-bottom: 0; font-size: clamp(1.0625rem, 1.5vw, 1.3125rem); font-weight: 500; }
 .dlduck { position: absolute; right: clamp(16px, 8vw, 140px); top: clamp(-52px, -3vw, -30px); width: clamp(96px, 11vw, 150px); height: auto; margin: 0; }
-.plats { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 0; margin-top: clamp(28px, 4vw, 52px); border-top: 2px solid var(--on-amber); }
+.plats { display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); gap: 0; margin-top: clamp(28px, 4vw, 52px); border-top: 2px solid var(--on-amber); }
 .plat { display: flex; flex-direction: column; align-items: flex-start; gap: 8px; padding: 20px 24px 8px 0; }
 .plat + .plat { padding-left: 24px; border-left: 2px solid var(--on-amber); }
+/* The three PC systems above, the two phones below. */
+.plat { grid-column: span 2; }
+.plat:nth-child(n+4) { grid-column: span 3; border-top: 2px solid var(--on-amber); }
+.plat:nth-child(4) { padding-left: 0; border-left: 0; }
 .plat h3 { margin: 0; font-size: 1.5rem; font-weight: 800; letter-spacing: -.02em; }
 .plat p { flex: 1; margin: 0 0 8px; font-size: .9375rem; line-height: 1.55; }
 .btn.ink { background: var(--on-amber); color: #fff; }
 .btn.ink:hover { background: #4a3213; }
 .dl :focus-visible { outline-color: var(--on-amber); }
 .btn.soon { background: transparent; color: var(--on-amber); box-shadow: inset 0 0 0 2px var(--on-amber); }
+.dlnote code { font-family: ui-monospace, Consolas, Menlo, monospace; }
 .dlnote { margin-top: clamp(20px, 3vw, 32px); margin-bottom: 0; font-size: .9375rem; line-height: 1.6; }
 
 .foot { display: flex; flex-wrap: wrap; gap: 8px 24px; max-width: 1320px; margin: 0 auto; padding: 28px var(--gutter) 44px; font-size: .9375rem; }
@@ -395,10 +400,10 @@ label.ptab:hover { color: var(--ink); }
   .twin, .twin.big { grid-template-columns: minmax(0, 1fr); }
   .leg .twin > .vis { margin-top: 0; }
   .plats { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); }
-  .plat { padding: 18px 16px 14px 0; }
+  .plat, .plat:nth-child(n+4) { grid-column: auto; padding: 18px 16px 14px 0; }
   .plat + .plat { padding-left: 0; border-left: 0; }
-  .plat:nth-child(even) { padding-left: 16px; border-left: 2px solid var(--on-amber); }
-  .plat:nth-child(n+3) { border-top: 2px solid var(--on-amber); }
+  .plat:nth-child(2), .plat:nth-child(5) { padding-left: 16px; border-left: 2px solid var(--on-amber); }
+  .plat:nth-child(3) { grid-column: 1 / -1; border-top: 2px solid var(--on-amber); }
   .leg.left:last-of-type { padding-bottom: 56px; }
 }
 @media (max-width: 460px) {

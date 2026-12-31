@@ -1,5 +1,5 @@
 // What a guest page in a pane's <webview> may do. Pure rules; index.ts wires them to Electron.
-import { basename, extname, join } from "node:path";
+import { basename, dirname, extname, join } from "node:path";
 
 import { FILE_SCHEME } from "../shared/file-address.ts";
 import { isDevAddress, withoutCredentials } from "../shared/web-url.ts";
@@ -121,6 +121,21 @@ export function freeDownloadPath(dir: string, name: string, exists: (path: strin
   let path = join(dir, base);
   for (let n = 1; exists(path); n++) path = join(dir, `${stem} (${n})${ext}`);
   return path;
+}
+
+/** The save dialog's file type: without one, a name typed anew is saved with no extension and nothing opens it. */
+export function saveFilters(path: string): { name: string; extensions: string[] }[] {
+  const ext = extname(path).slice(1);
+  return ext ? [{ name: ext.toUpperCase(), extensions: [ext] }] : [];
+}
+
+/** The name the save dialog gave. Linux's adds no extension: `path`'s is added here, never over a file it did not ask about. */
+export function savedName(to: string, path: string, exists: (path: string) => boolean, platform: string = process.platform): string {
+  const ext = extname(path);
+  const typed = extname(to);
+  // The end of a date or a version ("v1.3", "2026.12.31 final") is no extension.
+  const named = typed === ext || (typed !== "" && !/^\.(?:\d*|.*\s.*)$/.test(typed));
+  return platform !== "linux" || !ext || named ? to : freeDownloadPath(dirname(to), basename(to) + ext, exists);
 }
 
 // Programs and shortcut-like files: these ask where to save (or cancel) instead of going straight to Downloads.

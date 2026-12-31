@@ -15,7 +15,35 @@ export interface ResidueField {
   value: string;
   selectionStart: number;
   selectionEnd: number;
-  addEventListener(type: string, listener: () => void): void;
+  addEventListener(type: string, listener: () => void, capture?: boolean): void;
+}
+
+/**
+ * Sends the syllable xterm loses when the keyboard leaves mid-composition: the blur commits it into the field, and
+ * xterm empties the field on that same blur, before the setTimeout(0) in which it would have read it. Heard ahead of
+ * xterm's own blur listener (capture); xterm then finds nothing left to send.
+ */
+export function sendCutSyllable(field: ResidueField, send: (text: string) => void): void {
+  let composing = false;
+  /** Where the composed text xterm has not read yet begins. */
+  let from: number | undefined;
+  let start = 0;
+  field.addEventListener("compositionstart", () => {
+    composing = true;
+    start = field.value.length;
+    from ??= start;
+  });
+  field.addEventListener("compositionend", () => {
+    composing = false;
+    // Set after xterm's own, so it runs once xterm has sent all before the syllable now composing.
+    setTimeout(() => (from = composing ? start : undefined));
+  });
+  field.addEventListener("blur", () => {
+    const cut = from === undefined ? "" : field.value.slice(from);
+    from = undefined;
+    composing = false;
+    if (cut) send(cut);
+  }, true);
 }
 
 // ponytail: a workaround for upstream xterm; drop it once a release clears the textarea itself (#6078).

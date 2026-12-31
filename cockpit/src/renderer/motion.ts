@@ -70,3 +70,15 @@ export function cellChanges(was: number | undefined, now: number): { gained: num
   const range = (from: number, to: number) => Array.from({ length: Math.max(0, to - from) }, (_, i) => from + i);
   return was === undefined ? { gained: [], lost: [] } : { gained: range(was, now), lost: range(now, was) };
 }
+
+/**
+ * Puts `box` where `mark` is. moveBefore keeps what a removal ends: the keyboard's focus, a Hangul syllable the IME is
+ * still composing, a scroll. Both must be in the document for that; else it is a plain insert.
+ */
+export function takePlace(box: Element, mark: ChildNode): void {
+  const parent = mark.parentNode as (ParentNode & { moveBefore?(node: Node, child: Node | null): void }) | null;
+  if (parent?.moveBefore && box.isConnected && mark.isConnected) {
+    parent.moveBefore(box, mark);
+    mark.remove();
+  } else mark.replaceWith(box);
+}

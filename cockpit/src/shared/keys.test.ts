@@ -4,17 +4,17 @@ import { test } from "node:test";
 import { parseKey } from "./keys.ts";
 
 test("parseKey: names, modifiers, unknown", () => {
-  assert.deepEqual(parseKey("Enter"), { key: "Enter", code: "Enter", windowsVirtualKeyCode: 13, modifiers: 0, text: "\r" });
-  assert.equal(parseKey("ArrowDown")!.windowsVirtualKeyCode, 40);
-  assert.deepEqual(parseKey("Control+a"), { key: "a", code: "KeyA", windowsVirtualKeyCode: 65, modifiers: 2 });
-  assert.equal(parseKey("Shift+Tab")!.modifiers, 8);
-  assert.equal(parseKey("Control+Shift+K")!.modifiers, 10);
-  assert.equal(parseKey("Meta+v")!.modifiers, 4);
+  assert.deepEqual(parseKey("Enter"), { keyCode: "Enter", modifiers: [], char: true });
+  assert.deepEqual(parseKey("ArrowDown"), { keyCode: "Down", modifiers: [], char: false });
+  assert.deepEqual(parseKey("Control+a"), { keyCode: "a", modifiers: ["control"], char: false });
+  assert.deepEqual(parseKey("Control+Shift+K")!.modifiers, ["control", "shift"]);
+  assert.deepEqual(parseKey("Meta+v")!.modifiers, ["meta"]);
+  assert.equal(parseKey("F12")!.keyCode, "F12");
   assert.equal(parseKey("Hyper+a"), undefined);
+  assert.equal(parseKey("toString+a"), undefined);
   assert.equal(parseKey(""), undefined);
-  assert.equal(parseKey("Control+Enter")!.text, undefined);
-  assert.equal(parseKey("Shift+Tab")!.text, undefined);
-  assert.equal(parseKey("Tab")!.text, undefined);
-  assert.equal(parseKey("Enter")!.text, "\r");
-  assert.equal(parseKey("Shift+Enter")!.text, "\r");
+  assert.equal(parseKey("Control+Enter")!.char, false);
+  assert.equal(parseKey("Tab")!.char, false);
+  assert.equal(parseKey("Shift+Enter")!.char, true);
+  assert.equal(parseKey("a")!.char, true);
 });
