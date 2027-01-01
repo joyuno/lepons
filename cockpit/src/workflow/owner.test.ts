@@ -253,6 +253,8 @@ test("only the first Lepons-line prompt names a bot, by the preamble that closes
       later: [user("로그인 버그 고쳐줘"), user(leponsLine("@정리 답", "안녕")), user(`${leponsLine(SCHEDULED_TAG, "정리")} ${tidy}`)],
       // A long run text Claude kept as a paste, closed as Claude 2.1 closes one.
       pasted: [user(`\n\n<pasted_content id="ab12">\n${leponsLine(SCHEDULED_TAG, "긴 지시")} ${tidy}\n</pasted_content id="ab12">`)],
+      // Claude 2.1.358 ends the line after the closing tag too (a bot's scheduled run came back as the person's, 2027-01-01).
+      pastedEnd: [user(`\n\n<pasted_content id="ab12">\n${leponsLine(SCHEDULED_TAG, "긴 지시")} ${tidy}\n</pasted_content id="ab12">\n`)],
       // 정리's session opened by hand; a reply line ending in 리뷰's preamble claims nothing.
       reply: [user(`${tidy} 리뷰한테 물어봐`), user(leponsLine("@리뷰 답", `내 첫 지시는 이거야: ${review}`))],
       // A preamble prompt quoting another: the leading one names the bot, in sh as in JS.
@@ -275,6 +277,8 @@ test("only the first Lepons-line prompt names a bot, by the preamble that closes
     await check("later.jsonl", undefined, true);
     await check("pasted.jsonl", "정리", true);
     await check("pasted.jsonl", undefined, false);
+    await check("pastedEnd.jsonl", "정리", true);
+    await check("pastedEnd.jsonl", undefined, false);
     await check("reply.jsonl", "정리", true);
     await check("reply.jsonl", "리뷰", false);
     await check("quotesAnother.jsonl", "정리", true);

@@ -4,9 +4,11 @@ import { execFileSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { botPreamble } from "../agent/bots.ts";
 import { claudeEntry, codexEntry, codexNames, localPast, parsePastListing, remoteClaudePastScript, remoteCodexPastScript } from "./past.ts";
 import { PEER_PREAMBLE, projectSlug } from "./transcript.ts";
 
+const preamble = botPreamble({ slug: "정리", name: "정리", handle: "정리", folder: "/home/u/app" });
 const id = "95c7d9d4-d741-4643-9f06-2e0f431f1a40";
 const line = (type: string, key: string, value: string) => JSON.stringify({ type, [key]: value, sessionId: id });
 
@@ -56,10 +58,18 @@ test("this PC and the remote scripts list the same conversations, newest first",
   const write = (path: string, text: string, at: number) => { writeFileSync(path, text); utimesSync(path, at, at); };
   write(join(claudeDir, `${older}.jsonl`), `{"type":"user","cwd":"${folder}","entrypoint":"cli"}\n${line("ai-title", "aiTitle", "옛 대화")}\n`, 1_700_000_000);
   write(join(claudeDir, `${sdk}.jsonl`), `{"type":"user","entrypoint":"sdk-cli"}\n`, 1_700_000_500);
+  // A bot's, newer than the person's: it has a view of its own, and is not listed.
+  const bot = "44444444-4444-4444-8444-444444444444";
+  const typed = `[레폰스:예약] 정리해 줘 ${preamble}`;
+  write(join(claudeDir, `${bot}.jsonl`), `${JSON.stringify({ type: "user", message: { role: "user", content: typed }, entrypoint: "cli" })}\n${line("ai-title", "aiTitle", "봇 대화")}\n`, 1_700_003_000);
   const day = join(home, ".codex", "sessions", "2026", "10", "28");
   mkdirSync(day, { recursive: true });
   write(join(day, `rollout-2026-10-28T10-52-12-${newer}.jsonl`), `${JSON.stringify({ type: "session_meta", payload: { id: newer, cwd: folder } })}\n`, 1_700_001_000);
   write(join(day, `rollout-2026-10-28T09-00-00-${sdk}.jsonl`), `${JSON.stringify({ type: "session_meta", payload: { id: sdk, cwd: "/elsewhere" } })}\n`, 1_700_002_000);
+  write(join(day, `rollout-2026-10-28T11-00-00-${bot}.jsonl`), [
+    { type: "session_meta", payload: { id: bot, cwd: folder } },
+    { type: "response_item", payload: { type: "message", role: "user", content: [{ type: "input_text", text: typed }] } },
+  ].map((entry) => `${JSON.stringify(entry)}\n`).join(""), 1_700_003_000);
   writeFileSync(join(home, ".codex", "session_index.jsonl"), `${JSON.stringify({ id: newer, thread_name: "새 대화" })}\n`);
 
   const expected = [
@@ -73,6 +83,17 @@ test("this PC and the remote scripts list the same conversations, newest first",
     ...parsePastListing("codex", sh(remoteCodexPastScript(folder)), "app"),
   ].sort((a, b) => b.at - a.at);
   assert.deepEqual(remote, expected);
+});
+
+test("a person's conversation is listed behind more bot runs than the list holds", async () => {
+  const home = mkdtempSync(join(tmpdir(), "past-"));
+  const dir = join(home, ".claude", "projects", projectSlug("/app"));
+  mkdirSync(dir, { recursive: true });
+  const run = JSON.stringify({ type: "user", message: { role: "user", content: preamble } });
+  for (let n = 10; n < 70; n++) writeFileSync(join(dir, `${id.slice(0, -2)}${n}.jsonl`), run);
+  writeFileSync(join(dir, `${id}.jsonl`), line("ai-title", "aiTitle", "내 대화"));
+  utimesSync(join(dir, `${id}.jsonl`), 1_700_000_000, 1_700_000_000);
+  assert.deepEqual((await localPast("/app", "app", home)).map((past) => past.title), ["내 대화"]);
 });
 
 test("a folder with no record lists nothing", async () => {

@@ -40,10 +40,10 @@ const prompts = [
 const tagged = prompts.map((prompt) => prompt.replace(String.raw`너는 [\\]"`, String.raw`\[레폰스:`));
 /**
  * Such a prompt whose text ends with a preamble: its opening words, its last words, then the string's close, or the
- * paste's (Claude 2.1: `\n</pasted_content id="…">`).
+ * paste's (Claude 2.1: `\n</pasted_content id="…">`, and a line break after it since 2.1.358).
  */
 const closing = tagged.map((prompt) =>
-  String.raw`${prompt}.*너는 [\\]".*[\\]" 봇이다\..*덧붙인다\.${prompt.includes("pasted_content") ? String.raw`[\\n]*</pasted_content[^>]*>` : ""}"`);
+  String.raw`${prompt}.*너는 [\\]".*[\\]" 봇이다\..*덧붙인다\.${prompt.includes("pasted_content") ? String.raw`[\\n]*</pasted_content[^>]*>[\\n]*` : ""}"`);
 /** A plain prompt's shape with a preamble's opening words after it: what `named` reads, for grep. */
 const plainNamed = prompts.map((prompt) => String.raw`${prompt}.*[\\]" 봇이다\.`);
 const PREAMBLE = String.raw`너는 \"`;
@@ -119,7 +119,8 @@ export const ownsScript = (bot: BotNames | undefined): string => {
   const named = sed([String.raw`s/\\" 봇이다\..*/\\" 봇이다./`]);
   const lines = `{ ${head} | ${grep("-q ", plainNamed)} && ${head} | ${grep("", plainNamed)} | ${leading} || ${head} | ${grep("-m1 ", tagged)} | ${grep("", closing)} | ${last}; } | ${named}`;
   return bot === undefined
-    ? `! ${lines} | LC_ALL=C grep -q ${posixQuote(String.raw`[\\]" 봇이다\.$`)}`
+    // Most records name no bot anywhere in their opening: one look tells, where the whole takes ten programs a file.
+    ? `! { ${head} | LC_ALL=C grep -qF ${posixQuote(NAMED)} && ${lines} | LC_ALL=C grep -q ${posixQuote(String.raw`[\\]" 봇이다\.$`)}; }`
     : `${lines} | LC_ALL=C grep -qxF ${namesOf(bot).map((name) => `-e ${posixQuote(needle(name))}`).join(" ")}`;
 };
 
