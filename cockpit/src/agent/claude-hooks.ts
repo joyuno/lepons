@@ -11,7 +11,15 @@ type Questions = Extract<HookCard, { kind: "ask" }>["questions"];
 const obj = (v: unknown): Obj | undefined => (v && typeof v === "object" && !Array.isArray(v) ? (v as Obj) : undefined);
 const str = (v: unknown): string | undefined => (typeof v === "string" ? v : undefined);
 
+/** A workflow as Claude's own dialog names it, from its script's `meta`: not the script itself, code a phone cannot be read on. */
+function workflowOf(input: Obj): string | undefined {
+  const script = str(input.script) ?? "";
+  const said = (key: string) => new RegExp(`\\b${key}\\s*:\\s*(["'\`])((?:\\\\.|(?!\\1)[^\\\\])+)\\1`).exec(script)?.[2]?.replace(/\\(.)/g, "$1");
+  return [said("name") ?? str(input.name) ?? str(input.scriptPath)?.split(/[\\/]/).at(-1), said("description")].filter(Boolean).join(" — ").slice(0, 2000) || undefined;
+}
+
 function targetOf(tool: string, input: Obj): string {
+  if (tool === "Workflow") return workflowOf(input) ?? JSON.stringify(input).slice(0, 2000);
   const key = tool === "Bash" ? "command" : tool === "NotebookEdit" ? "notebook_path" : tool === "WebFetch" ? "url" : ["Edit", "Write", "Read"].includes(tool) ? "file_path" : "";
   return str(input[key]) ?? JSON.stringify(input).slice(0, 2000);
 }

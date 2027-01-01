@@ -1,7 +1,9 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
 
-import { asideKeys, asideStep, ASK_GONE_MS, DRAFT_FORGET_MS, draftGone, KEYS_QUIET_MS, keysQuiet, mayRestart, mayType, personTyping, PHONE_HOLD_MAX, phoneInput, phoneLine, phoneStep, promptHasWords, promptWords, startsDraft, typeWhenFree, untilFree } from "./auto-type.ts";
+import { asideKeys, asideStep, ASK_GONE_MS, DRAFT_FORGET_MS, draftGone, KEYS_QUIET_MS, keysQuiet, MAIN_ESC_MS, mainGate, mayRestart, mayType, offMain, personTyping, PHONE_HOLD_MAX, phoneInput, phoneLine, phoneStep, promptHasWords, promptWords, startsDraft, typeWhenFree, untilFree } from "./auto-type.ts";
 
 /** Rows as the screen shows them; `typed` defaults to the text (every cell plain). */
 const rows = (...lines: Array<string | [string, string]>) => lines.map((line) => (typeof line === "string" ? { text: line, typed: line } : { text: line[0], typed: line[1] }));
@@ -352,4 +354,45 @@ test("the phone's lines go one at a time per session, and each leaves the line h
   assert.equal(await first, "go");
   assert.deepEqual(said.slice(2), ["a:go", "a settled go"]);
   assert.equal(waits.has("k"), false, "none left: the key goes too (a restart waits on it)");
+});
+
+const tasks = (name: string) => readFileSync(join(import.meta.dirname, "../phone/fixtures", `claude-358-tasks${name}.txt`), "utf8").split("\n");
+
+test("promptWords: the cursor in Claude's task list is no draft", () => {
+  assert.equal(promptWords(tasks("-cursor").map((text) => ({ text, typed: text }))), "");
+});
+
+test("mainGate: back to the main conversation, a key at a time, the Esc once", () => {
+  const keys: string[] = [];
+  let now = 0;
+  const gate = mainGate((key) => keys.push(key), () => now);
+  assert.equal(gate(tasks("")), true, "there already");
+  assert.equal(gate(tasks("-agent-view-out")), false);
+  assert.equal(gate(tasks("-agent-view-out")), false, "not shown yet: no second key");
+  assert.deepEqual(keys, ["\x1b[B"]);
+  assert.equal(gate(tasks("-agent-view")), false, "the cursor on an agent: up");
+  const onMain = tasks("-agent-view").map((line) => (/◯ main/.test(line) ? "❯ ◯ main" : line.replace("❯ ⏺", "  ⏺")));
+  assert.equal(gate(onMain), false);
+  assert.deepEqual(keys, ["\x1b[B", "\x1b[A", "\r"]);
+  assert.equal(gate(tasks("-cursor")), false, "in view, the cursor still in the list");
+  now += MAIN_ESC_MS - 1;
+  assert.equal(gate(tasks("-cursor")), false);
+  assert.deepEqual(keys, ["\x1b[B", "\x1b[A", "\r", "\x1b"], "no second Esc on a slow screen: it would stop the work");
+  assert.equal(gate(tasks("")), true);
+  // The same row with its timer gone on is the same place: ↑ once.
+  keys.length = 0;
+  gate(tasks("-agent-view"));
+  now += 500;
+  gate(tasks("-agent-view").map((line) => line.replace("9s", "10s")));
+  assert.deepEqual(keys, ["\x1b[A"]);
+  // An agent above done meanwhile, the Esc not shown yet: still no second one.
+  keys.length = 0;
+  gate(tasks("-cursor"));
+  gate(tasks("-cursor").flatMap((line) => (/❯ \S main/.test(line) ? ["  ⏺ main", line.replace("⏺ main", "◯ other")] : [line])));
+  assert.deepEqual(keys, ["\x1b"]);
+  // The agent's prompt quoted higher up is not in view.
+  assert.equal(offMain(["❯ Message @general-purpose…", "● Said so.", ...tasks("")]), false);
+  // A screen half drawn: no list yet, but the agent's prompt.
+  const half = tasks("-agent-view-out");
+  assert.equal(offMain(half.slice(0, half.findIndex((line) => /◯ main/.test(line)))), true);
 });

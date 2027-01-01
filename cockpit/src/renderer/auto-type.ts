@@ -1,3 +1,5 @@
+import { taskList, withoutTasks } from "../phone/menu.ts";
+
 /**
  * Typing Lepons does into a person's session by itself -- a handoff, the phone's input, a chat line that waited, 자리
  * 비움 기본 답 -- goes in only while nobody is typing there: no key pressed in that pane for KEYS_QUIET_MS (real
@@ -25,11 +27,55 @@ const MENU_ROW = /^\s*(?:│\s*)?[❯›>]\s*\d[.)]\s/;
  * ponytail: one prompt row only; a multi-line draft whose first line is empty reads as empty.
  */
 export function promptWords(rows: ReadonlyArray<{ text: string; typed: string }>): string | undefined {
-  const row = rows.findLast(({ text }) => PROMPT.test(text) && !MENU_ROW.test(text));
+  // Not the cursor in Claude's task list under the prompt ("❯ ⏺ main").
+  const shown = withoutTasks(rows.map(({ text }) => text)).length;
+  const row = rows.slice(0, shown).findLast(({ text }) => PROMPT.test(text) && !MENU_ROW.test(text));
   if (row === undefined) return undefined;
   const cells = /^\s*❯\s*[/!]/.test(row.text) ? row.text : row.typed;
   return cells.replace(/^\s*(?:│\s*)?[❯›>]?/, "").replace(/│\s*$/, "").trim();
 }
+
+/** The prompt of an agent's own conversation, empty: "❯ Message @general-purpose…". */
+const AGENT_PROMPT = /^\s*[❯›>]\s+Message @\S+…\s*$/;
+const agentPrompt = (lines: readonly string[]): boolean => AGENT_PROMPT.test(withoutTasks(lines).findLast((line) => /^\s*[❯›>](?:\s|$)/.test(line)) ?? "");
+/** Whether an agent's own conversation is in view, not the main one. */
+export const agentView = (lines: readonly string[]): boolean => taskList(lines)?.main === false || agentPrompt(lines);
+/** The key that brings Claude back to its main conversation's prompt (taskList), one at a time; undefined: there already. */
+const mainKey = (lines: readonly string[]): { key: string; at: string } | undefined => {
+  // The agent's prompt says so by itself: a screen half drawn may have no list yet.
+  const main = !agentView(lines);
+  const cursor = taskList(lines)?.cursor;
+  if (main && !cursor) return undefined;
+  // A long list scrolls under a cursor that keeps its row.
+  const above = lines.findLast((line) => /^\s*↑ \d+ more\s*$/.test(line))?.trim() ?? "";
+  // In view, only the list is left (its Esc). Else to its row -- ↓ from the prompt lands on it -- and Enter.
+  return { key: main ? "\x1b" : cursor?.main ? "\r" : cursor ? "\x1b[A" : "\x1b[B", at: `${main}:${cursor?.row}:${above}` };
+};
+
+/** How long a key of mainGate's may take to show on a slow remote screen before it goes again. */
+export const MAIN_KEY_MS = 1500;
+/** After its Esc no other this long, whatever the screen: a second one, the list left already, would stop the work. As long as a phone line is held. */
+export const MAIN_ESC_MS = 10 * 60_000;
+/**
+ * Before a line or a stop meant for the main conversation: with an agent's in view it would go to that agent (its words
+ * in no chat, its Esc ending the agent), and with the cursor in the list an "x" stops one. Each look presses at most one
+ * key, and true once the main prompt takes the words. One gate a session, whoever asks: two would each press.
+ */
+export function mainGate(press: (key: string) => void, now: () => number = Date.now): (lines: readonly string[]) => boolean {
+  let last: { at: string; when: number; key: string } | undefined;
+  return (lines) => {
+    const next = mainKey(lines);
+    if (!next) {
+      last = undefined;
+      return true;
+    }
+    if (last && (last.key === "\x1b" ? next.key === "\x1b" && now() - last.when < MAIN_ESC_MS : last.at === next.at && now() - last.when < MAIN_KEY_MS)) return false;
+    last = { ...next, when: now() };
+    press(next.key);
+    return false;
+  };
+}
+export const offMain = (lines: readonly string[]): boolean => mainKey(lines) !== undefined;
 
 /** Whether the CLI's prompt on screen holds words (promptWords). No prompt line seen: false, the keys alone decide. */
 export const promptHasWords = (rows: ReadonlyArray<{ text: string; typed: string }>): boolean => (promptWords(rows) ?? "") !== "";

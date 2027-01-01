@@ -121,3 +121,13 @@ test("PermissionRequest with a description: card carries it as why; no suggestio
   assert.equal(hookReply(input, { do: "allow" }), JSON.stringify({ hookSpecificOutput: { hookEventName: "PermissionRequest", decision: { behavior: "allow" } } }));
   assert.equal(hookReply(input, { do: "deny" }), JSON.stringify({ hookSpecificOutput: { hookEventName: "PermissionRequest", decision: { behavior: "deny", message: "The user denied this in Lepons." } } }));
 });
+
+test("a workflow's card names it as Claude's dialog does, never its script", () => {
+  const card = (tool_input: object) => (hookCardOf({ hook_event_name: "PermissionRequest", tool_name: "Workflow", tool_input }) as { target: string }).target;
+  assert.equal(card({ script: "export const meta = {\n  name: 'second-review',\n  description: 'It\\'s a fresh review',\n  phases: [{ title: 'Review' }] }\nphase('Review')" }), "second-review — It's a fresh review");
+  assert.equal(card({ scriptPath: "/tmp/x/build-wave.js", args: { a: 1 } }), "build-wave.js");
+  const from = Date.now();
+  card({ script: `export const meta = { description: \`${"\\n".repeat(200)}\nmore` });
+  assert.ok(Date.now() - from < 500, "an unclosed quote full of escapes is read at once");
+  assert.equal(card({ args: 1 }), '{"args":1}');
+});

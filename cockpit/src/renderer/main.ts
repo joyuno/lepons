@@ -61,7 +61,7 @@ import { lampGlyph } from "../shared/lamp-glyph.ts";
 import { isTerminalReport, pcFailReason, pcState, sessionStatus, turnMark, turnsEnded, type PcState, type TurnEnd } from "../shared/status.ts";
 import { between, moved } from "./reorder.ts";
 import { chatKey, chatLine, chatStop, copyModeGate, positionAt, thumbOf, type SendResult, type TmuxView } from "./tmux-bar.ts";
-import { asideKeys, asideStep, AUTO_WAIT_MS, draftGone, KEYS_QUIET_MS, keysQuiet, mayRestart, mayType, personTyping, PHONE_HOLD_MAX, phoneInput, phoneLine, phoneStep, promptWords, startsDraft, untilFree } from "./auto-type.ts";
+import { agentView, asideKeys, asideStep, AUTO_WAIT_MS, draftGone, KEYS_QUIET_MS, keysQuiet, mainGate, mayRestart, offMain, mayType, personTyping, PHONE_HOLD_MAX, phoneInput, phoneLine, phoneStep, promptWords, startsDraft, untilFree } from "./auto-type.ts";
 import { cutOff, livePins, looksOffline, pinKey, reattaches, savedPins } from "./pins.ts";
 import { statusFrom } from "../phone/status.ts";
 import { asClaude, layoutOf, leaves, readLayout, restorable, terminalFolders, type SavedLayout } from "./restore.ts";
@@ -2883,7 +2883,7 @@ function menuOnScreen(key: string): boolean {
 function sendFromChat(key: string, text: string, typing?: () => boolean, enterMs?: number): false | Promise<SendResult> {
   const entry = terminals.get(key);
   if (!entry || menuOnScreen(key)) return false;
-  const leave = leaveCopyMode(key);
+  const leave = clearWay(key);
   const left = leave && (async () => await leave() && await untilFree(() => freeToType(key), AUTO_WAIT_MS) === "go");
   return chatLine(left, (entered) => typeLine(text, {
     blocked: () => menuOnScreen(key),
@@ -2909,6 +2909,28 @@ function sendFromChat(key: string, text: string, typing?: () => boolean, enterMs
   }, enterMs), typing);
 }
 
+/** Each session's one way back to Claude's main conversation (mainGate): the chat's lines and stops and the phone's share it. */
+const mainGates = new Map<string, (lines: readonly string[]) => boolean>();
+const toMain = (key: string, lines: readonly string[]): boolean => {
+  let gate = mainGates.get(key);
+  if (!gate) mainGates.set(key, (gate = mainGate((data) => typeInto(key, data))));
+  return gate(lines);
+};
+
+/**
+ * What stands before a line or a stop from the chat: tmux's copy mode, and Claude showing an agent's conversation or its
+ * cursor in the task list (mainGate). None in the way: undefined.
+ */
+function clearWay(key: string): (() => Promise<boolean>) | undefined {
+  const lines = () => { const entry = terminals.get(key); return entry ? screenLines(entry.term) : []; };
+  const leave = leaveCopyMode(key);
+  if (!leave && !offMain(lines())) return undefined;
+  return async () => {
+    if (leave && !(await leave())) return false;
+    return await untilFree(() => (states.get(key)?.kind !== "ready" ? "gone" : toMain(key, lines()) ? "go" : "wait"), AUTO_WAIT_MS) === "go";
+  };
+}
+
 /** A remote tmux pane out of copy mode, by this read's own view: none read is not known to be out. None for any other pane. */
 const leaveCopyMode = (key: string) => tmuxBars.has(key) ? () => readTmux(key, 0).then((view) => view !== undefined && view.inMode !== true) : undefined;
 
@@ -2916,7 +2938,7 @@ const leaveCopyMode = (key: string) => tmuxBars.has(key) ? () => readTmux(key, 0
 function stopFromChat(key: string): Promise<"stopped" | "asking" | "idle" | "notSent"> {
   const entry = terminals.get(key);
   if (!entry || states.get(key)?.kind !== "ready") return Promise.resolve("notSent");
-  return chatStop(leaveCopyMode(key), {
+  return chatStop(clearWay(key), {
     asking: () => menuOnScreen(key),
     working: () => liveLine(screenLines(entry.term).join("\n")) !== undefined,
     press: (data) => {
@@ -10898,7 +10920,9 @@ cockpit.onPhoneInputWait((requestId, key, pieces) => {
   const pastDraft = (ask: string | undefined): "go" | (() => void) | undefined => {
     const entry = terminals.get(key);
     if (!entry || ask !== "" || aimed !== "" || !keysQuiet(keyAt.get(key), Date.now())) return undefined;
-    if (pieces.length === 1) return pieces[0] === "\x1b" && liveLine(screenLines(entry.term).join("\n")) !== undefined ? "go" : undefined;
+    const lines = screenLines(entry.term);
+    // A stop with an agent's conversation in view: its prompt must be empty to leave it, so that draft goes aside as for a line.
+    if (pieces.length === 1 && !(pieces[0] === "\x1b" && agentView(lines))) return pieces[0] === "\x1b" && liveLine(lines.join("\n")) !== undefined ? "go" : undefined;
     // A line the phone's stop put back is being cleared (clearPutBack), a draft is on its way back, or a shell is up instead.
     if (!drafted.has(key) || putBackRuns.has(key) || aside.has(key) || stranded.has(key) || away || activityOf(key).agentGone) return undefined;
     const rows = typedRows(entry.term);
@@ -10951,8 +10975,11 @@ cockpit.onPhoneInputWait((requestId, key, pieces) => {
           const ask = first && ready && terminals.has(key) ? askOnScreen(key) : undefined;
           // Scrolled up while it is held: the question is only out of sight.
           offAt = aimed !== "" && ask === "" && tmuxBars.get(key)?.view?.inMode !== true ? offAt ?? Date.now() : undefined;
-          const may = first && ready && outFirst(() => mayTypeNow(key, aimed, ask, away !== undefined) || pastDraft(ask) !== undefined);
-          const past = may && !mayTypeNow(key, aimed, ask, away !== undefined) ? pastDraft(ask) : undefined;
+          const free = first && ready && outFirst(() => mayTypeNow(key, aimed, ask, away !== undefined) || pastDraft(ask) !== undefined);
+          const past = free && !mayTypeNow(key, aimed, ask, away !== undefined) ? pastDraft(ask) : undefined;
+          const entry = terminals.get(key);
+          // A line or a stop is for the main conversation, not the agent whose own is in view (toMain): from an empty prompt, a draft there put aside before.
+          const may = free && (typeof past === "function" || aimed !== "" || entry === undefined || (pieces.length === 1 && pieces[0] !== "\x1b") || toMain(key, screenLines(entry.term)));
           const step = phoneStep({ sent, now: instance(), first, ready, may: may && typeof past !== "function", askOff: offAt === undefined ? 0 : Date.now() - offAt, drop: drop || phoneCancelled.has(requestId) || (model !== undefined && notClaude()) });
           if (step === "wait" && typeof past === "function") past();
           else if (late && first && step === "wait") hold(!ready ? "phone.inputHeldStopped" : ask !== undefined && ask !== aimed ? "phone.inputHeldAsk" : "phone.inputHeld");

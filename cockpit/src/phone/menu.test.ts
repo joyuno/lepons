@@ -4,7 +4,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 
-import { menuFrom, menuHidden, menuQuestion, menuTabs, sameAsk, withoutSidebar } from "./menu.ts";
+import { menuFrom, menuHidden, menuQuestion, menuTabs, sameAsk, taskList, withoutSidebar, withoutTasks } from "./menu.ts";
 
 const screen = (text: string) => text.split("\n");
 /** Screens captured from the real CLIs under node-pty (src/phone/fixtures). */
@@ -356,4 +356,32 @@ test("Claude 2.1.346's question in a short pane: the options its window shows, b
   // A lone option with nothing hidden is still no menu, nor one that does not start at 1.
   assert.equal(menuFrom(screen("Pick one:\n❯ 1. Only\n\nEnter to select")), undefined);
   assert.equal(menuFrom(screen("Pick one:\n❯ 2. Two\n  3. Three\n\nEnter to select")), undefined);
+});
+
+test("Claude's task list under its prompt is no question, wherever its cursor is (2.1.358)", () => {
+  for (const name of ["claude-358-tasks.txt", "claude-358-tasks-cursor.txt", "claude-358-tasks-cursor-agent.txt", "claude-358-tasks-agent-view.txt", "claude-358-tasks-agent-view-out.txt"]) {
+    assert.equal(menuFrom(captured(name)), undefined, name);
+    assert.match(withoutTasks(captured(name)).findLast((line) => line.trim() !== "") ?? "", /^─+$/, `${name}: ends at the prompt's box`);
+  }
+  assert.deepEqual(taskList(captured("claude-358-tasks.txt")), { start: taskList(captured("claude-358-tasks.txt"))!.start, main: true });
+  assert.deepEqual(taskList(captured("claude-358-tasks-cursor.txt"))?.cursor, { row: 0, main: true });
+  assert.deepEqual(taskList(captured("claude-358-tasks-cursor-agent.txt"))?.cursor, { row: 1, main: false });
+  assert.equal(taskList(captured("claude-358-tasks-agent-view.txt"))?.main, false);
+  // A long list, scrolled: "main" out of sight.
+  const box = ["───", "❯ ", "───", "  enter to view", ""];
+  assert.equal(taskList([...box, "  ↑ 2 more", "  ◯ ch4  7s", "❯ ◯ ch5  8s", "  ↓ 3 more"])?.main, true);
+  assert.equal(taskList([...box, "  ↑ 2 more", "  ⏺ ch4  7s", "  ◯ ch5  8s"])?.main, false);
+  assert.equal(taskList(["● Done.", "● main is merged", "───", "❯ ", "───"]), undefined);
+  assert.equal(taskList(captured("claude-idle.txt")), undefined);
+});
+
+test("a dialog over the task list is still read", () => {
+  const list = captured("claude-358-tasks.txt").slice(taskList(captured("claude-358-tasks.txt"))!.start);
+  assert.deepEqual(menuFrom([...captured("claude-permission-bash.txt"), ...list]), menuFrom(captured("claude-permission-bash.txt")));
+});
+
+test("Claude's workflow approval says what it asks", () => {
+  const screen = captured("claude-358-workflow-ask.txt");
+  assert.deepEqual(menuFrom(screen)?.map(({ label }) => label), ["Yes, run it", "View raw script", "No"]);
+  assert.equal(menuQuestion(screen), "Run a dynamic workflow? Fresh review from ten angles");
 });

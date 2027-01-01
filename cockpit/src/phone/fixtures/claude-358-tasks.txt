@@ -1,0 +1,18 @@
+
+⏺ ANSWER
+
+✻ Waiting for 3 background agents and 1 dynamic
+  workflow to finish
+
+──────────────────────────────────────────────────────
+❯ 
+──────────────────────────────────────────────────────
+  ⏵⏵ bypass permissions on (shift+tab to cycle) · ↓…
+  tmux focus-events off · add 'set -g focus-events …
+
+  ⏺ main
+  ◯ general-purpose  Integration se… 7s · ↑ 1 tokens
+  ◯ general-purpose  Integration cl… 7s · ↑ 1 tokens
+  ◯ general-purpose  Store page tex… 7s · ↑ 1 tokens
+  ◯ second-review    ▱▱▱▱▱▱▱▱▱▱▱▱▱▱▱▱▱▱▱▱  0/3 · 7s
+

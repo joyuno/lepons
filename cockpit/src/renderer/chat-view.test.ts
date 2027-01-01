@@ -515,6 +515,7 @@ test("liveLine reads the CLI's own line for what it does now off the screen, and
   const idle = fixture("claude-idle.txt");
   assert.equal(liveLine(`● Searching for 1 pattern… (ctrl+o to expand)\n\n✶ Onioning… (17s · ↓ 1.2k tokens · thinking )\n${idle}`), "Onioning… (17s)", "the spinner over a tool line");
   assert.equal(liveLine(`● Searching for 1 pattern…\n${idle}`), "Searching for 1 pattern…", "a tool still at work, no spinner");
+  assert.equal(liveLine(`● Gitifying… (5h 42m 6s · ↓ 52.4k tokens)\n${idle}`), "Gitifying… (5h 42m 6s)", "a still spinner");
   assert.equal(liveLine(`● Searched for 1 pattern (ctrl+o to expand)\n● 다 찾았어요.\n${idle}`), undefined, "done");
 });
 

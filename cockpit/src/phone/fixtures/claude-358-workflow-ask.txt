@@ -1,0 +1,23 @@
+
+──────────────────────────────────────────────────────
+ Run a dynamic workflow?
+
+  Fresh review from ten angles
+
+  Phases:
+    1. Review
+       · "SUBHANG wf"
+
+  Dynamic workflows can use a lot of tokens quickly
+  by running many subagents in parallel — which
+  counts against your usage limit. Stop a running
+  workflow at any time with /workflows, or disable
+  dynamic workflows in /config.
+
+  ❯ 1. Yes, run it
+    2. View raw script
+    3. No
+
+  tab to amend · esc to cancel
+  ctrl+g to edit script in $EDITOR
+

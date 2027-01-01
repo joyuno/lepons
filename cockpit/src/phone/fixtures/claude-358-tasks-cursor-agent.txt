@@ -1,0 +1,18 @@
+   ├ Integration client half
+   └ Store page texts
+
+⏺ ANSWER
+
+✻ Waiting for 3 background agents to finish
+
+──────────────────────────────────────────────────────
+❯ 
+──────────────────────────────────────────────────────
+  enter to view · x to stop
+  tmux focus-events off · add 'set -g focus-events …
+
+  ⏺ main
+❯ ◯ general-purpose  Integration se… 8s · ↑ 1 tokens
+  ◯ general-purpose  Integration cl… 8s · ↑ 1 tokens
+  ◯ general-purpose  Store page tex… 8s · ↑ 1 tokens
+

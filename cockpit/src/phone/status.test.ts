@@ -65,3 +65,12 @@ test("output that only mentions a permission mode stays", () => {
 test("a markdown bullet in the agent's output is not a spinner", () => {
   assert.equal(statusFrom(["* first item", "* second item"]), "* second item");
 });
+
+test("a session with agents at work says its own line, not the list's last row", () => {
+  const fixture = (name: string) => readFileSync(join(import.meta.dirname, "fixtures", name), "utf8").split("\n");
+  assert.equal(statusFrom(fixture("claude-358-tasks.txt")), "Waiting for 3 background agents and 1 dynamic");
+  assert.equal(statusFrom(["● Gitifying… (5h 42m 6s · ↓ 52.4k tokens)", "", "───", "❯ ", "───", "  ⏺ main", "  ◯ ch4  4h 29m · ↓ 335.4k tokens", "  ↓ 8 more"]), "Gitifying… (5h 42m 6s · ↓ 52.4k tokens)");
+  assert.equal(statusFrom(["● Fixing the login bug… (5m 3s · ↓ 1k tokens)", "x"]), "Fixing the login bug… (5m 3s · ↓ 1k tokens)");
+  assert.equal(statusFrom(["* Waiting for 2 approvals from legal", "Done."]), "Done.");
+  assert.equal(statusFrom(["● All done…", "● Bash(sleep 5)"]), "● Bash(sleep 5)");
+});

@@ -732,8 +732,8 @@ export function readAfterSwitch(move: Switch, read: SessionWorkflowResult, now: 
 /** "Claude · claude-opus-5-5", or the AI's name alone while the record names no model. */
 export const chipLabel = (kind: AgentKind, model?: string): string => model ? `${agents[kind].short} · ${model}` : agents[kind].short;
 
-/** Claude's spinner line ("✶ Onioning… (17s · thinking)"), Codex's ("• Working (5s • esc to interrupt)"). */
-const SPINNER = /^[✻✶✳✢✽·*]\s+(\S.*….*)$|^[•◦]\s+(\S.*\besc to interrupt\b.*)$/i;
+/** Claude's spinner line ("✶ Onioning… (17s · thinking)", or a still "● Onioning… (17s · …"), Codex's ("• Working (5s • esc to interrupt)"). */
+const SPINNER = /^(?:[✻✶✳✢✽·*]|●(?=\s+[^…]+…\s*\(\d+[hms]\b))\s+(\S.*….*)$|^[•◦]\s+(\S.*\besc to interrupt\b.*)$/i;
 /** A Claude tool line still at work: "● Searching for 1 pattern…" (done, it reads "Searched for 1 pattern"). */
 const TOOL_AT_WORK = /^●\s+(\S.*…)(?:\s*\(ctrl\+o to expand\))?$/i;
 

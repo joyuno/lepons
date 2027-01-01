@@ -70,12 +70,52 @@ function within(line: string, cells: number): string {
  * text shares rows with the conversation, so a menu would not be the last
  * thing on screen. Everything from the column the version line starts at goes.
  */
-export function withoutSidebar(lines: readonly string[]): readonly string[] {
+export function withoutSidebar(screen: readonly string[]): readonly string[] {
+  const lines = withoutTasks(screen);
   const foot = lines.findLast((line) => /\s{4,}• OpenCode \d+\.\d+/.test(line));
   if (foot === undefined) return lines;
   const at = foot.indexOf("• OpenCode");
   const cells = [...foot.slice(0, at)].reduce((sum, char) => sum + (wide.test(char) ? 2 : 1), 0);
   return cells < 40 ? lines : lines.map((line) => within(line, cells));
+}
+
+/** A row of Claude's task list, "❯ ⏺ main" / "  ◯ second-review  ▰▰▱ ↓ 2.3m": the cursor, the mark (filled: the one in view), its words. */
+const taskRow = /^(?:([❯›>])\s*)?([⏺●◯○])\s+(\S.*)$/;
+
+/**
+ * Claude's list of the agents and workflows at work, the last thing on screen under its prompt (2.1.358; ↓ in the prompt
+ * goes into it): `main` whether the main conversation is the one in view -- an agent's takes what is typed otherwise --
+ * and `cursor` the row it is on, if in it. Undefined: no list. Its first row is "main", unless a long one is scrolled past it.
+ */
+export function taskList(lines: readonly string[]): { start: number; main: boolean; cursor?: { row: number; main: boolean } } | undefined {
+  const rows = lines.map((line) => unboxed(line).text);
+  let end = rows.length;
+  while (end > 0 && (rows[end - 1] === "" || tmuxBar.test(rows[end - 1]!))) end -= 1;
+  let start = end;
+  while (start > 0 && (taskRow.test(rows[start - 1]!) || moreRow.test(rows[start - 1]!))) start -= 1;
+  const list = rows.slice(start, end).map((text) => taskRow.exec(text));
+  const top = list.findIndex((row) => row?.[3] === "main");
+  if (top > 0) start += top;
+  else if (top < 0 && !/^↑ \d+ more$/.test(rows[start] ?? "")) return undefined;
+  const tasks = list.slice(Math.max(0, top)).filter((row) => row !== null);
+  if (tasks.length < (top < 0 ? 1 : 2)) return undefined;
+  const at = tasks.findIndex((row) => row[1] !== undefined);
+  const inView = tasks.find((row) => /[⏺●]/.test(row[2]!));
+  return { start, main: inView === undefined ? top < 0 : inView[3] === "main", ...(at < 0 ? {} : { cursor: { row: at, main: tasks[at]![3] === "main" } }) };
+}
+
+/**
+ * The screen without that list, nor the hints between it and the prompt ("↑/↓ to select"): its rows and its cursor read
+ * as a picker's, and a session at work was said to wait on a question nobody asked.
+ */
+export function withoutTasks(lines: readonly string[]): readonly string[] {
+  const list = taskList(lines);
+  if (!list) return lines;
+  const rows = lines.map((line) => unboxed(line).text);
+  const under = rows.findLastIndex((text, i) => i < list.start && solidRule(text));
+  const over = rows.findLastIndex((text, i) => i < under && (solidRule(text) || nameBar.test(text)));
+  // Only the prompt's own box is cut under: a dialog between two rules stays whole.
+  return lines.slice(0, over >= 0 && /^[❯›>](?:\s|$)/.test(rows[over + 1]!) ? under + 1 : list.start);
 }
 
 /** OpenCode's "Favorite color   Sizes   Confirm": no marks, so which have answers is not on screen. */
@@ -350,6 +390,14 @@ export function menuQuestion(screen: readonly string[]): string | undefined {
   const found = menuAt(lines);
   if (!found) return undefined;
   const rows = lines.map(unboxed);
+  // Claude's workflow approval: what it asks is over the workflow's own words, not right over the options.
+  const flow = rows.findLastIndex(({ text }, at) => at < found.start && text === "Run a dynamic workflow?");
+  if (flow >= 0 && !rows.slice(flow, found.start).some(({ text }) => solidRule(text))) {
+    const about = rows.slice(flow + 1, found.start).findIndex(({ text }) => text !== "");
+    const words = about < 0 ? [] : rows.slice(flow + 1 + about, found.start).map(({ text }) => text);
+    const over = words.indexOf("");
+    return [rows[flow]!.text, ...(over < 0 ? words : words.slice(0, over))].join(" ").replace(/\s+/g, " ").slice(0, 2000);
+  }
   let i = found.start - 1;
   for (let skipped = 0; i >= 0 && skipped < 2 && rule.test(rows[i]!.text); skipped++) i -= 1;
   const said: string[] = [];

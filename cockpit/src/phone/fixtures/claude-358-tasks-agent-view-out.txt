@@ -1,0 +1,18 @@
+› From main
+❯ SUBHANG one
+
+✳ Deciphering… (10s · ↓ 1 tokens)
+  ⎿  Tip: Start small, ask Claude for a plan, and
+     check its edits
+
+──────────────────────────── Integration server half ─
+❯ Message @general-purpose…
+──────────────────────────────────────────────────────
+  ⏵⏵ bypass permissions on (shift+tab to cycle) · e…
+  tmux focus-events off · add 'set -g focus-events …
+
+  ◯ main
+  ⏺ general-purpose  Integration s… 10s · ↑ 1 tokens
+  ◯ general-purpose  Integration c… 10s · ↑ 1 tokens
+  ◯ general-purpose  Store page te… 10s · ↑ 1 tokens
+
